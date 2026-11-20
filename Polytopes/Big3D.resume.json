@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "input": "/home/robert/Code/UniTriSat/Polytopes/Big3D",
+  "input_sha256": "7761656004db1f4913f12192030e5fc913f2ff23d554430e6bec8cfcb95833e3",
+  "total": 2,
+  "settings": {
+    "backend": "cpu",
+    "simplices": "unimodular",
+    "mode": "split",
+    "solver": "picosat",
+    "all": false,
+    "regular": false,
+    "flag": false,
+    "max_solutions": null,
+    "max_regularity_tests": null,
+    "timeout": null
+  },
+  "attempts": [
+    {
+      "state": "completed",
+      "row": "1\tok\t1\t0\t0\t0\t30.9814"
+    }
+  ],
+  "interrupted": 2
+}

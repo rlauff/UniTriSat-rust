@@ -4,6 +4,10 @@ all-features = true
 
 [advisories]
 yanked = "deny"
+ignore = [
+    # Transitive build dependency of rustsat-kissat; not included in runtime binaries
+    "RUSTSEC-2026-0543",
+]
 
 [licenses]
 # GPL-3.0-only workspace. Every listed license is GPL-3.0 compatible.

@@ -2,6 +2,9 @@
 jobs/
 logs/
 profile*
+# CaDiCaL sources that the profile* pattern would otherwise hide.
+!crates/unitrisat-cadical/vendor/cadical/src/profile.cpp
+!crates/unitrisat-cadical/vendor/cadical/src/profile.hpp
 outs/
 .vscode/
 Other/

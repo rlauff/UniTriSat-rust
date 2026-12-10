@@ -14,9 +14,8 @@
   },
   "stdout_receipts_identical": true
  },
- "generator": "submission/generate_float_sources.py",
+ "generator": "generate_float_sources.py",
  "generator_sha256": "320b3d1840bffc9fb0d769524c1ca09f4caff9f60555b035439cf838e55fbeb2",
- "inputs_match_extraction_manifest": true,
  "interpreter": "python3 -I -B (stdlib only: hashlib, json, os, re, sys)",
  "nonliteral_wildcard_matches": [],
  "not_run": "no C compiler, preprocessor, Cargo, library call, test or produced executable; GNU sed/awk were not executed (fidelity is by construction plus review)",
@@ -30,11 +29,10 @@
    "python3",
    "-I",
    "-B",
-   "submission/generate_float_sources.py",
-   "rust/target/native-source-acquired-20261014/cddlib/cddlib-86dfe60811ec879a46e73d488719acaa754536e4/lib-src",
-   "submission/vendor/cddlib/generated"
+   "generate_float_sources.py",
+   "cddlib-86dfe60811ec879a46e73d488719acaa754536e4/lib-src",
+   "cddlib/generated"
   ],
-  "cwd": "Opus/responses/task-0035 (input given as absolute path)",
   "exit": 0,
   "stdout_receipt": {
    "inputs": {
@@ -271,24 +269,22 @@
    "python3",
    "-I",
    "-B",
-   "submission/generate_float_sources.py",
-   "rust/target/native-source-acquired-20261014/cddlib/cddlib-86dfe60811ec879a46e73d488719acaa754536e4/lib-src",
-   "regen-check-tmp/generated"
+   "generate_float_sources.py",
+   "cddlib-86dfe60811ec879a46e73d488719acaa754536e4/lib-src",
+   "OUT_DIR"
   ],
   "exit": 0,
-  "output_dir": "Opus/responses/task-0035/regen-check-tmp (response-local temporary; removed after comparison)",
   "stdout_sha256": "a935b385f388564c2e687a26b2a07bf6ac7926cf59bc55f82729100bd3d41d70"
  },
- "schema": "task-0035 generation receipt v1",
+ "schema": "unitrisat-cdd generation receipt v2",
  "upstream_recipe": {
   "lines": "29-44",
-  "path": "rust/target/native-source-acquired-20261014/cddlib/cddlib-86dfe60811ec879a46e73d488719acaa754536e4/lib-src/Makefile.gmp.am",
+  "path": "cddlib-86dfe60811ec879a46e73d488719acaa754536e4/lib-src/Makefile.gmp.am",
   "sha256": "2eac45099583e38267e7ca04b5b9c72867a30ccd64b171500e2213e5c130b373"
  },
  "current_vendor_patch_chain": {
-  "record_scope": "Historical pristine inputs and generated outputs, before the lean thread-local counter patch. These original hashes are retained as patch inputs, not assertions about the current patched files.",
+  "scope": "The inputs and outputs above are the pristine upstream sources and the files generated from them, before patches/0001-thread-local-pivot-counters.patch.",
   "path": "PATCHES.json",
-  "sha256": "9dbec1661bfb96d76205ced76ebd43506e76328d1eae3c2a42851fac438cb867",
-  "current_hashes": "SHA256SUMS records the current shipped files; PATCHES.json records original and patched hashes for the changed sources."
+  "current_hashes": "SHA256SUMS lists the shipped files; PATCHES.json lists original and patched hashes of the changed sources."
  }
 }

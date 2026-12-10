@@ -1,6 +1,5 @@
 {
- "schema": "unitrisat-cdd patches v1",
- "task": "P1.9 (docs/lean-migration, REVIEW.md R3)",
+ "schema": "unitrisat-cdd patches v2",
  "patches": [
   {
    "path": "patches/0001-thread-local-pivot-counters.patch",

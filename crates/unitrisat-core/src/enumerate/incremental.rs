@@ -19,11 +19,11 @@
 //! ends when the solver says unsatisfiable, when the deadline passes, or
 //! when recording a triangulation says so (goal reached, cap reached, or the
 //! check failed), and then the workers are told to stop through a separate
-//! closed state (REVIEW.md R28).
+//! closed state.
 //!
 //! **Failures of the pair search.** The result is decided only after the
 //! pair search has ended and its thread has been joined, and a failed pair
-//! search is an error whatever the solver found (P4.5). Its input errors
+//! search is an error whatever the solver found. Its input errors
 //! (dimension, shapes, point labels, coordinate bound, too many simplices)
 //! are raised before the first row, and closing the search only stops it between rows, so they surface
 //! however the threads are scheduled. Rows the search skips after the

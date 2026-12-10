@@ -8,8 +8,8 @@
 //! containing it: the central simplices split the triangulations into
 //! disjoint classes.
 //!
-//! Extracted from the archived `central/` module (P0.4), on the faces of
-//! [`crate::lattice::faces`] instead of the legacy incidence index:
+//! Built on the faces of
+//! [`crate::lattice::faces`]:
 //! - every face gets the integer normal `n` of its hyperplane (the cofactors
 //!   of its edge matrix, so `n · (x - q) = det[edges; x - q]` for its first
 //!   point `q`), and every simplex slot records on which side of its face's

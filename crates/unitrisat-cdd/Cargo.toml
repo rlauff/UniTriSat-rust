@@ -8,7 +8,6 @@ rust-version.workspace = true
 # GPL-2.0-or-later.
 license = "GPL-3.0-only AND GPL-2.0-or-later"
 repository.workspace = true
-homepage.workspace = true
 documentation = "https://docs.rs/unitrisat-cdd"
 readme = "README.md"
 keywords = ["cddlib", "polyhedra", "convex-hull", "linear-programming", "gmp"]

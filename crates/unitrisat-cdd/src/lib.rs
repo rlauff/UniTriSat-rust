@@ -17,6 +17,12 @@
 //! cddlib never frees its small per-thread scratch buffers, so each thread
 //! that calls it leaks them when it exits: call it from a fixed pool of
 //! threads (rayon), not from a fresh thread per call.
+//!
+//! # Linking
+//!
+//! cddlib's C symbols (`dd_*`, `ddf_*`, `set_*`) are linked statically and
+//! exported without a prefix, so a binary that uses this crate cannot also link
+//! another copy of cddlib.
 
 #![cfg_attr(
     not(test),
@@ -142,7 +148,7 @@ pub struct HRepresentation {
 /// scale them). Lower-dimensional hulls have equations. cddlib may also
 /// return the trivial inequality `[c, 0, ..., 0]` with `c > 0` (`c >= 0`),
 /// which is not a facet, so callers that want facets must drop it. In a
-/// sweep of 20,000 random inputs in dimensions 1 to 4 (task P1.9) it
+/// sweep of 20,000 random inputs in dimensions 1 to 4 it
 /// appeared exactly when the hull is a single point: then the result is
 /// `dimension` equations plus that one row.
 pub fn hull_inequalities(points: &[i64], dimension: usize) -> Result<HRepresentation, CddError> {

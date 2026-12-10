@@ -288,7 +288,7 @@ fn a_failed_pair_search_is_reported() {
     }
 }
 
-/// P4.5: the pair search fails only after the solver has finished (the
+/// The pair search fails only after the solver has finished (the
 /// interleaving that made the test above flaky under load). Every way the
 /// search can end must still report the failure.
 #[test]

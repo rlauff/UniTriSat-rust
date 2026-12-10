@@ -12,7 +12,7 @@
 //! Variables are dense: a solver is created for a fixed number of variables
 //! `n`, and every literal must name a variable in `1..=n`. PicoSAT allocates
 //! memory in proportion to the largest index it sees and aborts the process
-//! when an allocation fails (REVIEW.md R28), so this bound keeps its memory
+//! when an allocation fails, so this bound keeps its memory
 //! proportional to the caller's own data (simplex and auxiliary variables).
 
 use std::{
@@ -48,7 +48,7 @@ pub enum Backend {
 }
 
 /// When to interrupt a solve: a stop flag that other threads may set, and an
-/// optional deadline (the per-job timeout of D1). Both are polled by the
+/// optional deadline (the search timeout). Both are polled by the
 /// solver's own interrupt hook while it runs.
 #[derive(Clone, Debug, Default)]
 pub struct Control {

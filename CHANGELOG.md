@@ -54,16 +54,21 @@ git; binary `unitrisat`). This is a Rust port of the Julia package
     regular, flag); `Triangulation::is_regular`, `is_flag` and
     `regularity_witness` (exact integer `Heights`) compute the rest lazily,
     for one triangulation at a time.
-  - `Geometry` computes the lattice points and candidate simplices without
-    solving, and can be shared by several searches.
-  - `StopToken` stops searches from any thread; `Search::progress` receives
+  - `Geometry` computes the lattice points, candidate simplices and hull
+    facets (`Geometry::facets`) without solving, and can be shared by
+    several searches.
+  - `StopToken` stops searches from any thread; it and `Settings::timeout`
+    are checked between the stages that build the formula, during the
+    intersection computation and while solving. `Search::progress` receives
     `Progress` events and live counts.
   - `Settings` with `with_*` setters and vocabulary enums (`Goal`,
-    `Simplices`, `Solver`, `Mode`, `IntersectionBackend`) that parse from
-    and print as stable lowercase names; `Settings::validate` rejects
-    incompatible options before any computation.
+    `Simplices`, `Solver`, `Mode`, `IntersectionBackend`, and `Outcome`) that
+    parse from and print as stable lowercase names; `Settings::validate`
+    rejects incompatible options before any computation, naming a Kissat
+    conflict with `KissatConflict`.
   - One `Error` type with an `ErrorKind` and the settings conflict
-    (`Error::settings`).
+    (`Error::settings`). Its message names the failing stage and its
+    `source()` gives the cause, so error reporters print each once.
   - `families` (hypercube, cross polytope, scaled simplex, cyclic polytope)
     and `input` (the text format of the command-line tool).
   - The pipeline stages, as `unitrisat::low_level` behind the `unstable`
@@ -85,10 +90,32 @@ path or git dependency:
   with the `with_*` setters or by assigning fields, not with a struct
   literal.
 - The settings enums are defined in `unitrisat`: `Backend` is now `Solver`
-  (field `solver`), `Restriction` is now `Simplices` (field `simplices`), `Goal` replaces `enumerate::Goal`, and
-  `Mode` and `IntersectionBackend` moved from `job` to the crate root.
+  (field `solver`), `Restriction` is now `Simplices` (field `simplices`),
+  `Goal` replaces `enumerate::Goal`, and `Mode` and `IntersectionBackend`
+  moved from `job` to the crate root.
 - `unitrisat` no longer re-exports all of `unitrisat-core`. The stable
-  surface is the explicit list of items at the crate root plus `families`
-  and `input`; the stages are in `low_level` (`unstable` feature).
+  surface is the explicit list of items at the crate root plus the listed
+  items of `families` and `input`; the stages are in `low_level` (`unstable`
+  feature).
+- `input::open_points` takes any `AsRef<Path>`, `InputError::Open` holds a
+  `PathBuf`, and `input::PointRecord` and the struct variants of
+  `InputError` and `LineError` are `#[non_exhaustive]`.
+- Error messages: the `Display` text of `unitrisat::Error` is the failing
+  stage alone (for example `hull`); the cause is its `source()`.
+- With `flag_sat` or `flag_carrier`, `Counts::regular` is `None`: only flag
+  triangulations are tested, and their regular ones are counted in
+  `Counts::quadratic`. TSV output is unchanged.
+
+### Fixed
+
+- `--out` naming the checkpoint (or the input or snapshot) is refused even
+  before that file exists, so an interrupted run can no longer replace the
+  JSONL output with its checkpoint.
+- `--timeout` (and a library `StopToken`) now also ends a polytope's search
+  while its intersections and formula are computed, not only while solving.
+- Error messages for a missing or malformed input file name the file;
+  command-line conflict messages end with a newline.
+- Julia: `triangulate(...; flag_SAT=true, plot=true)` plots polytopes that
+  have triangulations but no flag triangulation instead of failing.
 
 [0.1.0]: https://github.com/rlauff/UniTriSat-rust/releases/tag/v0.1.0

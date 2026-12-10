@@ -7,7 +7,6 @@ rust-version.workspace = true
 # Project code is GPL-3.0-only; the vendored PicoSAT (vendor/picosat.c) is MIT.
 license = "GPL-3.0-only AND MIT"
 repository.workspace = true
-homepage.workspace = true
 documentation = "https://docs.rs/unitrisat-picosat"
 readme = "README.md"
 keywords = ["sat", "solver", "picosat", "ffi"]

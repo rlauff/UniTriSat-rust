@@ -15,7 +15,7 @@
 //! exact LP, runs only where its answer can still matter:
 //! - on every flag triangulation (it decides quadraticity);
 //! - on the others only while no regular triangulation has been seen and
-//!   fewer than the regularity-test cap of tests (D1) have run; tests on
+//!   fewer than the regularity-test cap of tests have run; tests on
 //!   flag triangulations count towards the cap.
 //!
 //! Without learned conflicts, [`Counts::flag`] and [`Counts::quadratic`] are
@@ -86,7 +86,7 @@ pub struct Quadratic<'a, R, F = Flag<'a>> {
 
 impl<'a, R: Classify, F: Classify<Error = FlagError>> Quadratic<'a, R, F> {
     /// The combination of `flag` and the regularity check `regular`, with
-    /// at most `max_tests` regularity tests (D1's regularity-test cap) while
+    /// at most `max_tests` regularity tests (the regularity-test cap) while
     /// "has a regular triangulation" is undecided.
     pub fn new(flag: F, regular: &'a R, max_tests: Option<NonZeroU64>) -> Self {
         Self {

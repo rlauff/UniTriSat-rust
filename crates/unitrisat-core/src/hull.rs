@@ -66,7 +66,8 @@ pub fn facets(vertices: &Matrix) -> Result<Vec<Facet>, HullError> {
 /// The cddlib row `[b, a]`, meaning `b + a · x >= 0`, as the facet
 /// `-a · x <= b` scaled to coprime integers. `None` for a row with `a = 0`
 /// and `b >= 0`, which holds everywhere: cddlib can emit `[1, 0, ..., 0]`
-/// (REVIEW.md R28), and Julia keeps it as the halfspace `0 · x <= 1`.
+/// (for example for a single point), and Julia keeps it as the halfspace
+/// `0 · x <= 1`.
 #[allow(
     clippy::arithmetic_side_effects,
     reason = "rug integers cannot overflow; every divisor is a denominator or a nonzero gcd"

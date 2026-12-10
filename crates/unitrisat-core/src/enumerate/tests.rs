@@ -34,8 +34,7 @@ pub(super) fn polytope(vertices: &Matrix, restriction: Restriction) -> Polytope 
 }
 
 /// The test polytopes with their triangulation counts. The unimodular counts
-/// of the 3-cube (72) and the twice-dilated 3-simplex (192) are Julia's
-/// (P0.3 `-solve` jobs).
+/// of the 3-cube (72) and the twice-dilated 3-simplex (192) are Julia's.
 pub(super) fn polytopes() -> Vec<(&'static str, Polytope, u64)> {
     vec![
         (

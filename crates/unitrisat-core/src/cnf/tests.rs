@@ -192,7 +192,7 @@ fn count_models(backend: Backend, cnf: &Cnf) -> usize {
     models(backend, cnf).len()
 }
 
-/// Unimodular triangulation counts from Julia (P0.3 `-solve` jobs: 72 for
+/// Unimodular triangulation counts from Julia (72 for
 /// the 3-cube, 192 for the twice-dilated 3-simplex) and the square's two.
 #[test]
 fn models_are_julia_triangulations() {

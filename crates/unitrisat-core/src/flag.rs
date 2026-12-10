@@ -12,8 +12,8 @@
 //! face as a bitmask in a hash set (`u64` or `u128` masks up to 128 points,
 //! `BitSet`s and vectors beyond).
 //!
-//! This is the same test on the same condition (P0.4: rewrite of Julia's
-//! `_is_flag_mask`; the legacy checker was 2–23× slower), with every face
+//! This is the same test on the same condition (a rewrite of Julia's
+//! `_is_flag_mask`, which was 2–23× slower), with every face
 //! visited once and no face set:
 //! - `σ ∪ {v}` is a face exactly when `v` lies in the union `U(σ)` of the
 //!   facets containing `σ`, so the condition reads "the common neighbours
@@ -126,8 +126,9 @@ impl<'a> Flag<'a> {
     /// [`Self::new`] without the scan over every label, for callers that pass
     /// labels known to lie below `points`, such as the output of
     /// [`crate::lattice::simplices`] with its number of points. Constant
-    /// time. Invalid labels are not undefined behaviour: later calls then
-    /// fail with an error.
+    /// time. Invalid labels are not undefined behaviour: results are then
+    /// unspecified (no panic), and labels past the word array make later
+    /// calls fail with an error.
     pub fn new_trusted(labels: &'a [u32], width: usize, points: usize) -> Result<Self, FlagError> {
         if width == 0 || !labels.len().is_multiple_of(width) {
             return Err(FlagError::Shape {

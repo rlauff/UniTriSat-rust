@@ -21,8 +21,8 @@ flagness) behind unitrisat.
 ## Build requirements
 
 A C and a C++ compiler, `make` and `m4` (GMP is built from source by
-`gmp-mpfr-sys`), and libclang for the Kissat bindings. Kissat is unavailable
-on Windows.
+`gmp-mpfr-sys`), and libclang for the Kissat bindings (not on Windows, where
+Kissat is unavailable).
 
 ## License
 

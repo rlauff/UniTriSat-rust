@@ -52,10 +52,12 @@ cargo add unitrisat
 
 The first build compiles GMP and the vendored solvers from source, which
 takes several minutes. It needs a C and a C++ compiler, `make`, `m4` and
-libclang (on Debian/Ubuntu: `sudo apt install build-essential m4
-libclang-dev`). It works on Linux, on macOS (Apple Silicon) and on Windows
+libclang, except on Windows (on Debian/Ubuntu: `sudo apt install
+build-essential m4 libclang-dev`). It works on Linux, on macOS (Apple Silicon) and on Windows
 with the GNU toolchain (MSYS2); MSVC is not supported. The minimum Rust
-version is 1.97.
+version is 1.97. The vendored PicoSAT, CaDiCaL and cddlib are linked
+statically with unprefixed symbols, so a binary using `unitrisat` cannot also
+link another copy of them (for example through `rustsat-cadical`).
 
 Optional features:
 

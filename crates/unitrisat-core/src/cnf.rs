@@ -20,7 +20,8 @@
 //! with one thread. With more threads Julia's order depends on task
 //! scheduling; here it does not. The face clauses come from the
 //! face-to-simplices lookup of [`crate::lattice::faces`] instead of Julia's
-//! scan of all simplices per face (REVIEW.md R26).
+//! scan of all simplices per face, which is quadratic in the number of
+//! simplices.
 //!
 //! [`with_flag`] optionally restricts these models to flag complexes using
 //! shared face-presence variables and ordered clique-extension clauses.

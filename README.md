@@ -11,7 +11,8 @@ the [`unitrisat`](https://docs.rs/unitrisat) library from Rust.
 ## Install
 
 Requirements: Rust 1.97 or newer (through rustup), a C/C++ compiler, `make`,
-`m4` (GMP is built from bundled source) and libclang (bindgen for Kissat). On
+`m4` (GMP is built from bundled source) and libclang (bindgen for Kissat; not
+needed on Windows). On
 Debian/Ubuntu: `sudo apt install build-essential m4 libclang-dev`. The first
 build compiles GMP and the vendored SAT solvers, which takes several minutes.
 
@@ -76,9 +77,9 @@ progress, counts, elapsed time and an estimated time remaining.
 
 | Option | Meaning |
 | --- | --- |
-| `--all` | Enumerate all triangulations of the requested type. |
+| `--all` | Enumerate all triangulations of the requested type (alias `--find-all`). |
 | `--regular` | Require regularity, checked with exact linear programming. |
-| `--flag` | Check each candidate and reject non-flag triangulations. |
+| `--flag` | Check each candidate and reject non-flag triangulations (alias `--flag-triangulation`). |
 | `--flag-sat` | Encode flagness directly in SAT. With `--regular`, search for quadratic (regular and flag) triangulations. |
 | `--flag-carrier` | Add level-2/3 carrier SAT constraints and check every candidate for flagness exactly; unimodular only. See [carrier filtering](docs/FLAG_CARRIER.md). |
 | `--break-symmetries` | Prune symmetric candidates in first-target searches (ignored with `--all`); existence results are preserved, other counts become lower bounds. See [symmetry breaking](docs/SYMMETRY.md). |
@@ -86,9 +87,10 @@ progress, counts, elapsed time and an estimated time remaining.
 | `--mode=serial\|split\|incremental` | Solve the full formula, split one polytope's search, or add intersection clauses while solving. |
 | `--solver=picosat\|cadical\|kissat` | Choose the SAT solver. |
 | `--parallel[=N]` | Process multiple polytopes concurrently; bare flag uses four workers. |
-| `--backend=cpu\|gpu` | Choose intersection computation; GPU requires the CUDA build below. |
+| `--backend=cpu\|gpu` | Choose intersection computation; GPU requires the CUDA build below (alias `--intersection-backend`). |
 | `--simplices=nondegenerate` | Allow any full-dimensional simplex instead of only unimodular ones. |
 | `--max-solutions N`, `--timeout SECONDS` | Limit work per polytope; incomplete counts are lower bounds. |
+| `--max-regularity-tests N` | With `--regular --flag`: stop testing regularity on non-flag triangulations after N tests; the row is then `reglimit` if no regular triangulation was seen. |
 | `--output-format=tsv --terminal-output=none` | Print machine-readable result rows without progress reports. |
 | `--print-triangulations` | Print every triangulation of the requested type that was found (the counted ones), as one JSON line per polytope. |
 | `--out=FILE` | Write the `--print-triangulations` lines to FILE instead of standard output; implies `--print-triangulations`. |
@@ -161,7 +163,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let square = Matrix::new(2, vec![0, 0, 1, 0, 0, 1, 1, 1])?;
     let settings = Settings::default().with_goal(Goal::All).with_regular(true);
     let report = Search::new(&square, &settings).run()?;
-    println!("{:?}: {:?}", report.outcome, report.counts);
+    println!("{}: {:?}", report.outcome, report.counts);
     Ok(())
 }
 ```

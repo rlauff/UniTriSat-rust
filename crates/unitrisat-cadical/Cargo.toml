@@ -7,7 +7,6 @@ rust-version.workspace = true
 # Project code is GPL-3.0-only; the vendored CaDiCaL (vendor/cadical) is MIT.
 license = "GPL-3.0-only AND MIT"
 repository.workspace = true
-homepage.workspace = true
 documentation = "https://docs.rs/unitrisat-cadical"
 readme = "README.md"
 keywords = ["sat", "solver", "cadical", "incremental", "ffi"]

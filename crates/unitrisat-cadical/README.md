@@ -26,6 +26,15 @@ several solvers can run in parallel threads, and stop CaDiCaL from reading
 upstream commit, archive hash, patches and the upstream hash of every file;
 `vendor/SHA256SUMS` lists the shipped files.
 
+## Linking
+
+CaDiCaL is compiled into a static library, and its C++ symbols (namespace
+`CaDiCaL`) are exported without a prefix; only the bundled Kitten is
+prefixed. A binary that uses this crate therefore cannot also link another
+copy of CaDiCaL, for example through `rustsat-cadical` or another CaDiCaL
+`-sys` crate: the link fails with duplicate symbols, or object files of two
+CaDiCaL versions are mixed silently.
+
 ## License
 
 `GPL-3.0-only AND MIT`: the Rust code and shim are GPL-3.0-only; the vendored

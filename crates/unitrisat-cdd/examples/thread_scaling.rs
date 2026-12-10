@@ -1,4 +1,4 @@
-//! Thread scaling of the two cddlib workloads UniTriSat runs (task P1.9):
+//! Thread scaling of the two cddlib workloads UniTriSat runs :
 //! one hull per polytope, and one regularity LP per triangulation, built as
 //! Julia's `is_regular` builds it. Each workload runs at 1, 2, 4, 8 and 16
 //! threads; the speedup shows whether cddlib calls run in parallel.

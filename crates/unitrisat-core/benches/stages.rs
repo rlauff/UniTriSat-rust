@@ -1,6 +1,6 @@
-//! Reproducible Criterion stages on preserved P0.3 Julia fixtures.
+//! Reproducible Criterion stages on preserved Julia fixtures.
 //!
-//! Run `RAYON_NUM_THREADS=1 cargo bench -p unitrisat --bench stages` (also 16).
+//! Run `RAYON_NUM_THREADS=1 cargo bench -p unitrisat-core --bench stages` (also 16).
 //! `-- --test` performs output checks and one invocation per benchmark.
 //! Fixture loading, prior pipeline stages, and classification triangulations
 //! are outside each timed closure. Errors abort, never become fast samples.

@@ -137,7 +137,7 @@ impl Lcg {
 }
 
 /// Julia's `simplices.tsv` (one thread) for the 3-cube and for record 1 of
-/// `3-polytopes/v8.txt`, from `outs/lean-baseline/t1`.
+/// `3-polytopes/v8.txt`, from the Julia baseline.
 #[test]
 fn equal_to_julia_on_baseline_cases() {
     let cube = crate::families::hypercube(3).unwrap();

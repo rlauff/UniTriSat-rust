@@ -32,7 +32,7 @@ GPU tests cover all generated dimension/precision variants, exact CPU parity,
 incremental solving with both SAT backends, cancellation and late-failure CPU
 fallback without duplicated pairs. Headless real D3/D4 rendering was executed;
 D5/6 boundary extraction was tested. Browser interaction was not tested.
-Windows/macOS hardware testing remains explicitly deferred. The optional
+Windows and macOS are tested in CI only. The optional
 floating-point regularity accelerator was outside this exact migration's scope.
 
 Five stage-performance exceptions remain documented because focused
@@ -70,9 +70,8 @@ without recomputing saved results. A real pseudo-terminal check verified four
 worker rows, intermediate global totals, classification/incremental counters
 and resizing. Prior sequential checkpoint files remain readable.
 
-Detailed checks and throughput measurements are retained beside the repository
-in `UniTriSat-parallel-validation-2026-10-21`. Windows/macOS hardware testing
-remains deferred.
+Detailed checks and throughput measurements are not part of the repository.
+Windows and macOS are tested in CI only.
 
 ## Kissat option (2026-10-21)
 
@@ -96,7 +95,7 @@ Native archive inspection confirmed that CaDiCaL's privately prefixed Kitten
 symbols do not overlap with Kissat's exports. The vendored CaDiCaL source bytes
 are unchanged. Performance comparisons were deferred at integration time;
 the subsequent comparison is recorded below. PicoSAT
-remains the default. Windows/macOS hardware testing remains deferred.
+remains the default. Windows and macOS are tested in CI only.
 
 ## Positional snapshots and setting overrides (2026-10-21)
 

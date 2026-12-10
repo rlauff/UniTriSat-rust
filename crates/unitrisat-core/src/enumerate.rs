@@ -21,7 +21,7 @@
 //! All modes take the same [`Options`]:
 //! - [`Goal`]: stop at the first target triangulation, or enumerate all;
 //! - [`Keep`]: which target triangulations to return;
-//! - the solution cap and the deadline of D1.
+//! - an optional solution cap and an optional deadline.
 //!
 //! A [`Classify`] hook decides which triangulations are targets; this is
 //! where per-triangulation checks such as regularity plug in. With
@@ -40,7 +40,7 @@
 //! indices, and [`Keep::All`] returns them sorted, so every mode, backend
 //! and thread count returns the same list for a complete search. Which
 //! triangulation is found first may differ between modes and runs, as in
-//! Julia (REVIEW.md R6).
+//! Julia.
 
 use crate::cnf::Cnf;
 use crate::intersect::IntersectError;
@@ -92,10 +92,10 @@ pub struct Options {
     pub goal: Goal,
     /// Which target triangulations to return.
     pub keep: Keep,
-    /// Stop after this many triangulations (D1's solution cap); the search
+    /// Stop after this many triangulations (the solution cap); the search
     /// is then [`Outcome::Capped`].
     pub max_solutions: Option<NonZeroU64>,
-    /// Stop when this instant has passed (D1's per-job timeout); the search
+    /// Stop when this instant has passed (the timeout); the search
     /// is then [`Outcome::TimedOut`].
     pub deadline: Option<Instant>,
     /// External cancellation; a cancelled search is
@@ -399,7 +399,7 @@ struct Search<'a, C: Classify> {
     options: &'a Options,
     classify: &'a C,
     /// Interrupts every solver of this search. It is set only together with
-    /// one of `target_found`, `capped` or `failed`.
+    /// one of `target_found`, `capped` or `failed`, or by `Options::cancel`.
     stop: Arc<AtomicBool>,
     /// Triangulations counted, at most the cap.
     found: AtomicU64,

@@ -8,6 +8,12 @@
 //! through [`Control`]: a shared stop flag and an optional deadline, polled
 //! by CaDiCaL's terminator. The solver supports incremental use: clauses may
 //! be added between solves.
+//!
+//! # Linking
+//!
+//! CaDiCaL's C++ symbols (namespace `CaDiCaL`) are linked statically and
+//! exported without a prefix, so a binary that uses this crate cannot also link
+//! another copy of CaDiCaL.
 
 #![cfg_attr(
     not(test),

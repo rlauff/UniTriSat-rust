@@ -22,7 +22,16 @@ the pycosat 0.6.6 distribution, with one small type adaptation
 (`vendor/picosat-ptrdiff.patch`). Their origin and hashes are recorded in
 `vendor/SOURCE_MANIFEST.json` and `vendor/origin.json`.
 
+## Linking
+
+PicoSAT is compiled into a static library, and its C symbols (`picosat_*`)
+are exported without a prefix. A binary that uses this crate therefore cannot
+also link another copy of PicoSAT, for example through another PicoSAT `-sys`
+crate: the link fails with duplicate symbols, or the two copies are mixed
+silently.
+
 ## License
 
 `GPL-3.0-only AND MIT`: the Rust code is GPL-3.0-only; the vendored PicoSAT
-is MIT (`vendor/LICENSE`).
+is MIT (its notice is in the header of `vendor/picosat.c`; `vendor/LICENSE`
+is the MIT notice of the pycosat distribution it was taken from).

@@ -1,5 +1,5 @@
 #!/bin/bash
-# ThreadSanitizer check of the vendored cddlib as this crate uses it (task P1.9):
+# ThreadSanitizer check of the vendored cddlib as this crate uses it :
 # driver.c initializes cddlib once, then 8 threads compute hulls and solve LPs
 # concurrently on their own objects through shim/ucdd.c, without a lock.
 #

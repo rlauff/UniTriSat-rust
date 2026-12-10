@@ -124,10 +124,10 @@ part of the completed exact migration.
 | `triangulate(::String)` | Rust's existing point-record parser; fail explicitly on malformed input, consistent with the migration's strict parsing policy. |
 | `triangulate(::Polyhedra.Polyhedron)` and vector | Optional Julia package extension extracting vertices; no geometry algorithm in the adapter. Reject unbounded/rational nonintegral input. |
 | Oscar polyhedron and vector | Optional extension as in the old package; exact integral vertex extraction. |
-| `unimodular=true` | `Restriction::Unimodular`; false selects nondegenerate simplices. |
+| `unimodular=true` | `Simplices::Unimodular`; false selects nondegenerate simplices. |
 | `regular=false`, `flag_triangulation=false` | Existing Rust classification hooks. Preserve the documented lower-bound meaning of regular counts with both filters enabled. |
 | `find_all=false` | `Goal::First`; true is `Goal::All`. First/capped subsets can differ by solver order. |
-| `return_triangulations="first"` | `Keep::First`, or `All`/`None`; retained indices resolve to simplex coordinate matrices. `none` also empties the final per-polytope result vector but preserves aggregate counters. |
+| `return_triangulations="first"` | `Retain::First`, or `All`/`None`; retained indices resolve to simplex coordinate matrices. `none` also empties the final per-polytope result vector but preserves aggregate counters. |
 | `solver="picosat"` | PicoSAT/CaDiCaL selection, plus Kissat for compatible first-solution searches. Kissat rejects incompatible options; legacy PicoSAT incremental mode switches to CaDiCaL and disables split mode. |
 | `parallel_split_solving=true` | Split unless incremental selected; false gives serial. Preserve Julia defaults independently from CLI defaults. |
 | `incremental_solving=false` | Existing incremental pipeline when true, including actual GPU streamed intersection when GPU requested and available. |

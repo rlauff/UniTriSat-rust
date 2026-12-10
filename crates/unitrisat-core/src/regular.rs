@@ -30,12 +30,12 @@
 //! triangulations the targets: Julia's `regular = true` without the flag
 //! filter, where every triangulation is tested.
 //!
-//! **The regularity-test cap (D1)** only skips LPs together with the flag
+//! **The regularity-test cap** only skips LPs together with the flag
 //! filter, so it lives in [`crate::quadratic::Quadratic`], which uses this
 //! test. Without the flag filter Julia runs every LP as well, and only
 //! `chunk_run.jl` labels the polytope `reglimit` afterwards when it has no
 //! regular triangulation among at least `max_regularity_tests`
-//! triangulations; here such a search is exact (DIFFERENCES.md, P5.1).
+//! triangulations; here such a search is exact.
 
 use crate::enumerate::{Classification, Classify};
 use crate::lattice::Faces;
@@ -167,7 +167,8 @@ impl<'a> Regularity<'a> {
     /// face list, for callers that pass the output of
     /// [`crate::lattice::simplices`] and [`crate::lattice::faces`] for the
     /// same `points` unchanged. Constant time. Inconsistent input is not
-    /// undefined behaviour: later calls then fail with an error.
+    /// undefined behaviour: results are then unspecified (no panic), and may
+    /// be wrong without an error.
     pub fn new_trusted(points: &'a Matrix, simplices: &'a [u32], faces: &'a Faces) -> Self {
         Self {
             points,

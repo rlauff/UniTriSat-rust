@@ -7,7 +7,6 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 readme = "../../README.md"
 keywords = ["triangulation", "polytope", "sat", "cli", "lattice"]
 categories = ["command-line-utilities", "mathematics", "science"]

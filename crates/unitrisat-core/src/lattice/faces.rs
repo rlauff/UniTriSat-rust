@@ -4,8 +4,7 @@
 //! dimension) that does not lie on one facet hyperplane of the polytope, by
 //! testing all `C(n, d)` point sets against all facets. Its only consumer of
 //! the face covering clauses, `compute_face_clauses`, then scans every
-//! simplex for every internal face of every simplex (quadratic, REVIEW.md
-//! R26).
+//! simplex for every internal face of every simplex (quadratic).
 //!
 //! [`faces`] instead lists each distinct face of the given simplices once,
 //! with the sorted simplices containing it and whether it is internal. The

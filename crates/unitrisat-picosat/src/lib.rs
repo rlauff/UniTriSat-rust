@@ -6,6 +6,12 @@
 //! An invalid call returns an error instead of reaching C, where it would
 //! abort the process. Solving can be interrupted through [`Control`]: a shared
 //! stop flag and an optional deadline, polled by PicoSAT's interrupt hook.
+//!
+//! # Linking
+//!
+//! PicoSAT's C symbols (`picosat_*`) are linked statically and exported without
+//! a prefix, so a binary that uses this crate cannot also link another copy of
+//! PicoSAT.
 
 #![cfg_attr(
     not(test),

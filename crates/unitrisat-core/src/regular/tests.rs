@@ -145,7 +145,7 @@ fn mother_of_all_examples() {
 
 /// All triangulations of the mother of all examples: 18, of which 16 are
 /// regular. Julia's `is_regular` gives the same answer on each of the 18
-/// (checked once with `src/subdivision_regularity.jl`, P5.1 log).
+/// (checked once with Julia's `src/subdivision_regularity.jl`).
 #[test]
 fn mother_all_triangulations() {
     let m = mother();
@@ -155,7 +155,7 @@ fn mother_all_triangulations() {
     assert_eq!((all.len(), regular), (18, 16));
 }
 
-/// The baseline cases of P0.3 (`outs/lean-baseline/t1/<job>/<case>/`)
+/// The Julia baseline cases
 /// with Julia's counts from `meta.tsv`: all unimodular triangulations, and
 /// the regular ones.
 fn julia_cases() -> Vec<(&'static str, Matrix, u64, u64)> {
@@ -381,7 +381,7 @@ fn degenerate_simplices_are_an_error() {
     );
 }
 
-/// The cap of D1 together with [`Quadratic`] (P5.2): the flag and quadratic
+/// The regularity-test cap together with [`Quadratic`]: the flag and quadratic
 /// counts never depend on it, the regular count is a lower bound, and
 /// `limited` only without a regular triangulation.
 #[test]

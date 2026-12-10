@@ -35,7 +35,9 @@ cargo build --release --locked -p unitrisat-cli --bin unitrisat
 ```
 
 The optional dataset submodule is not needed to build or run your own inputs.
-Linux is tested; Windows/macOS hardware validation is pending.
+CI builds and tests on Linux, macOS (Apple Silicon) and Windows with the GNU
+toolchain under MSYS2. Windows with MSVC is not supported, because GMP does not
+build with it; Kissat is unavailable on Windows.
 
 ## Input and first run
 

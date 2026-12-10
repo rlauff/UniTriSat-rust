@@ -35,6 +35,22 @@ pub enum ResumeError {
     /// Input parsing failed before the run started.
     #[error("{0}")]
     Input(#[from] input::InputError),
+    /// The input or snapshot file could not be read.
+    #[error("{}: {source}", path.display())]
+    Read {
+        /// The file.
+        path: PathBuf,
+        /// The I/O error.
+        source: io::Error,
+    },
+    /// The input file is malformed.
+    #[error("{}: {source}", path.display())]
+    Parse {
+        /// The input file.
+        path: PathBuf,
+        /// What is wrong, and where.
+        source: input::InputError,
+    },
     /// The checkpoint is inconsistent with its input, settings, or schema.
     #[error("{0}")]
     Invalid(String),
@@ -535,13 +551,17 @@ impl Checkpoint {
 /// Object JSON is reserved for snapshots; malformed snapshots must fail strict
 /// checkpoint decoding instead of falling back to the point-input parser.
 pub(crate) fn is_checkpoint(path: &Path) -> Result<bool, ResumeError> {
-    if !fs::metadata(path)?.is_file() {
+    let read = |source| ResumeError::Read {
+        path: path.to_owned(),
+        source,
+    };
+    if !fs::metadata(path).map_err(read)?.is_file() {
         return Err(ResumeError::Invalid("input must be a regular file".into()));
     }
-    let mut reader = BufReader::new(File::open(path)?);
+    let mut reader = BufReader::new(File::open(path).map_err(read)?);
     let mut byte = [0u8; 1];
     loop {
-        if reader.read(&mut byte)? == 0 {
+        if reader.read(&mut byte).map_err(read)? == 0 {
             return Ok(false);
         }
         if let Some(&value) = byte.first()
@@ -709,7 +729,10 @@ impl Session {
         let input_path = input_path
             .or_else(|| saved.as_ref().map(|s| s.input.as_path()))
             .ok_or_else(|| ResumeError::Invalid("an input or snapshot file is required".into()))?;
-        let original_input = fs::canonicalize(input_path)?;
+        let original_input = fs::canonicalize(input_path).map_err(|source| ResumeError::Read {
+            path: input_path.to_owned(),
+            source,
+        })?;
         if !original_input.is_file() {
             return Err(ResumeError::Invalid("input must be a regular file".into()));
         }
@@ -753,7 +776,10 @@ impl Session {
         let mut eta_ids = runtime.terminal_output.running.then(Vec::new);
         let mut total = 0_u64;
         for record in input::open_points(snapshot.path())? {
-            let record = record?;
+            let record = record.map_err(|source| ResumeError::Parse {
+                path: original_input.clone(),
+                source,
+            })?;
             if let Some(ids) = &mut eta_ids {
                 ids.push(crate::eta::descriptor(&record.vertices));
             }

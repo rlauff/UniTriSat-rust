@@ -96,7 +96,7 @@ impl Cli {
             settings.validate().map_err(|error| {
                 clap::Error::raw(
                     clap::error::ErrorKind::ArgumentConflict,
-                    settings_message(&error),
+                    format!("{}\n", settings_message(&error)),
                 )
             })?;
             if settings.max_regularity_tests.is_some()
@@ -104,7 +104,7 @@ impl Cli {
             {
                 return Err(clap::Error::raw(
                     clap::error::ErrorKind::ArgumentConflict,
-                    "--max-regularity-tests requires --regular and either --flag or --flag-carrier",
+                    "--max-regularity-tests requires --regular and either --flag or --flag-carrier\n",
                 ));
             }
         }
@@ -293,10 +293,10 @@ pub struct SearchArgs {
     /// row is then "capped" and its counts are lower bounds.
     #[arg(long, value_name = "N", default_value_t = 0)]
     pub max_solutions: u64,
-    /// With --regular --flag (or --flag-carrier): stop testing regularity on non-flag
-    /// triangulations after N tests, 0 for no limit; the row is then
-    /// "reglimit" if no regular triangulation was seen.
-    /// Carrier filtering already skips those non-flag regularity tests.
+    /// With --regular --flag: stop testing regularity on non-flag
+    /// triangulations after N tests in total, 0 for no limit; the row is then
+    /// "reglimit" if no regular triangulation was seen. No effect with
+    /// --flag-carrier, which never tests non-flag triangulations.
     #[arg(long, value_name = "N", default_value_t = 0)]
     pub max_regularity_tests: u64,
     /// Interrupt a polytope's search after this many seconds; the row is

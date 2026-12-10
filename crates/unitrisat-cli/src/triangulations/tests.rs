@@ -23,6 +23,31 @@ fn appending_drops_only_a_torn_last_line() {
 }
 
 #[test]
+fn protected_files_are_refused_before_they_exist() {
+    let tree = tempfile::tempdir().unwrap();
+    let checkpoint = tree.path().join("F.txt.resume.json");
+    let other_name = tree.path().join("sub/../F.txt.resume.json");
+    // Neither name exists yet: the checkpoint is written only on interrupt.
+    assert!(!checkpoint.exists());
+    let error = Printer::open(&other_name, false, &[&checkpoint])
+        .err()
+        .expect("the future checkpoint is refused");
+    assert!(error.to_string().contains("--out must not be"), "{error}");
+    assert!(!checkpoint.exists(), "nothing was created");
+    // A relative name of the same file is refused too.
+    let cwd = std::env::current_dir().unwrap();
+    let relative = Path::new("x.jsonl");
+    assert!(Printer::open(relative, false, &[&cwd.join("./x.jsonl")]).is_err());
+    assert!(!cwd.join("x.jsonl").exists());
+    // Another file is fine.
+    drop(Printer::open(&tree.path().join("out.jsonl"), false, &[&checkpoint]).unwrap());
+    assert_eq!(
+        lexical_absolute(Path::new("/a/./b/../c")).unwrap(),
+        Path::new("/a/c")
+    );
+}
+
+#[test]
 fn lines_list_points_and_collected_triangulations() {
     let points = Matrix::new(2, vec![0, 0, 1, 0, 0, 1]).unwrap();
     for collected in [

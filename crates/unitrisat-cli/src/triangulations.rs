@@ -20,10 +20,27 @@ use std::{
     fs::{File, OpenOptions},
     io::{self, BufWriter, Read as _, Seek as _, SeekFrom, Write},
     mem,
-    path::Path,
+    path::{Component, Path, PathBuf},
     sync::{Mutex, PoisonError},
 };
 use unitrisat::Matrix;
+
+/// `path` made absolute and lexically normalized: `.` components dropped and
+/// `..` applied to the preceding component, without consulting the file
+/// system, so that it works for files that do not exist yet.
+fn lexical_absolute(path: &Path) -> io::Result<PathBuf> {
+    let mut normal = PathBuf::new();
+    for component in std::path::absolute(path)?.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normal.pop();
+            }
+            other => normal.push(other),
+        }
+    }
+    Ok(normal)
+}
 
 /// Collected bytes kept in memory before spilling to a temporary file.
 const MEMORY_LIMIT: usize = 1 << 20;
@@ -49,12 +66,20 @@ impl Printer {
         if path.is_dir() {
             return Err(invalid("--out must name a file, not a directory"));
         }
+        let protected_message = "--out must not be the input, snapshot or checkpoint file";
+        // By name first: the checkpoint, for one, exists only after an
+        // interrupt, and would then replace the lines written so far.
+        let name = lexical_absolute(path)?;
+        for other in protected {
+            if lexical_absolute(other)? == name {
+                return Err(invalid(protected_message));
+            }
+        }
+        // Then links and other names of the same file.
         if path.exists() {
             for other in protected {
                 if other.exists() && same_file::is_same_file(path, other)? {
-                    return Err(invalid(
-                        "--out must not be the input, snapshot or checkpoint file",
-                    ));
+                    return Err(invalid(protected_message));
                 }
             }
         }

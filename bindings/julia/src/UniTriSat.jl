@@ -141,9 +141,14 @@ function _plot_results(request, primary; invoke=_invoke, render=_plot_triangulat
     plotting = invoke(merge(request, (settings=settings,)))
     length(plotting) == length(primary) || error("Rust plotting search returned a different number of polytopes")
     # Both ordered responses refer to exactly the same ordered batch input.
-    # Validate the whole batch before displaying any view.
+    # Validate the whole batch before displaying any view. With flag_sat the
+    # primary search counts only flag triangulations, so a polytope without
+    # one may still have a triangulation to plot; only the converse is checked.
+    restricted = get(request.settings, :flag_sat, false) === true
     for (original, result) in zip(primary, plotting)
-        (original.number_of_triangulations_found > 0) == (result.number_of_triangulations_found > 0) ||
+        primary_found = original.number_of_triangulations_found > 0
+        plotting_found = result.number_of_triangulations_found > 0
+        (restricted ? (!primary_found || plotting_found) : primary_found == plotting_found) ||
             error("Rust plotting search disagrees with the primary triangulation existence result")
         if result.number_of_triangulations_found > 0
             length(result.solution_simplices) == 1 || error("Rust plotting search did not retain its first triangulation")

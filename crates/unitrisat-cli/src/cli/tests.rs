@@ -1238,6 +1238,33 @@ fn resumed_runs_append_printed_triangulations_and_old_snapshots_load() {
 }
 
 #[test]
+fn out_cannot_name_a_checkpoint_that_does_not_exist_yet() {
+    let tree = tempfile::tempdir().unwrap();
+    let input = tree.path().join("F.txt");
+    fs::write(&input, TRIANGLE).unwrap();
+    // The default checkpoint, written only if the run is interrupted.
+    let default = tree.path().join("F.txt.resume.json");
+    let (result, out, _) = run(&input, &["--out", default.to_str().unwrap()]);
+    let error = result.expect_err("--out on the future checkpoint is refused");
+    assert!(error.to_string().contains("--out must not be"), "{error}");
+    assert!(out.is_empty() && !default.exists());
+    // An explicit checkpoint, under another spelling of the same name.
+    let checkpoint = tree.path().join("ck.json");
+    let same = tree.path().join(".").join("ck.json");
+    let (result, _, _) = run(
+        &input,
+        &[
+            "--checkpoint",
+            checkpoint.to_str().unwrap(),
+            "--out",
+            same.to_str().unwrap(),
+        ],
+    );
+    assert!(result.is_err());
+    assert!(!checkpoint.exists());
+}
+
+#[test]
 fn symmetry_breaking_parses_and_warns_even_with_quiet_output() {
     assert!(!parse(&["input"]).unwrap().search.break_symmetries);
     assert!(

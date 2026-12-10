@@ -309,7 +309,7 @@ pub(crate) fn execute<O: Write, E: Write>(
                                 index,
                                 &record.vertices,
                                 &settings,
-                                unitrisat::enumerate::Keep::None,
+                                unitrisat::Retain::None,
                             )
                             .map(|detailed| {
                                 timings = Some(detailed.timings);

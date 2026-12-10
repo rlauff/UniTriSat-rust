@@ -1,25 +1,24 @@
-//! Exact triangulation search for lattice polytopes.
+//! Exact SAT-based search for unimodular, regular, flag and quadratic
+//! triangulations of lattice polytopes.
 //!
-//! Supply vertex rows as a [`Matrix`] and select a [`Settings`] configuration.
-//! The default searches for one unimodular triangulation on the CPU. Set
-//! `goal` to [`enumerate::Goal::All`] for exhaustive enumeration; returned
-//! counts and [`Detailed::outcome`] distinguish completed, capped and early
-//! searches. Retained triangulations index `Detailed::simplices`, whose point
-//! indices refer to `Detailed::points` in effective full-dimensional coordinates.
+//! Give the vertices as a [`Matrix`], choose [`Settings`], and run a
+//! [`Search`]. The [`Report`] says how the search ended ([`Outcome`]) and
+//! what it counted ([`Counts`]); only what you ask for is computed or kept.
 //!
 //! ```
-//! use unitrisat::{triangulate, Matrix, Settings};
-//! let vertices = Matrix::new(2, vec![0, 0, 1, 0, 0, 1, 1, 1])?;
-//! let result = triangulate(&vertices, &Settings::default())?;
-//! assert_eq!(result.triangulations.len(), 1);
+//! use unitrisat::{Matrix, Retain, Search, Settings};
+//! let square = Matrix::new(2, vec![0, 0, 1, 0, 0, 1, 1, 1])?;
+//! let report = Search::new(&square, &Settings::default())
+//!     .retain(Retain::First)
+//!     .run()?;
+//! let triangulation = report.retained().next().unwrap();
+//! assert_eq!(triangulation.simplices().len(), 2);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
-//! Enable the `cuda` feature and set `intersection_backend` to
-//! [`IntersectionBackend::Gpu`] for GPU intersection in every solving mode,
-//! including incremental search. Unsupported or unavailable GPU execution
-//! falls back to the exact CPU implementation. Low-level numerical modules
-//! remain available for applications that need individual pipeline stages.
+//! With the `cuda` feature, [`IntersectionBackend::Gpu`] computes simplex
+//! intersections on the GPU, falling back to the exact CPU implementation
+//! when CUDA is unavailable.
 
 #![forbid(unsafe_code)]
 #![cfg_attr(
@@ -49,16 +48,27 @@
 
 pub use matrix::Matrix;
 pub use unitrisat_core::*;
-pub mod job;
+
+mod error;
+mod geometry;
+mod search;
 mod settings;
-pub use job::{Detailed, JobError};
+
+pub use error::{Error, ErrorKind};
+pub use geometry::{Geometry, Heights, Simplex, Triangulation};
+pub use search::{
+    Candidate, Counts, Outcome, Progress, Report, Retain, Search, StageTimes, StopToken,
+};
 pub use settings::{
     Goal, IntersectionBackend, Mode, ParseValueError, Settings, SettingsError, Simplices, Solver,
 };
 
-/// Searches an arbitrary vertex matrix with the requested settings, retaining
-/// every target encountered before the selected stopping condition.
-/// For count-only work, use [`job::run`] to avoid retaining triangulations.
-pub fn triangulate(vertices: &Matrix, settings: &Settings) -> Result<Detailed, JobError> {
-    job::run_detailed(1, vertices, settings, enumerate::Keep::All)
+/// Searches with `settings` and retains every target found:
+/// `Search::new(vertices, settings).retain(Retain::All).run()`.
+///
+/// # Errors
+///
+/// As [`Search::run`].
+pub fn triangulate(vertices: &Matrix, settings: &Settings) -> Result<Report, Error> {
+    Search::new(vertices, settings).retain(Retain::All).run()
 }

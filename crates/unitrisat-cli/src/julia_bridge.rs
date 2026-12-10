@@ -10,7 +10,7 @@ use std::{
     path::{Path, PathBuf},
     time::Instant,
 };
-use unitrisat::{Goal, Simplices, enumerate::Keep, input, matrix::Matrix};
+use unitrisat::{Goal, Retain, Simplices, input, matrix::Matrix};
 
 /// Protocol, input, computation or output failure. No partial batch is successful.
 #[derive(Debug, thiserror::Error)]
@@ -139,7 +139,7 @@ fn cap(text: Option<&str>) -> Result<Option<NonZeroU64>, BridgeError> {
 }
 
 impl RequestSettings {
-    fn settings(&self) -> Result<(Settings, Keep), BridgeError> {
+    fn settings(&self) -> Result<(Settings, Retain), BridgeError> {
         if self.flag_sat && !self.flag {
             // The original Julia implementation adds the SAT flag clauses only
             // alongside its per-triangulation flag check.
@@ -177,9 +177,9 @@ impl RequestSettings {
                 .with_max_solutions(cap(self.max_solutions.as_deref())?)
                 .with_max_regularity_tests(cap(self.max_regularity_tests.as_deref())?),
             match self.keep {
-                Retention::None => Keep::None,
-                Retention::First => Keep::First,
-                Retention::All => Keep::All,
+                Retention::None => Retain::None,
+                Retention::First => Retain::First,
+                Retention::All => Retain::All,
             },
         ))
     }
@@ -523,7 +523,7 @@ mod tests {
                 quadratic: 0,
                 seconds: 0.0,
             },
-            outcome: unitrisat::enumerate::Outcome::Complete,
+            outcome: unitrisat::Outcome::Complete,
             points,
             simplices: vec![0, 1, 2],
             triangulations: vec![vec![0]],

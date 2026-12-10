@@ -1,0 +1,487 @@
+//! Tests of the search API. The regression suite of the pre-0.1 job API
+//! lives in `legacy_tests`, on a small shim over [`Search`].
+
+use super::*;
+
+mod legacy_tests;
+
+/// Test-only instrumentation: what the pipeline built on this thread.
+pub(super) mod instrument {
+    use std::cell::{Cell, RefCell};
+    use unitrisat_core::enumerate::Keep;
+
+    thread_local! {
+        static KEEPS: RefCell<Vec<Keep>> = const { RefCell::new(Vec::new()) };
+        static REGULARITY: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// Records the retention passed to the core enumeration.
+    pub(crate) fn keep(keep: Keep) {
+        KEEPS.with(|keeps| keeps.borrow_mut().push(keep));
+    }
+
+    /// Records the construction of a regularity classifier.
+    pub(crate) fn regularity_built() {
+        REGULARITY.with(|count| count.set(count.get() + 1));
+    }
+
+    /// The retentions and regularity classifiers recorded since the last call.
+    pub(crate) fn take() -> (Vec<Keep>, usize) {
+        (
+            KEEPS.with(|keeps| std::mem::take(&mut *keeps.borrow_mut())),
+            REGULARITY.with(|count| count.replace(0)),
+        )
+    }
+}
+
+use crate::{
+    error::ErrorKind,
+    geometry::Heights,
+    settings::{Simplices, Solver},
+};
+use rug::Rational;
+use std::sync::{
+    Mutex,
+    atomic::{AtomicUsize, Ordering},
+};
+use unitrisat_core::families;
+
+const MODES: [Mode; 3] = [Mode::Serial, Mode::Split, Mode::Incremental];
+
+fn all() -> Settings {
+    Settings::default().with_goal(Goal::All)
+}
+
+#[test]
+fn default_runs_retain_nothing_and_build_no_regularity_classifier() {
+    let cube = families::hypercube(3).unwrap();
+    instrument::take();
+    for mode in MODES {
+        for settings in [
+            all().with_mode(mode),
+            all().with_mode(mode).with_flag(true),
+            all().with_mode(mode).with_flag_sat(true),
+        ] {
+            let report = Search::new(&cube, &settings).run().unwrap();
+            assert_eq!(report.outcome, Outcome::Complete);
+            assert!(report.counts.triangulations > 0);
+            assert!(report.triangulations.is_empty());
+            assert!(report.geometry.is_none(), "geometry dropped");
+            assert_eq!(report.counts.regular, None);
+            assert_eq!(report.counts.regularity_tests, None);
+            // The core enumeration was told to keep nothing, and no
+            // regularity LP classifier was built.
+            assert_eq!(instrument::take(), (vec![Keep::None], 0), "{settings:?}");
+        }
+        // A visitor alone still retains nothing.
+        let visits = AtomicUsize::new(0);
+        let report = Search::new(&cube, &all().with_mode(mode))
+            .for_each_candidate(|_| {
+                visits.fetch_add(1, Ordering::SeqCst);
+                ControlFlow::Continue(())
+            })
+            .run()
+            .unwrap();
+        assert_eq!(visits.load(Ordering::SeqCst), 72);
+        assert!(report.triangulations.is_empty());
+        assert_eq!(instrument::take(), (vec![Keep::None], 0));
+        // Regularity builds exactly one classifier.
+        let regular = Search::new(&cube, &all().with_mode(mode).with_regular(true))
+            .run()
+            .unwrap();
+        assert_eq!(regular.counts.regular, Some(72));
+        assert_eq!(regular.counts.regularity_tests, Some(72));
+        assert_eq!(instrument::take(), (vec![Keep::None], 1));
+    }
+}
+
+#[test]
+fn retention_keeps_targets_with_their_geometry() {
+    let cube = families::hypercube(3).unwrap();
+    let first = Search::new(&cube, &all())
+        .retain(Retain::First)
+        .run()
+        .unwrap();
+    assert_eq!(first.triangulations.len(), 1);
+    assert_eq!(first.retained().count(), 1);
+    let every = Search::new(&cube, &all())
+        .retain(Retain::All)
+        .run()
+        .unwrap();
+    assert_eq!(every.triangulations.len(), 72);
+    assert!(
+        every.triangulations.windows(2).all(|w| w[0] < w[1]),
+        "sorted"
+    );
+    let geometry = every.geometry.as_ref().unwrap();
+    for t in every.retained() {
+        assert_eq!(t.simplices().len(), 6);
+        assert!(std::ptr::eq(t.geometry(), geometry));
+    }
+    let kept = Search::new(&cube, &all()).keep_geometry().run().unwrap();
+    assert!(kept.triangulations.is_empty());
+    assert_eq!(
+        kept.geometry.unwrap().simplex_count(),
+        geometry.simplex_count()
+    );
+    assert_eq!(
+        crate::triangulate(&cube, &all())
+            .unwrap()
+            .triangulations
+            .len(),
+        72
+    );
+}
+
+/// Whether integer `heights` (by point) lift every simplex of `t` to a
+/// lower facet of the lifted vertices, in projected coordinates: each other
+/// vertex lies strictly above the affine function through the simplex.
+fn induces_lower_hull(t: &Triangulation<'_>, heights: &Heights) -> bool {
+    let geometry = t.geometry();
+    let points: Vec<&[i64]> = geometry.projected_points().iter_rows().collect();
+    let heights = heights.to_strings();
+    let height = |p: u32| -> Rational {
+        heights[p as usize]
+            .as_deref()
+            .unwrap()
+            .parse::<rug::Integer>()
+            .unwrap()
+            .into()
+    };
+    let vertices: std::collections::BTreeSet<u32> =
+        t.simplices().flat_map(|s| s.points().to_vec()).collect();
+    let row = |p: u32, lifted: bool| {
+        let mut row: Vec<Rational> = points[p as usize].iter().map(|&x| x.into()).collect();
+        row.push(1.into());
+        if lifted {
+            row.push(height(p));
+        }
+        row
+    };
+    let det = |mut m: Vec<Vec<Rational>>| {
+        let n = m.len();
+        let mut det = Rational::from(1);
+        for k in 0..n {
+            let Some(pivot) = (k..n).find(|&r| m[r][k] != 0) else {
+                return Rational::new();
+            };
+            if pivot != k {
+                m.swap(pivot, k);
+                det = -det;
+            }
+            det *= &m[k][k];
+            for r in k + 1..n {
+                let factor = Rational::from(&m[r][k] / &m[k][k]);
+                let (upper, lower) = m.split_at_mut(r);
+                for (x, y) in lower[0].iter_mut().zip(&upper[k]).skip(k) {
+                    *x -= Rational::from(&factor * y);
+                }
+            }
+        }
+        det
+    };
+    t.simplices().all(|simplex| {
+        let base = det(simplex.points().iter().map(|&v| row(v, false)).collect());
+        vertices
+            .iter()
+            .filter(|v| !simplex.points().contains(v))
+            .all(|&p| {
+                let mut lifted: Vec<_> = simplex.points().iter().map(|&v| row(v, true)).collect();
+                lifted.push(row(p, true));
+                det(lifted) / &base > 0
+            })
+    })
+}
+
+#[test]
+fn candidates_carry_search_facts_and_lazy_checks_agree() {
+    let cube = families::hypercube(3).unwrap();
+    for mode in MODES {
+        let settings = all().with_mode(mode).with_regular(true).with_flag(true);
+        let seen = Mutex::new(Vec::new());
+        let report = Search::new(&cube, &settings)
+            .for_each_candidate(|c| {
+                let t = c.triangulation();
+                let regular = t.is_regular().unwrap();
+                let flag = t.is_flag().unwrap();
+                if let Some(known) = c.regular() {
+                    assert_eq!(known, regular);
+                }
+                assert_eq!(c.flag(), Some(flag));
+                assert_eq!(c.is_target(), regular && flag);
+                if let Some(quadratic) = c.quadratic() {
+                    assert_eq!(quadratic, regular && flag);
+                }
+                let witness = t.regularity_witness().unwrap();
+                assert_eq!(witness.is_some(), regular);
+                if let Some(heights) = witness {
+                    assert!(induces_lower_hull(&t, &heights), "{t:?} {heights:?}");
+                }
+                seen.lock().unwrap().push((c.regular(), c.is_target()));
+                ControlFlow::Continue(())
+            })
+            .run()
+            .unwrap();
+        let seen = seen.into_inner().unwrap();
+        assert_eq!(seen.len() as u64, report.counts.triangulations);
+        let targets = seen.iter().filter(|(_, target)| *target).count() as u64;
+        assert_eq!(Some(targets), report.counts.quadratic);
+        // Non-flag candidates go untested once a regular one is seen.
+        assert!(
+            seen.iter().any(|(regular, _)| regular.is_none()),
+            "{mode:?}"
+        );
+    }
+}
+
+#[test]
+fn witnesses_induce_triangulations_of_projected_and_nondegenerate_inputs() {
+    // A lower-dimensional input (a lattice hexagon-like polygon in the
+    // plane x + y + z = 2 of Z^3) and the nondegenerate 3-cube.
+    let tilted = Matrix::new(3, vec![2, 0, 0, 0, 2, 0, 0, 0, 2]).unwrap();
+    for (vertices, simplices) in [
+        (tilted, Simplices::Unimodular),
+        (families::hypercube(3).unwrap(), Simplices::Nondegenerate),
+    ] {
+        let geometry = Geometry::new(&vertices, simplices).unwrap();
+        let settings = all().with_simplices(simplices);
+        let checked = AtomicUsize::new(0);
+        Search::on(&geometry, &settings)
+            .for_each_target(|c| {
+                let t = c.triangulation();
+                if let Some(heights) = t.regularity_witness().unwrap() {
+                    assert_eq!(heights.len(), geometry.points().rows());
+                    assert!(induces_lower_hull(&t, &heights));
+                    // Coprime integers.
+                    let gcd = heights
+                        .to_strings()
+                        .into_iter()
+                        .flatten()
+                        .map(|h| h.parse::<rug::Integer>().unwrap())
+                        .fold(rug::Integer::new(), |g, h| g.gcd(&h));
+                    assert!(gcd == 1 || gcd == 0);
+                    checked.fetch_add(1, Ordering::SeqCst);
+                }
+                ControlFlow::Continue(())
+            })
+            .run()
+            .unwrap();
+        assert!(checked.load(Ordering::SeqCst) > 0);
+    }
+}
+
+#[test]
+fn flag_restricted_candidates_are_flag_and_plain_ones_unknown() {
+    let cube = families::hypercube(3).unwrap();
+    let flags = Mutex::new(Vec::new());
+    Search::new(&cube, &all().with_flag_sat(true))
+        .for_each_candidate(|c| {
+            flags
+                .lock()
+                .unwrap()
+                .push((c.flag(), c.regular(), c.quadratic()));
+            ControlFlow::Continue(())
+        })
+        .run()
+        .unwrap();
+    let flags = flags.into_inner().unwrap();
+    assert_eq!(flags.len(), 64);
+    assert!(flags.iter().all(|f| *f == (Some(true), None, None)));
+    Search::new(&cube, &all())
+        .for_each_target(|c| {
+            assert_eq!((c.flag(), c.regular(), c.is_target()), (None, None, true));
+            ControlFlow::Continue(())
+        })
+        .run()
+        .unwrap();
+}
+
+#[test]
+fn a_visitor_break_stops_without_stopping_the_token() {
+    let cube = families::hypercube(3).unwrap();
+    let token = StopToken::new();
+    for mode in MODES {
+        let visits = AtomicUsize::new(0);
+        let report = Search::new(&cube, &all().with_mode(mode))
+            .stop_token(&token)
+            .for_each_target(|_| {
+                visits.fetch_add(1, Ordering::SeqCst);
+                ControlFlow::Break(())
+            })
+            .run()
+            .unwrap();
+        assert_eq!(report.outcome, Outcome::Stopped, "{mode:?}");
+        assert!(report.outcome.is_lower_bound());
+        assert!(report.counts.triangulations >= 1);
+        assert!(visits.load(Ordering::SeqCst) < 72);
+        assert!(!token.is_stopped(), "the visitor's stop is local");
+    }
+}
+
+#[test]
+fn stop_tokens_end_searches_from_other_threads() {
+    let cube = families::hypercube(3).unwrap();
+    let stopped = StopToken::new();
+    stopped.stop();
+    let report = Search::new(&cube, &all().with_regular(true))
+        .stop_token(&stopped)
+        .run()
+        .unwrap();
+    assert_eq!(report.outcome, Outcome::Stopped);
+    assert_eq!(report.counts.triangulations, 0);
+    assert_eq!(report.counts.regular, Some(0));
+    for mode in MODES {
+        for solver in [Solver::PicoSat, Solver::Cadical] {
+            let token = StopToken::new();
+            let remote = token.clone();
+            let settings = all().with_mode(mode).with_solver(solver);
+            let report = std::thread::scope(|scope| {
+                scope.spawn(move || {
+                    std::thread::sleep(Duration::from_millis(30));
+                    remote.stop();
+                });
+                Search::new(&cube, &settings)
+                    .stop_token(&token)
+                    .for_each_candidate(|_| {
+                        std::thread::sleep(Duration::from_millis(5));
+                        ControlFlow::Continue(())
+                    })
+                    .run()
+                    .unwrap()
+            });
+            assert_eq!(report.outcome, Outcome::Stopped, "{mode:?} {solver:?}");
+            assert!(report.counts.triangulations < 72);
+        }
+    }
+}
+
+#[test]
+fn searches_on_a_shared_geometry_match_searches_from_vertices() {
+    let cube = families::hypercube(3).unwrap();
+    let geometry = Geometry::new(&cube, Simplices::Unimodular).unwrap();
+    for settings in [all(), all().with_regular(true), all().with_flag(true)] {
+        let on = Search::on(&geometry, &settings)
+            .retain(Retain::All)
+            .keep_geometry()
+            .run()
+            .unwrap();
+        let new = Search::new(&cube, &settings)
+            .retain(Retain::All)
+            .run()
+            .unwrap();
+        assert_eq!(on.counts, new.counts);
+        assert_eq!(on.triangulations, new.triangulations);
+        assert_eq!(on.timings.lattice, Duration::ZERO);
+        assert!(on.geometry.is_none() && on.retained().count() == 0);
+        for t in &on.triangulations {
+            assert!(geometry.triangulation(t).unwrap().is_regular().is_ok());
+        }
+    }
+    let mismatch = Search::on(&geometry, &all().with_simplices(Simplices::Nondegenerate))
+        .run()
+        .unwrap_err();
+    assert_eq!(mismatch.settings(), Some(&SettingsError::SimplicesMismatch));
+}
+
+#[test]
+fn progress_events_arrive_in_stage_order_on_the_caller() {
+    let square = families::hypercube(2).unwrap();
+    let caller = std::thread::current().id();
+    let mut events = Vec::new();
+    Search::new(&square, &all())
+        .progress(|event| {
+            assert_eq!(std::thread::current().id(), caller);
+            events.push(event);
+        })
+        .run()
+        .unwrap();
+    assert!(matches!(
+        events.as_slice(),
+        [
+            Progress::Points { count: 4 },
+            Progress::Simplices { count: 4 },
+            Progress::Formula { variables: 4, .. },
+            Progress::Solving,
+            Progress::Finished { .. },
+        ]
+    ));
+}
+
+#[test]
+fn failures_are_typed_errors() {
+    let point = Matrix::new(2, vec![1, 1]).unwrap();
+    let error = Search::new(&point, &Settings::default()).run().unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Input);
+    let square = families::hypercube(2).unwrap();
+    let error = Search::new(&square, &Settings::default().with_regular_learn(true))
+        .run()
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Settings);
+    let error = Search::new(&square, &all())
+        .for_each_target(|_| panic!("visitor failed"))
+        .run()
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Internal);
+    assert_eq!(error.to_string(), "panic: visitor failed");
+    let geometry = Geometry::new(&square, Simplices::Unimodular).unwrap();
+    for bad in [&[1, 0][..], &[0, 9][..], &[0, 0][..]] {
+        assert_eq!(
+            geometry.triangulation(bad).unwrap_err().kind(),
+            ErrorKind::Input
+        );
+    }
+}
+
+#[test]
+fn geometry_reports_input_and_projected_coordinates() {
+    let square = Matrix::new(3, vec![0, 0, 5, 1, 0, 5, 0, 1, 5, 1, 1, 5]).unwrap();
+    let geometry = Geometry::new(&square, Simplices::Unimodular).unwrap();
+    assert_eq!((geometry.dimension(), geometry.ambient_dimension()), (2, 3));
+    assert_eq!(geometry.points().rows(), 4);
+    assert_eq!(geometry.projected_points().columns(), 2);
+    assert_eq!(geometry.simplices().len(), geometry.simplex_count());
+    for simplex in geometry.simplices() {
+        assert_eq!(
+            geometry.simplex(simplex.index()).unwrap().points(),
+            simplex.points()
+        );
+        for coordinates in simplex.coordinates() {
+            assert_eq!(coordinates.len(), 3);
+            assert_eq!(coordinates[2], 5);
+        }
+    }
+    assert!(geometry.simplex(4).is_none());
+    let full = Geometry::new(&families::hypercube(2).unwrap(), Simplices::Unimodular).unwrap();
+    assert_eq!(full.points(), full.projected_points());
+}
+
+#[test]
+fn heights_scale_to_coprime_integers_and_convert() {
+    let heights = Heights::new(
+        4,
+        vec![
+            (0, Rational::from((1, 2))),
+            (2, Rational::from((3, 4))),
+            (3, Rational::from(-1)),
+        ],
+    );
+    assert_eq!(heights.len(), 4);
+    assert_eq!(
+        heights.to_i64(),
+        Some(vec![Some(2), None, Some(3), Some(-4)])
+    );
+    assert_eq!(
+        heights.to_strings(),
+        vec![Some("2".into()), None, Some("3".into()), Some("-4".into())]
+    );
+    let big: rug::Integer = rug::Integer::from(1) << 70;
+    let huge = Heights::new(
+        2,
+        vec![(0, Rational::from(big.clone())), (1, Rational::from(1))],
+    );
+    assert_eq!(huge.to_i64(), None);
+    assert_eq!(
+        huge.to_strings(),
+        vec![Some(big.to_string()), Some("1".into())]
+    );
+}

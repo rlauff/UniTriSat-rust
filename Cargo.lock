@@ -1193,6 +1193,7 @@ name = "unitrisat"
 version = "0.1.0"
 dependencies = [
  "rayon",
+ "rug",
  "thiserror",
  "unitrisat-core",
  "unitrisat-gpu",

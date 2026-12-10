@@ -113,12 +113,23 @@ pub struct Options {
 pub struct Cancel {
     requested: AtomicBool,
     stops: Mutex<Vec<Arc<AtomicBool>>>,
+    /// Cancelling the parent cancels this handle too.
+    parent: Option<Arc<Cancel>>,
 }
 
 impl Cancel {
     /// A handle that has not been cancelled.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A handle that is also cancelled whenever `parent` is, while cancelling
+    /// it leaves `parent` alone.
+    pub fn linked(parent: Arc<Cancel>) -> Self {
+        Self {
+            parent: Some(parent),
+            ..Self::default()
+        }
     }
 
     /// Requests cancellation and interrupts every registered solver.
@@ -129,9 +140,11 @@ impl Cancel {
         }
     }
 
-    /// Whether [`Cancel::cancel`] has been called.
+    /// Whether [`Cancel::cancel`] has been called on this handle or a
+    /// parent.
     pub fn is_cancelled(&self) -> bool {
         self.requested.load(Ordering::SeqCst)
+            || self.parent.as_deref().is_some_and(Cancel::is_cancelled)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Vec<Arc<AtomicBool>>> {
@@ -146,17 +159,25 @@ impl Cancel {
         if self.is_cancelled() {
             stop.store(true, Ordering::SeqCst);
         }
+        drop(stops);
         Registration {
             cancel: self,
             stop: Arc::clone(stop),
+            parent: self
+                .parent
+                .as_deref()
+                .map(|parent| Box::new(parent.register(stop))),
         }
     }
 }
 
-/// Removes a registered flag from its [`Cancel`] when dropped.
+/// Removes a registered flag from its [`Cancel`] (and its parents) when
+/// dropped.
 struct Registration<'a> {
     cancel: &'a Cancel,
     stop: Arc<AtomicBool>,
+    #[allow(dead_code, reason = "unregisters from the parent when dropped")]
+    parent: Option<Box<Registration<'a>>>,
 }
 
 impl Drop for Registration<'_> {

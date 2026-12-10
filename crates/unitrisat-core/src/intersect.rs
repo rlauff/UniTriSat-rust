@@ -462,7 +462,28 @@ pub fn intersecting_pairs(
     dimension: usize,
     simplices: &[u32],
 ) -> Result<Vec<(u32, u32)>, IntersectError> {
-    dispatch(points, dimension, simplices, Job::Collect)
+    dispatch(
+        points,
+        dimension,
+        simplices,
+        Job::Collect { stop: &|| false },
+    )
+    .map(Option::unwrap_or_default)
+}
+
+/// [`intersecting_pairs`], giving up with `Ok(None)` once `stop` returns
+/// `true`.
+///
+/// `stop` is called before each row (simplex `i` against every later
+/// simplex), possibly from several threads, so a stop takes effect within
+/// one row per thread.
+pub fn intersecting_pairs_until(
+    points: &[i64],
+    dimension: usize,
+    simplices: &[u32],
+    stop: &(dyn Fn() -> bool + Sync),
+) -> Result<Option<Vec<(u32, u32)>>, IntersectError> {
+    dispatch(points, dimension, simplices, Job::Collect { stop })
 }
 
 /// The pairs of [`intersecting_pairs`], one row at a time, for consumers that
@@ -489,10 +510,18 @@ pub type RowSink<'a> = &'a (dyn Fn(&[(u32, u32)]) -> bool + Sync);
 /// What [`search_lane`] does with the rows.
 #[derive(Clone, Copy)]
 enum Job<'a> {
-    /// Collect all pairs in order.
-    Collect,
+    /// Collect all pairs in order, unless `stop` returns `true` first.
+    Collect { stop: &'a (dyn Fn() -> bool + Sync) },
     /// Hand rows to `sink` from `workers` threads; collects nothing.
     Stream { workers: usize, sink: RowSink<'a> },
+}
+
+/// Why a collecting search ended early.
+enum Halt {
+    /// The stop callback returned `true`.
+    Stopped,
+    /// A row failed.
+    Failed(IntersectError),
 }
 
 fn dispatch(
@@ -500,7 +529,7 @@ fn dispatch(
     dimension: usize,
     simplices: &[u32],
     job: Job<'_>,
-) -> Result<Vec<(u32, u32)>, IntersectError> {
+) -> Result<Option<Vec<(u32, u32)>>, IntersectError> {
     match dimension {
         2 => search::<2, 3>(points, simplices, job),
         3 => search::<3, 4>(points, simplices, job),
@@ -519,7 +548,7 @@ fn search<const D: usize, const V: usize>(
     points: &[i64],
     simplices: &[u32],
     job: Job<'_>,
-) -> Result<Vec<(u32, u32)>, IntersectError>
+) -> Result<Option<Vec<(u32, u32)>>, IntersectError>
 where
     Dims: Gcross<D> + CrossAxes<D, V>,
 {
@@ -561,7 +590,7 @@ fn search_lane<T: Lane, const D: usize, const V: usize>(
     points: &[i64],
     simplices: &[u32],
     job: Job<'_>,
-) -> Result<Vec<(u32, u32)>, IntersectError>
+) -> Result<Option<Vec<(u32, u32)>>, IntersectError>
 where
     Dims: Gcross<D> + CrossAxes<D, V>,
 {
@@ -609,21 +638,31 @@ where
         Ok(out)
     };
     let (workers, sink) = match job {
-        Job::Collect => {
+        Job::Collect { stop } => {
+            let row = |i: usize| -> Result<Vec<(u32, u32)>, Halt> {
+                if stop() {
+                    return Err(Halt::Stopped);
+                }
+                row(i).map_err(Halt::Failed)
+            };
             // A one-thread pool only adds scheduling overhead (about 60% on
             // a 248-simplex 3D case), so it runs serially too.
-            let rows: Vec<Vec<(u32, u32)>> =
+            let rows: Result<Vec<Vec<(u32, u32)>>, Halt> =
                 if n < PARALLEL_THRESHOLD || rayon::current_num_threads() <= 1 {
-                    (0..n).map(row).collect::<Result<_, _>>()?
+                    (0..n).map(row).collect()
                 } else {
-                    (0..n).into_par_iter().map(row).collect::<Result<_, _>>()?
+                    (0..n).into_par_iter().map(row).collect()
                 };
-            return Ok(rows.into_iter().flatten().collect());
+            return match rows {
+                Ok(rows) => Ok(Some(rows.into_iter().flatten().collect())),
+                Err(Halt::Stopped) => Ok(None),
+                Err(Halt::Failed(error)) => Err(error),
+            };
         }
         Job::Stream { workers, sink } => (workers.max(1), sink),
     };
     stream_rows(n, workers, sink, row, |_| Ok(std::thread::Builder::new()))?;
-    Ok(Vec::new())
+    Ok(Some(Vec::new()))
 }
 
 /// Start every worker before allowing sink calls. If creation fails partway,

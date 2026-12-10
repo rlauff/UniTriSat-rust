@@ -17,19 +17,35 @@ use unitrisat_core::{
 
 /// Why a search or geometry computation failed.
 ///
-/// The [`Display`](fmt::Display) text names the failing stage, for example
-/// `hull: ...` or `search: ...`; [`Error::kind`] classifies it, and
-/// [`std::error::Error::source`] exposes the underlying cause. Stopping a
-/// search early is not an error; see [`Outcome`](crate::Outcome).
+/// Following the standard library convention, the
+/// [`Display`](fmt::Display) text names only the failing stage, for example
+/// `hull`, `search` or `invalid settings`, and
+/// [`source`](std::error::Error::source) returns the underlying cause, so
+/// error reporters such as `anyhow` print each part once. To print the whole
+/// message yourself, walk the chain (see the example). [`Error::kind`]
+/// classifies the failure. Stopping a search early is not an error; see
+/// [`Outcome`](crate::Outcome).
+///
+/// `Error` is `Send + Sync + 'static`, so it fits `Box<dyn std::error::Error
+/// + Send + Sync>` and `anyhow::Error`.
 ///
 /// # Examples
 ///
 /// ```
+/// use std::error::Error as _;
 /// use unitrisat::{ErrorKind, Geometry, Matrix, Simplices};
 /// let point = Matrix::new(2, vec![3, 4])?;
 /// let error = Geometry::new(&point, Simplices::Unimodular).unwrap_err();
 /// assert_eq!(error.kind(), ErrorKind::Input);
-/// assert!(error.to_string().starts_with("projection: "));
+/// assert_eq!(error.to_string(), "projection");
+/// // The full message: the stage, then each cause.
+/// let mut message = error.to_string();
+/// let mut cause = error.source();
+/// while let Some(inner) = cause {
+///     message = format!("{message}: {inner}");
+///     cause = inner.source();
+/// }
+/// assert_eq!(message, "projection: the polytope is a single point");
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub struct Error {
@@ -62,40 +78,41 @@ pub enum ErrorKind {
     Internal,
 }
 
-/// The failure of one stage, with its stage name in the message.
+/// The failure of one stage. The message is the stage name; the cause is
+/// the source, except for the two variants without one.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Inner {
-    #[error(transparent)]
+    #[error("invalid settings")]
     Settings(#[from] SettingsError),
-    #[error("projection: {0}")]
+    #[error("projection")]
     Projection(#[from] ProjectionError),
-    #[error("hull: {0}")]
+    #[error("hull")]
     Hull(#[from] HullError),
-    #[error("lattice points: {0}")]
+    #[error("lattice points")]
     Points(#[from] PointsError),
-    #[error("simplices: {0}")]
+    #[error("simplices")]
     Simplices(#[from] SimplicesError),
-    #[error("faces: {0}")]
+    #[error("faces")]
     Faces(#[from] FacesError),
-    #[error("intersections: {0}")]
+    #[error("intersections")]
     Intersect(#[from] IntersectError),
-    #[error("formula: {0}")]
+    #[error("formula")]
     Cnf(#[from] CnfError),
-    #[error("symmetry: {0}")]
+    #[error("symmetry")]
     Symmetry(#[from] SymmetryError),
-    #[error("central simplices: {0}")]
+    #[error("central simplices")]
     Central(#[from] CentralError),
-    #[error("regularity: {0}")]
+    #[error("regularity")]
     Regular(#[from] RegularError),
-    #[error("flagness: {0}")]
+    #[error("flagness")]
     Flag(#[from] FlagError),
-    #[error("search: {0}")]
+    #[error("search")]
     Search(#[from] EnumerateError<Infallible>),
-    #[error("search: {0}")]
+    #[error("search")]
     SearchRegular(#[from] EnumerateError<RegularError>),
-    #[error("search: {0}")]
+    #[error("search")]
     SearchFlag(#[from] EnumerateError<FlagError>),
-    #[error("search: {0}")]
+    #[error("search")]
     SearchQuadratic(#[from] EnumerateError<QuadraticError<RegularError>>),
     #[error("triangulation: {0}")]
     Triangulation(&'static str),
@@ -164,6 +181,7 @@ impl fmt::Debug for Error {
         f.debug_struct("Error")
             .field("kind", &self.kind)
             .field("message", &self.inner.to_string())
+            .field("source", &std::error::Error::source(self))
             .finish()
     }
 }
@@ -311,10 +329,12 @@ mod tests {
         assert!(settings.source().is_some());
         let point = Error::from(Inner::from(ProjectionError::Point));
         assert_eq!(point.kind(), ErrorKind::Input);
+        assert_eq!(point.to_string(), "projection");
         assert_eq!(
-            point.to_string(),
-            "projection: the polytope is a single point"
+            point.source().map(ToString::to_string).as_deref(),
+            Some("the polytope is a single point")
         );
+        assert_eq!(settings.to_string(), "invalid settings");
         assert!(point.settings().is_none());
         let unsupported = Error::from(Inner::from(IntersectError::UnsupportedDimension(11)));
         assert_eq!(unsupported.kind(), ErrorKind::Unsupported);
@@ -322,7 +342,8 @@ mod tests {
             SolveError::Inconclusive,
         )));
         assert_eq!(search.kind(), ErrorKind::Backend);
-        assert!(search.to_string().starts_with("search: "));
+        assert_eq!(search.to_string(), "search");
+        assert!(search.source().is_some());
         let check = Error::from(Inner::from(EnumerateError::<RegularError>::Check(
             RegularError::Internal,
         )));

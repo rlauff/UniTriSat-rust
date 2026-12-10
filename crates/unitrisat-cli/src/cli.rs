@@ -14,7 +14,7 @@ use std::{
     time::Duration,
 };
 use unitrisat::{
-    Goal, SettingsError, Simplices as SimplicesKind, Solver as SatSolver,
+    Goal, KissatConflict, SettingsError, Simplices as SimplicesKind, Solver as SatSolver,
     input::{self, InputError},
 };
 
@@ -343,12 +343,12 @@ pub(crate) fn settings_message(error: &SettingsError) -> String {
             "Kissat is unavailable on Windows; use PicoSAT or CaDiCaL".into()
         }
         SettingsError::KissatUnsupported(option) => {
-            let flag = match *option {
-                "incremental mode" => " (--mode incremental)",
-                "regularity filtering" => " (--regular)",
-                "carrier filtering" => " (--flag-carrier)",
-                "flag filtering" => " (--flag)",
-                "enumerating all triangulations" => " (--all / --find-all)",
+            let flag = match option {
+                KissatConflict::Incremental => " (--mode incremental)",
+                KissatConflict::Regular => " (--regular)",
+                KissatConflict::FlagCarrier => " (--flag-carrier)",
+                KissatConflict::Flag => " (--flag)",
+                KissatConflict::AllTargets => " (--all / --find-all)",
                 _ => "",
             };
             format!(

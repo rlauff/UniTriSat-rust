@@ -164,7 +164,9 @@ impl Row {
             index,
             status: status(report.outcome, counts.regularity_limited),
             triangulations: counts.triangulations,
-            regular: counts.regular.unwrap_or(0),
+            // Under a flag restriction the library reports the regular flag
+            // triangulations as quadratic only; rows keep them in both columns.
+            regular: counts.regular.or(counts.quadratic).unwrap_or(0),
             flag: counts.flag.unwrap_or(0),
             quadratic: counts.quadratic.unwrap_or(0),
             seconds,
@@ -179,7 +181,7 @@ pub(crate) fn status(outcome: Outcome, limited: bool) -> Status {
     match outcome {
         Outcome::Complete | Outcome::Found if limited => Status::RegLimit,
         Outcome::Complete | Outcome::Found => Status::Ok,
-        // A lower bound, never `ok` (REVIEW.md R28).
+        // A lower bound, never `ok`.
         _ => Status::Capped,
     }
 }
@@ -198,12 +200,20 @@ pub enum JobError {
     Stopped,
 }
 
-/// The message of a library error; settings conflicts in terms of the flags.
+/// The message of a library error: the failing stage and its causes, for
+/// example `hull: ...`; settings conflicts in terms of the flags.
 fn message(error: &unitrisat::Error) -> String {
-    match error.settings() {
-        Some(settings) => crate::cli::settings_message(settings),
-        None => error.to_string(),
+    if let Some(settings) = error.settings() {
+        return crate::cli::settings_message(settings);
     }
+    let mut message = error.to_string();
+    let mut cause = std::error::Error::source(error);
+    while let Some(inner) = cause {
+        message.push_str(": ");
+        message.push_str(&inner.to_string());
+        cause = inner.source();
+    }
+    message
 }
 
 /// Wall times of the consecutive pipeline stages, in seconds.

@@ -64,7 +64,7 @@ pub fn parts(geometry: &Geometry) -> Parts<'_> {
     Parts {
         dimension: geometry.dimension(),
         points: geometry.projected_points(),
-        facets: geometry.facets(),
+        facets: geometry.hull_facets(),
         simplices: geometry.labels(),
         faces: geometry.faces(),
     }

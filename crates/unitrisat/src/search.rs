@@ -54,10 +54,22 @@ mod tests;
 ///   events and live counts; a [`StopToken`] ends the search from another
 ///   thread.
 ///
-/// Searches use the threads of the current rayon pool
-/// (`pool.install(|| search.run())` to choose them). A panic anywhere in the
-/// search, including in a callback, becomes an [`ErrorKind::Internal`]
-/// error.
+/// Searches use the threads of the current rayon pool, or in incremental
+/// mode as many threads as it has. To choose the pool, build and run the
+/// search inside it: `pool.install(|| Search::new(..).run())`. A panic
+/// anywhere in the search, including in a callback, becomes an
+/// [`ErrorKind::Internal`] error.
+///
+/// A `Search` is built and run on one thread: it is not `Send`, so that a
+/// [progress callback](Search::progress) may hold an `Rc` or a `RefCell`
+/// borrow. Its result, a [`Report`] or an [`Error`], is `Send` and `Sync`.
+///
+/// ```compile_fail,E0277
+/// # use unitrisat::{Search, Settings, families};
+/// fn send<T: Send>(_: T) {}
+/// let cube = families::hypercube(3).unwrap();
+/// send(Search::new(&cube, &Settings::default())); // a Search is not Send
+/// ```
 ///
 /// [`ErrorKind::Internal`]: crate::ErrorKind::Internal
 ///
@@ -69,7 +81,7 @@ mod tests;
 /// let settings = Settings::default().with_goal(Goal::All).with_regular(true);
 /// let report = Search::new(&cube, &settings).run()?;
 /// assert_eq!(report.outcome, Outcome::Complete);
-/// assert_eq!(report.counts.triangulations, 74 - 2); // 72 unimodular ones
+/// assert_eq!(report.counts.triangulations, 72); // the cube's 74 minus the 2 non-unimodular ones
 /// assert_eq!(report.counts.regular, Some(72));
 /// assert!(report.triangulations.is_empty()); // nothing retained
 /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -213,7 +225,8 @@ impl<'a> Search<'a> {
     }
 
     /// Calls `visit` with every target triangulation as it is found: exactly
-    /// the triangulations counted as targets. Replaces an earlier visitor.
+    /// the targets counted, until the search is stopped. Replaces an earlier
+    /// visitor.
     ///
     /// The [`Candidate`] is borrowed for the call only; nothing is stored
     /// unless the visitor stores it ([`Triangulation::to_vec`]). The visitor
@@ -221,9 +234,11 @@ impl<'a> Search<'a> {
     /// use atomics or a `Mutex` for shared state.
     ///
     /// Returning [`ControlFlow::Break`] stops this search, which then ends
-    /// with [`Outcome::Stopped`] (unless it had already ended otherwise);
-    /// no further candidate is visited. Unlike [`StopToken::stop`], it does
-    /// not stop other searches. A panic in the visitor ends the search with
+    /// with [`Outcome::Stopped`] (unless it had already ended otherwise).
+    /// After that, only calls already in progress on other threads may
+    /// still happen, while candidates that other solver threads were
+    /// classifying are still counted, so the counts may exceed the visited
+    /// targets. Unlike [`StopToken::stop`], it does not stop other searches. A panic in the visitor ends the search with
     /// an [`ErrorKind::Internal`](crate::ErrorKind::Internal) error.
     ///
     /// # Examples
@@ -338,8 +353,9 @@ impl<'a> Search<'a> {
     /// Ends the search early when `token` is stopped, from any thread.
     ///
     /// The search then returns `Ok` with [`Outcome::Stopped`] and
-    /// lower-bound counts. A token stopped before [`Search::run`] skips the
-    /// solving. See [`StopToken`] for an example.
+    /// lower-bound counts. A token stopped before [`Search::run`] skips
+    /// everything after building the geometry. See [`StopToken`] for an
+    /// example and for when a stop takes effect.
     pub fn stop_token(mut self, token: &StopToken) -> Self {
         self.stop = Some(token.clone());
         self
@@ -382,13 +398,13 @@ impl<'a> Search<'a> {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn run(self) -> Result<Report, Error> {
+        let start = Instant::now();
         self.settings.validate()?;
         if let Input::Geometry(geometry) = self.input
             && geometry.simplices_kind() != self.settings.simplices
         {
             return Err(SettingsError::SimplicesMismatch.into());
         }
-        let start = Instant::now();
         let Self {
             input,
             settings,
@@ -519,6 +535,28 @@ impl<'a> Candidate<'a> {
 /// To stop one search from inside its own visitor, return
 /// [`ControlFlow::Break`] instead; that does not stop the token.
 ///
+/// # When a stop takes effect
+///
+/// A search checks its token, and the deadline of [`Settings::timeout`], at
+/// these points:
+///
+/// - once the [`Geometry`] is built or, with [`Search::on`], when the run
+///   starts;
+/// - between the steps that build the SAT formula, and in serial and split
+///   mode while the CPU computes the intersecting simplex pairs, before each
+///   simplex's row of pairs;
+/// - right before solving, and throughout solving.
+///
+/// The work between two checks runs to its end, so a search can return
+/// later than the stop or the deadline by the time of one such step:
+/// building the geometry (projection, hull, lattice points, simplices and
+/// their faces), detecting symmetries
+/// ([`Settings::break_symmetries`]), adding the flag or carrier constraints
+/// ([`Settings::flag_sat`], [`Settings::flag_carrier`]), computing the
+/// central simplices (split and incremental mode), or computing all pairs on
+/// the GPU ([`IntersectionBackend::Gpu`]). A search that ends before solving
+/// has zero counts, and still returns its geometry when asked to keep it.
+///
 /// # Examples
 ///
 /// ```
@@ -541,7 +579,8 @@ impl StopToken {
     }
 
     /// Stops every search using this token, now and in the future. Running
-    /// searches notice it at their next interrupt check and return.
+    /// searches notice it at their next check and return; see
+    /// [when a stop takes effect](StopToken#when-a-stop-takes-effect).
     pub fn stop(&self) {
         self.0.cancel();
     }
@@ -567,7 +606,8 @@ pub struct Report {
     pub counts: Counts,
     /// Wall times of the stages.
     pub timings: StageTimes,
-    /// Wall time of the whole run, validation and callbacks included.
+    /// Wall time of the whole run, from the call of [`Search::run`]:
+    /// validation, every stage and the callbacks included.
     pub elapsed: Duration,
     /// The retained targets ([`Search::retain`]), each as increasing simplex
     /// indices into the geometry's simplices; sorted with [`Retain::All`].
@@ -600,9 +640,15 @@ impl Report {
 ///
 /// | Field | `Some` when |
 /// |---|---|
-/// | [`regular`](Counts::regular), [`regularity_tests`](Counts::regularity_tests) | [`Settings::regular`] |
+/// | [`regular`](Counts::regular) | [`Settings::regular`], without [`Settings::flag_sat`] or [`Settings::flag_carrier`] |
+/// | [`regularity_tests`](Counts::regularity_tests) | [`Settings::regular`] |
 /// | [`flag`](Counts::flag) | [`Settings::flag`], [`Settings::flag_sat`] or [`Settings::flag_carrier`] |
 /// | [`quadratic`](Counts::quadratic) | `regular` and one of the flag options |
+///
+/// The target count is the field of the strictest requested property:
+/// [`quadratic`](Counts::quadratic) with `regular` and a flag option, else
+/// [`regular`](Counts::regular), else [`flag`](Counts::flag), else
+/// [`triangulations`](Counts::triangulations).
 ///
 /// Unless the [`Outcome`] is [`Outcome::Complete`], all counts are lower
 /// bounds of what a complete search would see (after [`Outcome::Found`],
@@ -618,10 +664,12 @@ pub struct Counts {
     /// [`Settings::flag_carrier`]), triangulations excluded before being
     /// reached are not counted.
     pub triangulations: u64,
-    /// Regular triangulations seen, with [`Settings::regular`]. With a flag
-    /// check as well, only a lower bound even for a complete search: non-flag
-    /// triangulations are no longer tested once a regular one is seen (with
-    /// [`Settings::flag_carrier`], never), so this may count flag ones only.
+    /// Regular triangulations seen, with [`Settings::regular`]. With
+    /// [`Settings::flag`] as well, only a lower bound even for a complete
+    /// search: non-flag triangulations are no longer tested once a regular
+    /// one is seen. `None` with [`Settings::flag_sat`] or
+    /// [`Settings::flag_carrier`], which test only flag triangulations: their
+    /// regular ones are counted in [`quadratic`](Counts::quadratic).
     pub regular: Option<u64>,
     /// Flag triangulations seen, with a flag check or a flag restriction.
     /// Under a flag restriction without a check, every encountered
@@ -646,11 +694,16 @@ pub struct Counts {
 /// | [`Complete`](Outcome::Complete) | exact (see [`Counts`] for option caveats) | none exists |
 /// | [`Found`](Outcome::Found) | what was seen up to the first target | (a target was found) |
 /// | [`Capped`](Outcome::Capped), [`TimedOut`](Outcome::TimedOut), [`Stopped`](Outcome::Stopped) | lower bounds | nothing |
+///
+/// Like the settings enums, it has a stable lowercase spelling
+/// ([`Outcome::as_str`], [`Display`](fmt::Display)) that round-trips through
+/// [`FromStr`](std::str::FromStr): `complete`, `found`, `capped`, `timedout`
+/// and `stopped`.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Outcome {
-    /// The search was exhausted: the target count is exact, and no target
-    /// means none exists.
+    /// The search was exhausted: the target count (see [`Counts`]) is
+    /// exact, and no target means none exists.
     Complete,
     /// [`Goal::First`] found a target and stopped.
     Found,
@@ -662,6 +715,14 @@ pub enum Outcome {
     /// bounds.
     Stopped,
 }
+
+vocabulary!(Outcome, "outcome", [
+    Complete => "complete",
+    Found => "found",
+    Capped => "capped",
+    TimedOut => "timedout",
+    Stopped => "stopped",
+]);
 
 impl Outcome {
     /// Whether the search was exhausted ([`Outcome::Complete`]): counts are
@@ -743,8 +804,8 @@ pub struct StageTimes {
 /// 1. [`Points`](Progress::Points), then [`Simplices`](Progress::Simplices)
 ///    (immediately with [`Search::on`]);
 /// 2. [`Formula`](Progress::Formula), then [`Solving`](Progress::Solving),
-///    unless there is no candidate simplex or the [`StopToken`] was already
-///    stopped;
+///    unless there is no candidate simplex or the search was stopped or
+///    timed out before solving;
 /// 3. while solving, repeated [`Incremental`](Progress::Incremental) counts
 ///    (incremental mode only) and [`Classification`](Progress::Classification)
 ///    counts (only with a regularity or flag check), about every 100 ms;
@@ -882,13 +943,36 @@ impl Job<'_, '_> {
         Found {
             outcome,
             counts: Counts {
-                regular: settings.regular.then_some(0),
+                regular: (settings.regular && !settings.restricts_to_flag()).then_some(0),
                 flag: flag.then_some(0),
                 quadratic: (settings.regular && flag).then_some(0),
                 regularity_tests: settings.regular.then_some(0),
                 ..Counts::default()
             },
             triangulations: Vec::new(),
+        }
+    }
+
+    /// The deadline of [`Settings::timeout`]; an unrepresentable deadline is
+    /// no deadline.
+    fn deadline(&self) -> Option<Instant> {
+        self.settings
+            .timeout
+            .and_then(|t| self.start.checked_add(t))
+    }
+
+    /// How the search ends if it must end now, before solving: the deadline
+    /// has passed or the token was stopped (in the core's precedence).
+    fn interruption(&self) -> Option<Outcome> {
+        if self
+            .deadline()
+            .is_some_and(|deadline| Instant::now() >= deadline)
+        {
+            Some(Outcome::TimedOut)
+        } else if self.stop.is_some_and(StopToken::is_stopped) {
+            Some(Outcome::Stopped)
+        } else {
+            None
         }
     }
 
@@ -899,16 +983,21 @@ impl Job<'_, '_> {
         observer: &mut impl FnMut(Progress),
     ) -> Result<Found, Inner> {
         let settings = &self.settings;
-        if self.stop.is_some_and(StopToken::is_stopped) {
-            return Ok(self.unsolved(Outcome::Stopped));
+        if let Some(outcome) = self.interruption() {
+            return Ok(self.unsolved(outcome));
         }
         if geometry.simplex_count() == 0 {
             // No simplex means no triangulation.
             return Ok(self.unsolved(Outcome::Complete));
         }
         let clock = Instant::now();
-        let formula = Formula::new(geometry, settings)?;
+        let interrupted = || self.interruption().is_some();
+        let formula = Formula::build(geometry, settings, &interrupted)?;
         timings.formula = clock.elapsed();
+        let Some(formula) = formula else {
+            let outcome = self.interruption().unwrap_or(Outcome::Stopped);
+            return Ok(self.unsolved(outcome));
+        };
         let clock = Instant::now();
         if PROGRESS {
             let cnf = formula.cnf();
@@ -935,8 +1024,7 @@ impl Job<'_, '_> {
                 Retain::All => Keep::All,
             },
             max_solutions: settings.max_solutions,
-            // An unrepresentable deadline is no deadline.
-            deadline: settings.timeout.and_then(|t| self.start.checked_add(t)),
+            deadline: self.deadline(),
             cancel,
         };
         #[cfg(test)]
@@ -1033,6 +1121,11 @@ impl Job<'_, '_> {
                 counts.quadratic = counts.regular;
             }
         }
+        if settings.restricts_to_flag() {
+            // Only flag candidates were tested: what was counted as regular
+            // is the quadratic count, not the regular triangulations.
+            counts.regular = None;
+        }
         timings.search = clock.elapsed();
         Ok(Found {
             outcome: Outcome::from_core(found.outcome),
@@ -1050,7 +1143,20 @@ pub(crate) enum Formula {
 }
 
 impl Formula {
+    /// [`Self::build`] without interruption.
+    #[cfg(test)]
     pub(crate) fn new(geometry: &Geometry, settings: &Settings) -> Result<Self, Inner> {
+        Self::build(geometry, settings, &|| false)
+            .map(|formula| formula.expect("never interrupted"))
+    }
+
+    /// The formula, or `None` if `interrupted` returned `true` between two
+    /// of its steps or while the CPU computed the intersecting pairs.
+    pub(crate) fn build(
+        geometry: &Geometry,
+        settings: &Settings,
+        interrupted: &(dyn Fn() -> bool + Sync),
+    ) -> Result<Option<Self>, Inner> {
         let points = geometry.projected_points();
         let labels = geometry.labels();
         let width = points.columns().saturating_add(1);
@@ -1059,6 +1165,9 @@ impl Formula {
         let symmetries = (settings.break_symmetries && settings.goal == Goal::First)
             .then(|| symmetry::detect(points, labels, width))
             .transpose()?;
+        if interrupted() {
+            return Ok(None);
+        }
         let constrain = |cnf| -> Result<Cnf, Inner> {
             let cnf = if settings.flag_sat {
                 cnf::with_flag(cnf, labels, width, points.rows())?
@@ -1075,28 +1184,52 @@ impl Formula {
                 None => cnf,
             })
         };
-        let pairs = || -> Result<Vec<(u32, u32)>, IntersectError> {
-            let search = match settings.intersection_backend {
-                IntersectionBackend::Cpu => intersect::intersecting_pairs,
-                IntersectionBackend::Gpu => unitrisat_gpu::intersecting_pairs,
-            };
-            search(points.values(), points.columns(), labels)
+        let pairs = || -> Result<Option<Vec<(u32, u32)>>, IntersectError> {
+            let (points, columns) = (points.values(), points.columns());
+            match settings.intersection_backend {
+                IntersectionBackend::Cpu => {
+                    intersect::intersecting_pairs_until(points, columns, labels, interrupted)
+                }
+                IntersectionBackend::Gpu => {
+                    unitrisat_gpu::intersecting_pairs(points, columns, labels).map(Some)
+                }
+            }
         };
-        Ok(match settings.mode {
-            Mode::Serial => Self::Serial(constrain(cnf::formula(
-                count,
-                &pairs()?,
-                geometry.faces(),
-            )?)?),
-            Mode::Split => Self::Split(
-                constrain(cnf::formula(count, &pairs()?, geometry.faces())?)?,
-                central()?,
-            ),
-            Mode::Incremental => Self::Incremental(
-                constrain(cnf::reduced(count, geometry.faces(), &central()?)?)?,
-                settings.intersection_backend,
-            ),
-        })
+        // The full formula of serial and split mode, or `None`.
+        let full = || -> Result<Option<Cnf>, Inner> {
+            let Some(pairs) = pairs()? else {
+                return Ok(None);
+            };
+            let cnf = cnf::formula(count, &pairs, geometry.faces())?;
+            drop(pairs);
+            if interrupted() {
+                return Ok(None);
+            }
+            constrain(cnf).map(Some)
+        };
+        let formula = match settings.mode {
+            Mode::Serial => full()?.map(Self::Serial),
+            Mode::Split => match full()? {
+                Some(cnf) if !interrupted() => Some(Self::Split(cnf, central()?)),
+                _ => None,
+            },
+            Mode::Incremental => {
+                let central = central()?;
+                if interrupted() {
+                    return Ok(None);
+                }
+                let cnf = cnf::reduced(count, geometry.faces(), &central)?;
+                if interrupted() {
+                    return Ok(None);
+                }
+                Some(Self::Incremental(
+                    constrain(cnf)?,
+                    settings.intersection_backend,
+                ))
+            }
+        };
+        // Solving starts right after; a stop now saves the solver setup.
+        Ok(formula.filter(|_| !interrupted()))
     }
 
     fn cnf(&self) -> &Cnf {

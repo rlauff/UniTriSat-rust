@@ -40,7 +40,9 @@ impl Row {
                 _ => Status::Capped,
             },
             triangulations: counts.triangulations,
-            regular: counts.regular.unwrap_or(0),
+            // As in the command-line rows: under a flag restriction the
+            // regular flag triangulations are reported as quadratic only.
+            regular: counts.regular.or(counts.quadratic).unwrap_or(0),
             flag: counts.flag.unwrap_or(0),
             quadratic: counts.quadratic.unwrap_or(0),
             elapsed: report.elapsed,
@@ -208,7 +210,7 @@ fn counts_of(row: &Row) -> (Status, u64, u64, u64, u64) {
 }
 
 /// Julia's counts (`triangulate`, find_all, -t 1, serial and split, 2026-10-16;
-/// scratch script in the P6.1 claim log): name, vertices, restriction,
+/// recorded with a one-off script): name, vertices, restriction,
 /// (regular, flag) and (triangulations, regular, flag, quadratic).
 /// A Julia reference case.
 type Case = (&'static str, Matrix, Simplices, (bool, bool), [u64; 4]);
@@ -315,7 +317,7 @@ fn families_match_julia_in_every_mode() {
                 );
                 if regular && flag {
                     // With both filters the regular count is a lower bound
-                    // that depends on the enumeration order (P5.2), but it
+                    // that depends on the enumeration order, but it
                     // still decides "has a regular triangulation".
                     assert!((q..=n).contains(&row.regular), "{what}");
                     assert_eq!(row.regular > 0, r > 0, "{what}");
@@ -419,9 +421,10 @@ fn bad_polytopes_are_errors() {
     let point = Matrix::new(2, vec![1, 1, 1, 1]).unwrap();
     let error = run(1, &point, &settings()).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::Input);
+    assert_eq!(error.to_string(), "projection");
     assert_eq!(
-        error.to_string(),
-        "projection: the polytope is a single point"
+        std::error::Error::source(&error).map(ToString::to_string),
+        Some("the polytope is a single point".to_owned())
     );
 }
 

@@ -28,6 +28,7 @@ pub struct Line {
 #[derive(Debug, thiserror::Error)]
 pub enum LineError {
     /// The line is longer than the line limit.
+    #[non_exhaustive]
     #[error("line {line}: longer than {limit} bytes")]
     TooLong {
         /// One-based line number.
@@ -36,6 +37,7 @@ pub enum LineError {
         limit: usize,
     },
     /// The line is not valid UTF-8.
+    #[non_exhaustive]
     #[error("line {line}: invalid UTF-8 at byte {column} of the line")]
     InvalidUtf8 {
         /// One-based line number.
@@ -44,6 +46,7 @@ pub enum LineError {
         column: usize,
     },
     /// The reader failed.
+    #[non_exhaustive]
     #[error("line {line}: read failed: {source}")]
     Io {
         /// One-based number of the line being read.

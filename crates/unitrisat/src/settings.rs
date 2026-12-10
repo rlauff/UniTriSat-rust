@@ -3,51 +3,12 @@
 //! The enums are defined here rather than re-exported from the implementation
 //! crates, so their names and variants are part of this crate's semver
 //! promise only. Every enum has a stable lowercase spelling
-//! ([`Goal::as_str`] and friends) that round-trips through [`FromStr`] and
+//! ([`Goal::as_str`] and friends) that round-trips through
+//! [`FromStr`](std::str::FromStr) and
 //! [`Display`](fmt::Display).
 
-use std::{fmt, num::NonZeroU64, str::FromStr, time::Duration};
+use std::{fmt, num::NonZeroU64, time::Duration};
 use unitrisat_core::{enumerate, lattice::Restriction, solve::Backend};
-
-/// Implements `ALL`, `as_str`, `FromStr` and `Display` for a unit-variant enum.
-macro_rules! vocabulary {
-    ($name:ident, $what:literal, [$($variant:ident => $text:literal),+ $(,)?]) => {
-        impl $name {
-            /// Every value, in declaration order.
-            pub const ALL: &'static [Self] = &[$(Self::$variant),+];
-
-            /// The stable lowercase spelling, as accepted by [`FromStr`].
-            #[must_use]
-            pub const fn as_str(self) -> &'static str {
-                match self {
-                    $(Self::$variant => $text,)+
-                }
-            }
-        }
-
-        impl FromStr for $name {
-            type Err = ParseValueError;
-
-            fn from_str(text: &str) -> Result<Self, Self::Err> {
-                Self::ALL
-                    .iter()
-                    .copied()
-                    .find(|value| value.as_str() == text)
-                    .ok_or_else(|| ParseValueError {
-                        what: $what,
-                        value: text.to_owned(),
-                        expected: &[$($text),+],
-                    })
-            }
-        }
-
-        impl fmt::Display for $name {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str(self.as_str())
-            }
-        }
-    };
-}
 
 /// Whether a search stops at the first target or enumerates all of them.
 #[non_exhaustive]
@@ -132,10 +93,11 @@ pub enum IntersectionBackend {
 }
 vocabulary!(IntersectionBackend, "intersection backend", [Cpu => "cpu", Gpu => "gpu"]);
 
-/// A string that names no value of a settings enum.
+/// A string that names no value of a settings enum or of
+/// [`Outcome`](crate::Outcome).
 ///
-/// Returned by the [`FromStr`] implementations; the message lists the
-/// accepted spellings.
+/// Returned by the [`FromStr`](std::str::FromStr) implementations; the
+/// message lists the accepted spellings.
 ///
 /// # Examples
 ///
@@ -148,9 +110,9 @@ vocabulary!(IntersectionBackend, "intersection backend", [Cpu => "cpu", Gpu => "
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("unknown {what} {value:?}; expected one of {}", expected.join(", "))]
 pub struct ParseValueError {
-    what: &'static str,
-    value: String,
-    expected: &'static [&'static str],
+    pub(crate) what: &'static str,
+    pub(crate) value: String,
+    pub(crate) expected: &'static [&'static str],
 }
 
 /// What a search looks for, and how.
@@ -233,14 +195,20 @@ pub struct Settings {
     /// the search then ends [`Outcome::Capped`](crate::Outcome::Capped).
     /// Default: `None` (no limit).
     pub max_solutions: Option<NonZeroU64>,
-    /// With both `regular` and `flag` (or `flag_carrier`): stop testing
-    /// regularity on non-flag triangulations after this many tests. Has no
-    /// effect otherwise. See [`Counts::regularity_limited`](crate::Counts::regularity_limited).
+    /// With both `regular` and `flag`: once this many regularity tests have
+    /// run (flag triangulations included), stop testing non-flag
+    /// triangulations. Flag triangulations are always tested. Has no effect
+    /// otherwise, including with `flag_carrier`, which never tests non-flag
+    /// ones. See [`Counts::regularity_limited`](crate::Counts::regularity_limited).
     /// Default: `None` (no limit).
     pub max_regularity_tests: Option<NonZeroU64>,
-    /// Interrupt the search this long after the run started; it then ends
-    /// [`Outcome::TimedOut`](crate::Outcome::TimedOut). Default: `None` (no
-    /// limit).
+    /// Interrupt the search this long after [`Search::run`](crate::Search::run)
+    /// was called; it then ends
+    /// [`Outcome::TimedOut`](crate::Outcome::TimedOut). The deadline is
+    /// checked between stages and throughout solving, not inside every
+    /// stage, so a run can end later; see
+    /// [when a stop takes effect](crate::StopToken#when-a-stop-takes-effect).
+    /// Default: `None` (no limit).
     pub timeout: Option<Duration>,
     /// How the formula is solved. Default: [`Mode::Serial`].
     pub mode: Mode,
@@ -273,16 +241,60 @@ pub enum SettingsError {
     #[error("Kissat is unavailable on this platform; use PicoSAT or CaDiCaL")]
     KissatUnavailable,
     /// Kissat cannot add clauses after its first solve, so it supports only
-    /// first-target, unfiltered searches in serial or split mode. The text
-    /// names the incompatible setting.
+    /// first-target, unfiltered searches in serial or split mode. The
+    /// payload names the first incompatible setting.
     #[error(
         "Kissat is incompatible with {0}: it cannot add clauses after solving; use PicoSAT or CaDiCaL"
     )]
-    KissatUnsupported(&'static str),
+    KissatUnsupported(KissatConflict),
     /// [`Search::on`](crate::Search::on) was given settings whose
     /// `simplices` differ from those the geometry was built for.
     #[error("the settings ask for other simplices than the geometry was built for")]
     SimplicesMismatch,
+}
+
+/// The setting that keeps [`Solver::Kissat`] from serving a search, in
+/// [`SettingsError::KissatUnsupported`].
+///
+/// [`Settings::validate`] reports the first of these in declaration order.
+/// New variants may be added in minor releases; match with a wildcard arm.
+///
+/// # Examples
+///
+/// ```
+/// use unitrisat::{KissatConflict, Settings, SettingsError, Solver};
+/// let settings = Settings::default().with_solver(Solver::Kissat).with_regular(true);
+/// assert_eq!(
+///     settings.validate(),
+///     Err(SettingsError::KissatUnsupported(KissatConflict::Regular)),
+/// );
+/// ```
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum KissatConflict {
+    /// [`Mode::Incremental`].
+    Incremental,
+    /// [`Settings::regular`].
+    Regular,
+    /// [`Settings::flag_carrier`].
+    FlagCarrier,
+    /// [`Settings::flag`].
+    Flag,
+    /// [`Goal::All`].
+    AllTargets,
+}
+
+impl fmt::Display for KissatConflict {
+    /// A short English description, for example `regularity filtering`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Incremental => "incremental mode",
+            Self::Regular => "regularity filtering",
+            Self::FlagCarrier => "carrier filtering",
+            Self::Flag => "flag filtering",
+            Self::AllTargets => "enumerating all triangulations",
+        })
+    }
 }
 
 /// The settings each `with_*` setter replaces.
@@ -375,15 +387,15 @@ impl Settings {
         }
         if self.solver == Solver::Kissat {
             let unsupported = if self.mode == Mode::Incremental {
-                Some(KISSAT_INCREMENTAL)
+                Some(KissatConflict::Incremental)
             } else if self.regular {
-                Some(KISSAT_REGULAR)
+                Some(KissatConflict::Regular)
             } else if self.flag_carrier {
-                Some(KISSAT_CARRIER)
+                Some(KissatConflict::FlagCarrier)
             } else if self.flag {
-                Some(KISSAT_FLAG)
+                Some(KissatConflict::Flag)
             } else if self.goal == Goal::All {
-                Some(KISSAT_ALL)
+                Some(KissatConflict::AllTargets)
             } else {
                 None
             };
@@ -425,16 +437,10 @@ impl Simplices {
     }
 }
 
-/// [`SettingsError::KissatUnsupported`] texts.
-const KISSAT_INCREMENTAL: &str = "incremental mode";
-const KISSAT_REGULAR: &str = "regularity filtering";
-const KISSAT_CARRIER: &str = "carrier filtering";
-const KISSAT_FLAG: &str = "flag filtering";
-const KISSAT_ALL: &str = "enumerating all triangulations";
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::str::FromStr;
 
     fn round_trips<T: Copy + Eq + fmt::Debug + FromStr<Err = ParseValueError> + fmt::Display>(
         all: &[T],
@@ -456,6 +462,10 @@ mod tests {
         round_trips(Solver::ALL, &["picosat", "cadical", "kissat"]);
         round_trips(Mode::ALL, &["serial", "split", "incremental"]);
         round_trips(IntersectionBackend::ALL, &["cpu", "gpu"]);
+        round_trips(
+            crate::Outcome::ALL,
+            &["complete", "found", "capped", "timedout", "stopped"],
+        );
     }
 
     #[test]
@@ -531,23 +541,27 @@ mod tests {
             ),
             (
                 kissat.with_mode(Mode::Incremental).with_regular(true),
-                Err(SettingsError::KissatUnsupported(KISSAT_INCREMENTAL)),
+                Err(SettingsError::KissatUnsupported(
+                    KissatConflict::Incremental,
+                )),
             ),
             (
                 kissat.with_regular(true),
-                Err(SettingsError::KissatUnsupported(KISSAT_REGULAR)),
+                Err(SettingsError::KissatUnsupported(KissatConflict::Regular)),
             ),
             (
                 kissat.with_flag_carrier(true).with_flag(true),
-                Err(SettingsError::KissatUnsupported(KISSAT_CARRIER)),
+                Err(SettingsError::KissatUnsupported(
+                    KissatConflict::FlagCarrier,
+                )),
             ),
             (
                 kissat.with_flag(true),
-                Err(SettingsError::KissatUnsupported(KISSAT_FLAG)),
+                Err(SettingsError::KissatUnsupported(KissatConflict::Flag)),
             ),
             (
                 kissat.with_goal(Goal::All),
-                Err(SettingsError::KissatUnsupported(KISSAT_ALL)),
+                Err(SettingsError::KissatUnsupported(KissatConflict::AllTargets)),
             ),
             (Settings::default(), Ok(())),
         ];

@@ -52,7 +52,7 @@ pub struct Geometry {
     projected: Matrix,
     /// Lattice points in input coordinates, if the polytope was projected.
     input: Option<Matrix>,
-    #[allow(dead_code, reason = "used by low_level")]
+    /// Hull facets in projected coordinates.
     facets: Vec<Facet>,
     /// `width` increasing point labels per simplex.
     labels: Vec<u32>,
@@ -180,6 +180,49 @@ impl Geometry {
     #[must_use]
     pub fn projected_points(&self) -> &Matrix {
         &self.projected
+    }
+
+    /// The facets of the polytope, as inequalities `normal · x <= bound` in
+    /// the coordinates of [`Self::projected_points`].
+    ///
+    /// Each normal points outwards and is primitive: its entries are coprime
+    /// integers, so each facet has exactly one representation, and `bound`
+    /// equals `normal · v` for every vertex `v` of the facet. A point `x`
+    /// lies in the polytope exactly when it satisfies every inequality, and
+    /// on its boundary exactly when it satisfies one of them with equality.
+    /// The facets come in no particular order.
+    ///
+    /// For a full-dimensional polytope the projected coordinates are the
+    /// input coordinates ([`Self::points`]). For a lower-dimensional one,
+    /// they are the coordinates of its affine hull, and row `i` of
+    /// [`Self::projected_points`] is the same point as row `i` of
+    /// [`Self::points`]; test points by their index.
+    ///
+    /// # Examples
+    ///
+    /// Boundary and interior points of a triangle:
+    ///
+    /// ```
+    /// use unitrisat::{Geometry, Matrix, Simplices};
+    /// let triangle = Matrix::new(2, vec![0, 0, 3, 0, 0, 3])?;
+    /// let geometry = Geometry::new(&triangle, Simplices::Unimodular)?;
+    /// assert_eq!(geometry.facets().len(), 3);
+    /// let interior = geometry
+    ///     .projected_points()
+    ///     .iter_rows()
+    ///     .filter(|point| {
+    ///         geometry.facets().all(|(normal, bound)| {
+    ///             normal.iter().zip(*point).map(|(a, x)| a * x).sum::<i64>() < bound
+    ///         })
+    ///     })
+    ///     .count();
+    /// assert_eq!(interior, 1); // (1, 1)
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn facets(&self) -> impl ExactSizeIterator<Item = (&[i64], i64)> + '_ {
+        self.facets
+            .iter()
+            .map(|facet| (facet.normal.as_slice(), facet.bound))
     }
 
     /// The kind of simplices this geometry was built for.
@@ -311,9 +354,9 @@ impl Geometry {
         &self.faces
     }
 
-    /// The hull facets in projected coordinates.
-    #[allow(dead_code, reason = "used by low_level")]
-    pub(crate) fn facets(&self) -> &[Facet] {
+    /// The hull facets in projected coordinates, as the core type.
+    #[cfg(feature = "unstable")]
+    pub(crate) fn hull_facets(&self) -> &[Facet] {
         &self.facets
     }
 

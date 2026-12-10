@@ -485,3 +485,110 @@ fn heights_scale_to_coprime_integers_and_convert() {
         vec![Some(big.to_string()), Some("1".into())]
     );
 }
+
+#[test]
+fn every_formula_step_can_be_interrupted() {
+    let cube = families::hypercube(3).unwrap();
+    let geometry = Geometry::new(&cube, Simplices::Unimodular).unwrap();
+    let restricted = Settings::default()
+        .with_flag_sat(true)
+        .with_flag_carrier(true)
+        .with_break_symmetries(true);
+    for mode in MODES {
+        for settings in [Settings::default(), restricted] {
+            let settings = settings.with_mode(mode);
+            let calls = AtomicUsize::new(0);
+            let never = || {
+                calls.fetch_add(1, Ordering::SeqCst);
+                false
+            };
+            assert!(
+                Formula::build(&geometry, &settings, &never)
+                    .unwrap()
+                    .is_some()
+            );
+            let checks = calls.into_inner();
+            assert!(checks >= 3, "{mode:?}: {checks} checks");
+            // Stopping at any check, the pair rows included, ends the build.
+            for allowed in 0..checks {
+                let calls = AtomicUsize::new(0);
+                let after = || calls.fetch_add(1, Ordering::SeqCst) >= allowed;
+                let formula = Formula::build(&geometry, &settings, &after).unwrap();
+                assert!(formula.is_none(), "{mode:?} {settings:?}: check {allowed}");
+            }
+        }
+    }
+}
+
+#[test]
+fn stops_and_timeouts_before_solving_return_zero_counts() {
+    let cube = families::hypercube(3).unwrap();
+    for mode in MODES {
+        // Stopped once the geometry is built: nothing after it runs.
+        let token = StopToken::new();
+        let mut events = Vec::new();
+        let report = Search::new(&cube, &all().with_mode(mode).with_regular(true))
+            .stop_token(&token)
+            .keep_geometry()
+            .progress(|event| {
+                if matches!(event, Progress::Simplices { .. }) {
+                    token.stop();
+                }
+                events.push(event);
+            })
+            .run()
+            .unwrap();
+        assert_eq!(report.outcome, Outcome::Stopped, "{mode:?}");
+        let zero = Counts {
+            regular: Some(0),
+            regularity_tests: Some(0),
+            ..Counts::default()
+        };
+        assert_eq!(report.counts, zero);
+        assert!(report.geometry.is_some(), "the geometry is still kept");
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, Progress::Formula { .. } | Progress::Solving)),
+            "{events:?}"
+        );
+        assert!(matches!(events.last(), Some(Progress::Finished { .. })));
+        // A deadline that passed before solving.
+        let tiny = all()
+            .with_mode(mode)
+            .with_timeout(Some(Duration::from_nanos(1)));
+        let report = Search::new(&cube, &tiny).run().unwrap();
+        assert_eq!(report.outcome, Outcome::TimedOut, "{mode:?}");
+        assert_eq!(report.counts.triangulations, 0);
+        let geometry = Geometry::new(&cube, Simplices::Unimodular).unwrap();
+        let report = Search::on(&geometry, &tiny).run().unwrap();
+        assert_eq!(report.outcome, Outcome::TimedOut, "{mode:?}");
+    }
+}
+
+#[test]
+fn flag_restricted_searches_report_regular_flag_ones_as_quadratic() {
+    let cube = families::hypercube(3).unwrap();
+    let plain = Search::new(&cube, &all().with_regular(true).with_flag(true))
+        .run()
+        .unwrap()
+        .counts;
+    for settings in [
+        all().with_regular(true).with_flag_sat(true),
+        all().with_regular(true).with_flag_sat(true).with_flag(true),
+        all().with_regular(true).with_flag_carrier(true),
+    ] {
+        let counts = Search::new(&cube, &settings).run().unwrap().counts;
+        assert_eq!(counts.regular, None, "{settings:?}");
+        assert_eq!(counts.quadratic, plain.quadratic, "{settings:?}");
+        assert!(counts.regularity_tests.is_some());
+        let stopped = StopToken::new();
+        stopped.stop();
+        let report = Search::new(&cube, &settings)
+            .stop_token(&stopped)
+            .run()
+            .unwrap();
+        assert_eq!(report.counts.regular, None);
+        assert_eq!(report.counts.quadratic, Some(0));
+    }
+}

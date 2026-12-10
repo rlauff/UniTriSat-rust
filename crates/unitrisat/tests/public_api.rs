@@ -3,8 +3,9 @@
 
 use std::{num::NonZeroU64, ops::ControlFlow, sync::Mutex};
 use unitrisat::{
-    ErrorKind, Geometry, Goal, Matrix, Outcome, Retain, Search, Settings, Simplices, StopToken,
-    triangulate,
+    Candidate, Counts, Error, ErrorKind, Geometry, Goal, Heights, Matrix, Outcome, Progress,
+    Report, Retain, Search, Settings, SettingsError, Simplices, StageTimes, StopToken,
+    Triangulation, triangulate,
 };
 
 fn square() -> Matrix {
@@ -73,4 +74,33 @@ fn stopping_and_errors_are_public() {
     let t = retained.retained().next().unwrap();
     assert!(t.is_regular().unwrap());
     assert!(t.regularity_witness().unwrap().is_some());
+}
+
+/// Compile-time auto-trait promises. `Search` is deliberately not `Send` (its
+/// progress callback may hold an `Rc`); see the `compile_fail` example in its
+/// docs.
+#[test]
+fn results_and_handles_cross_threads() {
+    fn send_sync<T: Send + Sync>() {}
+    fn boxed_error(error: Error) -> Box<dyn std::error::Error + Send + Sync + 'static> {
+        Box::new(error)
+    }
+    send_sync::<Geometry>();
+    send_sync::<Report>();
+    send_sync::<StopToken>();
+    send_sync::<Error>();
+    send_sync::<SettingsError>();
+    send_sync::<Settings>();
+    send_sync::<Counts>();
+    send_sync::<Outcome>();
+    send_sync::<StageTimes>();
+    send_sync::<Progress>();
+    send_sync::<Heights>();
+    send_sync::<Matrix>();
+    send_sync::<Candidate<'static>>();
+    send_sync::<Triangulation<'static>>();
+    let error = Search::new(&square(), &Settings::default().with_regular_learn(true))
+        .run()
+        .unwrap_err();
+    assert!(boxed_error(error).to_string().contains("settings"));
 }

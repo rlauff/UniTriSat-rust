@@ -1,7 +1,10 @@
-//! Exact unimodular triangulation search for lattice polytopes.
+//! Exact pipeline stages (lattice points, intersections, CNF, regularity,
+//! flagness) behind unitrisat.
 //!
-//! Exact numerical primitives used by the public `unitrisat` library.
-//! Usage and guarantees are documented in `docs/` at the repository root.
+//! Implementation crate of [unitrisat](https://docs.rs/unitrisat): it has no
+//! stable API and may change in any release. Use `unitrisat`, which
+//! documents the guarantees and re-exports the stable parts ([`matrix::Matrix`],
+//! [`families`], [`input`]) and, with its `unstable` feature, these stages.
 
 #![forbid(unsafe_code)]
 #![cfg_attr(

@@ -3,7 +3,8 @@
 `--flag-sat` restricts the SAT formula to flag triangulations. It is independent
 of `--flag`, which still checks each enumerated triangulation and rejects
 non-flag ones. Combining them keeps the independent check and prints a warning
-that it is redundant. The library option is `job::Settings::flag_sat`.
+that it is redundant. The library option is `unitrisat::Settings::flag_sat`
+(`Settings::with_flag_sat(true)`).
 
 The encoding works with serial, split and incremental solving, and with CPU or
 GPU intersection generation. Kissat supports it in first-solution serial/split

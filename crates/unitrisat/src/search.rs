@@ -64,8 +64,8 @@ mod tests;
 /// # Examples
 ///
 /// ```
-/// use unitrisat::{Goal, Matrix, Outcome, Search, Settings};
-/// let cube = unitrisat::families::hypercube(3)?;
+/// use unitrisat::{Goal, Outcome, Search, Settings, families};
+/// let cube = families::hypercube(3)?;
 /// let settings = Settings::default().with_goal(Goal::All).with_regular(true);
 /// let report = Search::new(&cube, &settings).run()?;
 /// assert_eq!(report.outcome, Outcome::Complete);
@@ -115,16 +115,50 @@ struct Visitor<'a> {
 }
 
 impl<'a> Search<'a> {
-    /// A search of the polytope with these vertices (one per row). The
-    /// geometry is computed by [`Search::run`].
+    /// Creates a search of the polytope with these vertices, one per row.
+    ///
+    /// The vertices may have any number of columns and may span a
+    /// lower-dimensional affine subspace; they need not be in convex
+    /// position (only their convex hull matters). Nothing is computed until
+    /// [`Search::run`], which builds the [`Geometry`] first.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use unitrisat::{Matrix, Outcome, Search, Settings};
+    /// // A triangle with an interior point, given as its vertices.
+    /// let triangle = Matrix::new(2, vec![0, 0, 2, 1, 1, 2])?;
+    /// let report = Search::new(&triangle, &Settings::default()).run()?;
+    /// assert_eq!(report.outcome, Outcome::Found);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn new(vertices: &'a Matrix, settings: &Settings) -> Self {
         Self::with_input(Input::Vertices(vertices), settings)
     }
 
-    /// A search on a precomputed geometry, which is not recomputed. Several
-    /// searches may share one geometry. The settings must ask for the
-    /// simplices the geometry was built for
-    /// ([`SettingsError::SimplicesMismatch`] otherwise).
+    /// Creates a search on a precomputed geometry, which is not recomputed.
+    ///
+    /// Several searches may share one geometry, also concurrently. The
+    /// settings must ask for the simplices the geometry was built for;
+    /// [`Search::run`] fails with [`SettingsError::SimplicesMismatch`]
+    /// otherwise. [`StageTimes::lattice`] is then zero, and
+    /// [`Report::geometry`] stays `None`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use unitrisat::{Geometry, Goal, Search, Settings, Simplices, families};
+    /// let geometry = Geometry::new(&families::hypercube(3)?, Simplices::Unimodular)?;
+    /// let all = Settings::default().with_goal(Goal::All);
+    /// // Two searches on one geometry, at the same time.
+    /// let (plain, flag) = std::thread::scope(|scope| {
+    ///     let flag = scope.spawn(|| Search::on(&geometry, &all.with_flag(true)).run());
+    ///     (Search::on(&geometry, &all).run(), flag.join())
+    /// });
+    /// let (plain, flag) = (plain?, flag.map_err(|_| "panicked")??);
+    /// assert!(flag.counts.flag <= Some(plain.counts.triangulations));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn on(geometry: &'a Geometry, settings: &Settings) -> Self {
         Self::with_input(Input::Geometry(geometry), settings)
     }
@@ -141,15 +175,35 @@ impl<'a> Search<'a> {
         }
     }
 
-    /// Which target triangulations to keep in [`Report::triangulations`]
-    /// (default [`Retain::None`]). On a search from vertices, retaining
-    /// also keeps the geometry in [`Report::geometry`].
+    /// Sets which target triangulations to keep in
+    /// [`Report::triangulations`] (default [`Retain::None`]).
+    ///
+    /// On a search from vertices, retaining also keeps the geometry in
+    /// [`Report::geometry`], so that [`Report::retained`] can resolve the
+    /// simplex indices. Retaining is independent of visitors: a search may
+    /// do both.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use unitrisat::{Goal, Matrix, Retain, Search, Settings};
+    /// let square = Matrix::new(2, vec![0, 0, 1, 0, 0, 1, 1, 1])?;
+    /// let all = Settings::default().with_goal(Goal::All);
+    /// let report = Search::new(&square, &all).retain(Retain::All).run()?;
+    /// assert_eq!(report.triangulations.len(), 2);
+    /// for t in report.retained() {
+    ///     let corners: Vec<Vec<&[i64]>> =
+    ///         t.simplices().map(|s| s.coordinates().collect()).collect();
+    ///     assert_eq!(corners.len(), 2);
+    /// }
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn retain(mut self, retain: Retain) -> Self {
         self.retain = retain;
         self
     }
 
-    /// Move the computed geometry into [`Report::geometry`], for example to
+    /// Moves the computed geometry into [`Report::geometry`], for example to
     /// read the lattice points after streaming triangulations to a visitor.
     /// The geometry is moved, never cloned. Has no effect with
     /// [`Search::on`], whose geometry the caller already has.
@@ -158,13 +212,44 @@ impl<'a> Search<'a> {
         self
     }
 
-    /// Calls `visit` with every target triangulation, exactly those counted
-    /// as targets, as it is found. Replaces an earlier visitor.
+    /// Calls `visit` with every target triangulation as it is found: exactly
+    /// the triangulations counted as targets. Replaces an earlier visitor.
     ///
-    /// The visitor may run concurrently on several solver threads. Returning
-    /// [`ControlFlow::Break`] stops the search, which then ends with
-    /// [`Outcome::Stopped`] (unless it had already ended otherwise); no
-    /// further candidate is visited.
+    /// The [`Candidate`] is borrowed for the call only; nothing is stored
+    /// unless the visitor stores it ([`Triangulation::to_vec`]). The visitor
+    /// may run concurrently on several solver threads, so it must be `Sync`;
+    /// use atomics or a `Mutex` for shared state.
+    ///
+    /// Returning [`ControlFlow::Break`] stops this search, which then ends
+    /// with [`Outcome::Stopped`] (unless it had already ended otherwise);
+    /// no further candidate is visited. Unlike [`StopToken::stop`], it does
+    /// not stop other searches. A panic in the visitor ends the search with
+    /// an [`ErrorKind::Internal`](crate::ErrorKind::Internal) error.
+    ///
+    /// # Examples
+    ///
+    /// Stop at the second target of an enumeration:
+    ///
+    /// ```
+    /// use std::{ops::ControlFlow, sync::atomic::{AtomicU64, Ordering}};
+    /// use unitrisat::{Goal, Outcome, Search, Settings, families};
+    ///
+    /// let cube = families::hypercube(3)?;
+    /// let seen = AtomicU64::new(0);
+    /// let report = Search::new(&cube, &Settings::default().with_goal(Goal::All))
+    ///     .for_each_target(|candidate| {
+    ///         assert_eq!(candidate.triangulation().simplices().len(), 6);
+    ///         if seen.fetch_add(1, Ordering::SeqCst) + 1 == 2 {
+    ///             ControlFlow::Break(())
+    ///         } else {
+    ///             ControlFlow::Continue(())
+    ///         }
+    ///     })
+    ///     .run()?;
+    /// assert_eq!(report.outcome, Outcome::Stopped);
+    /// assert!(report.counts.triangulations >= 2); // a lower bound
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn for_each_target<F>(mut self, visit: F) -> Self
     where
         F: Fn(&Candidate<'_>) -> ControlFlow<()> + Sync + 'a,
@@ -177,9 +262,39 @@ impl<'a> Search<'a> {
     }
 
     /// Calls `visit` with every triangulation the search encounters, targets
-    /// or not, as [`Search::for_each_target`] does for targets. Candidates
-    /// excluded by learned regularity conflicts ([`Settings::regular_learn`])
-    /// or by SAT-level restrictions are never encountered.
+    /// or not, as [`Search::for_each_target`] does for targets. Replaces an
+    /// earlier visitor.
+    ///
+    /// [`Candidate::is_target`] tells them apart. Candidates excluded by
+    /// learned regularity conflicts ([`Settings::regular_learn`]) or by
+    /// SAT-level restrictions ([`Settings::flag_sat`],
+    /// [`Settings::flag_carrier`], [`Settings::break_symmetries`]) are never
+    /// encountered.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::{ops::ControlFlow, sync::atomic::{AtomicU64, Ordering}};
+    /// use unitrisat::{Goal, Search, Settings, families};
+    ///
+    /// let cube = families::hypercube(3)?;
+    /// let (all, non_flag) = (AtomicU64::new(0), AtomicU64::new(0));
+    /// let settings = Settings::default().with_goal(Goal::All).with_flag(true);
+    /// let report = Search::new(&cube, &settings)
+    ///     .for_each_candidate(|candidate| {
+    ///         all.fetch_add(1, Ordering::Relaxed);
+    ///         if candidate.flag() == Some(false) {
+    ///             assert!(!candidate.is_target());
+    ///             non_flag.fetch_add(1, Ordering::Relaxed);
+    ///         }
+    ///         ControlFlow::Continue(())
+    ///     })
+    ///     .run()?;
+    /// let (all, non_flag) = (all.into_inner(), non_flag.into_inner());
+    /// assert_eq!(all, report.counts.triangulations);
+    /// assert_eq!(Some(all - non_flag), report.counts.flag);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn for_each_candidate<F>(mut self, visit: F) -> Self
     where
         F: Fn(&Candidate<'_>) -> ControlFlow<()> + Sync + 'a,
@@ -192,30 +307,66 @@ impl<'a> Search<'a> {
     }
 
     /// Calls `observe` with stage events and, about every 100 ms while
-    /// classifying, live counts. It always runs on the thread that calls
-    /// [`Search::run`]; keep it short, since its time counts towards the
-    /// timeout.
+    /// classifying, live counts; see [`Progress`] for the order.
+    ///
+    /// It always runs on the thread that calls [`Search::run`], so it need
+    /// not be `Send` or `Sync`. Keep it short, since its time counts towards
+    /// the timeout. A search without a progress callback does no progress
+    /// bookkeeping.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use unitrisat::{Matrix, Progress, Search, Settings};
+    /// let square = Matrix::new(2, vec![0, 0, 1, 0, 0, 1, 1, 1])?;
+    /// let mut points = None;
+    /// Search::new(&square, &Settings::default())
+    ///     .progress(|event| {
+    ///         if let Progress::Points { count, .. } = event {
+    ///             points = Some(count);
+    ///         }
+    ///     })
+    ///     .run()?;
+    /// assert_eq!(points, Some(4));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn progress<F: FnMut(Progress) + 'a>(mut self, observe: F) -> Self {
         self.progress = Some(Box::new(observe));
         self
     }
 
-    /// Ends the search early when `token` is stopped, from any thread. The
-    /// search then returns `Ok` with [`Outcome::Stopped`] and lower-bound
-    /// counts.
+    /// Ends the search early when `token` is stopped, from any thread.
+    ///
+    /// The search then returns `Ok` with [`Outcome::Stopped`] and
+    /// lower-bound counts. A token stopped before [`Search::run`] skips the
+    /// solving. See [`StopToken`] for an example.
     pub fn stop_token(mut self, token: &StopToken) -> Self {
         self.stop = Some(token.clone());
         self
     }
 
-    /// Runs the search.
+    /// Runs the search and reports how it ended.
+    ///
+    /// Settings are validated first ([`Settings::validate`]). Then the
+    /// geometry is built (unless given to [`Search::on`]), the formula is
+    /// built and solved, and each triangulation found is classified, handed
+    /// to the visitor and possibly retained, until the [`Goal`] is reached,
+    /// a limit or stop request ends the search, or no triangulation is
+    /// left. Reaching a limit or stopping is not an error: see
+    /// [`Report::outcome`].
     ///
     /// # Errors
     ///
-    /// [`ErrorKind::Settings`](crate::ErrorKind::Settings) for incompatible
-    /// settings (checked before any computation), otherwise the failure of
-    /// a stage; see [`ErrorKind`](crate::ErrorKind). Stopping early is not an
-    /// error.
+    /// - [`ErrorKind::Settings`](crate::ErrorKind::Settings): incompatible
+    ///   settings, before any computation.
+    /// - [`ErrorKind::Input`](crate::ErrorKind::Input): the polytope is a
+    ///   single point.
+    /// - [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported): the input
+    ///   exceeds a supported size or exact-arithmetic bound.
+    /// - [`ErrorKind::Backend`](crate::ErrorKind::Backend): a SAT solver,
+    ///   cddlib or the operating system failed.
+    /// - [`ErrorKind::Internal`](crate::ErrorKind::Internal): a panic, for
+    ///   example in a callback, or a bug.
     ///
     /// # Examples
     ///
@@ -265,21 +416,37 @@ impl<'a> Search<'a> {
     }
 }
 
-/// Which target triangulations a search keeps.
+/// Which target triangulations a search keeps in
+/// [`Report::triangulations`]; see [`Search::retain`].
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Retain {
-    /// None: only counts.
+    /// None; the report has counts only.
     #[default]
     None,
     /// The first one found.
     First,
-    /// All of them, sorted.
+    /// All of them, sorted. Memory grows with the number of targets.
     All,
 }
 
 /// One triangulation reached by the search, with what the search already
-/// knows about it. Borrowed for the duration of a visitor call.
+/// knows about it.
+///
+/// Visitors ([`Search::for_each_target`], [`Search::for_each_candidate`])
+/// receive it borrowed for the duration of the call. The facts it carries
+/// cost nothing to read: they are what the search computed anyway. `None`
+/// means the search did not establish that property; the lazy checks on
+/// [`Candidate::triangulation`] compute it on demand.
+///
+/// | Settings | [`regular`](Candidate::regular) | [`flag`](Candidate::flag) |
+/// |---|---|---|
+/// | neither `regular` nor a flag option | `None` | `None` |
+/// | `regular` | `Some(_)` | `None` |
+/// | `flag` | `None` | `Some(_)` |
+/// | `regular` and `flag` | `Some(_)` on flag triangulations; on others `Some(_)` until a regular triangulation is seen or the test cap is reached, then `None` | `Some(_)` |
+/// | `flag_carrier`, with `regular` | `Some(_)` on flag triangulations, `None` on others | `Some(_)` |
+/// | `flag_sat` (alone or added to the above) | unchanged | `Some(true)` unless an exact check says otherwise |
 #[derive(Clone, Copy, Debug)]
 pub struct Candidate<'a> {
     triangulation: Triangulation<'a>,
@@ -290,11 +457,14 @@ pub struct Candidate<'a> {
 
 impl<'a> Candidate<'a> {
     /// The triangulation, for its simplices and lazy checks.
+    #[must_use]
     pub fn triangulation(&self) -> Triangulation<'a> {
         self.triangulation
     }
 
-    /// Whether it is a target of the search: of the requested type.
+    /// Whether it is a target of the search: of the requested type, and so
+    /// counted as one. Always `true` in [`Search::for_each_target`].
+    #[must_use]
     pub fn is_target(&self) -> bool {
         self.target
     }
@@ -302,21 +472,32 @@ impl<'a> Candidate<'a> {
     /// Whether it is regular, if the search tested it. No LP runs here; use
     /// [`Triangulation::is_regular`] to test it now.
     ///
-    /// With both `regular` and `flag`, the search skips the test on non-flag
-    /// triangulations once a regular one is seen (or beyond
-    /// [`Settings::max_regularity_tests`]); this is then `None`.
+    /// `None` without [`Settings::regular`]. With both `regular` and a flag
+    /// check (quadratic searches), the search tests every flag
+    /// triangulation but skips the test on non-flag ones once a regular
+    /// triangulation is seen, beyond [`Settings::max_regularity_tests`], or
+    /// always with [`Settings::flag_carrier`]; it is then `None` too.
+    #[must_use]
     pub fn regular(&self) -> Option<bool> {
         self.regular
     }
 
-    /// Whether it is flag, if known: tested by the search, or `Some(true)`
-    /// for every candidate of a search restricted to flag triangulations
-    /// ([`Settings::flag_sat`]).
+    /// Whether it is flag, if known.
+    ///
+    /// `Some(_)` from the exact check with [`Settings::flag`] or
+    /// [`Settings::flag_carrier`]. `Some(true)` for every candidate of a
+    /// search with [`Settings::flag_sat`], which encounters only flag
+    /// triangulations. `None` otherwise; use [`Triangulation::is_flag`] to
+    /// check it now.
+    #[must_use]
     pub fn flag(&self) -> Option<bool> {
         self.flag
     }
 
-    /// Whether it is quadratic (regular and flag), if that is known.
+    /// Whether it is quadratic (regular and flag), if that is known:
+    /// `Some(false)` as soon as either property is known to fail,
+    /// `Some(true)` when both are known to hold.
+    #[must_use]
     pub fn quadratic(&self) -> Option<bool> {
         match (self.regular, self.flag) {
             (Some(false), _) | (_, Some(false)) => Some(false),
@@ -326,10 +507,17 @@ impl<'a> Candidate<'a> {
     }
 }
 
-/// Stops searches from another thread.
+/// A handle that stops searches, from any thread.
 ///
 /// Clones share their state: stopping one stops every search given any of
-/// them with [`Search::stop_token`], running or started later.
+/// them with [`Search::stop_token`], running or started later. A stopped
+/// token stays stopped; use a new token for new searches.
+///
+/// A stopped search returns `Ok` with [`Outcome::Stopped`] and lower-bound
+/// counts, as with [`Settings::timeout`] but on demand: for example from a
+/// Ctrl+C handler, a UI thread or a supervisor that runs several searches.
+/// To stop one search from inside its own visitor, return
+/// [`ControlFlow::Break`] instead; that does not stop the token.
 ///
 /// # Examples
 ///
@@ -346,23 +534,30 @@ impl<'a> Candidate<'a> {
 pub struct StopToken(Arc<Cancel>);
 
 impl StopToken {
-    /// A token that has not been stopped.
+    /// Creates a token that has not been stopped.
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Stops every search using this token.
+    /// Stops every search using this token, now and in the future. Running
+    /// searches notice it at their next interrupt check and return.
     pub fn stop(&self) {
         self.0.cancel();
     }
 
-    /// Whether [`Self::stop`] has been called.
+    /// Whether [`Self::stop`] has been called on this token or a clone.
+    #[must_use]
     pub fn is_stopped(&self) -> bool {
         self.0.is_cancelled()
     }
 }
 
-/// The result of a search.
+/// The result of a search: how it ended, what it counted, and what it was
+/// asked to keep.
+///
+/// Read [`Report::outcome`] before the counts: it says whether they are
+/// exact or lower bounds.
 #[non_exhaustive]
 #[derive(Debug)]
 pub struct Report {
@@ -372,10 +567,11 @@ pub struct Report {
     pub counts: Counts,
     /// Wall times of the stages.
     pub timings: StageTimes,
-    /// Wall time of the whole run, callbacks included.
+    /// Wall time of the whole run, validation and callbacks included.
     pub elapsed: Duration,
     /// The retained targets ([`Search::retain`]), each as increasing simplex
-    /// indices; sorted with [`Retain::All`].
+    /// indices into the geometry's simplices; sorted with [`Retain::All`].
+    /// Empty with [`Retain::None`].
     pub triangulations: Vec<Vec<u32>>,
     /// The geometry, with [`Search::keep_geometry`] or when retaining
     /// triangulations of a search from vertices.
@@ -383,8 +579,9 @@ pub struct Report {
 }
 
 impl Report {
-    /// The retained triangulations with their geometry. Empty without
-    /// [`Report::geometry`]; after [`Search::on`], pair
+    /// The retained triangulations, resolved against [`Report::geometry`].
+    ///
+    /// Empty without [`Report::geometry`]; after [`Search::on`], pair
     /// [`Report::triangulations`] with your geometry through
     /// [`Geometry::triangulation`] instead.
     pub fn retained(&self) -> impl Iterator<Item = Triangulation<'_>> {
@@ -396,35 +593,59 @@ impl Report {
     }
 }
 
-/// The counts of a search. Counts of properties the search did not
-/// classify are `None`.
+/// What a search encountered and classified.
+///
+/// A count is `None` when the search did not classify that property, so
+/// `None` means "not asked", never zero:
+///
+/// | Field | `Some` when |
+/// |---|---|
+/// | [`regular`](Counts::regular), [`regularity_tests`](Counts::regularity_tests) | [`Settings::regular`] |
+/// | [`flag`](Counts::flag) | [`Settings::flag`], [`Settings::flag_sat`] or [`Settings::flag_carrier`] |
+/// | [`quadratic`](Counts::quadratic) | `regular` and one of the flag options |
 ///
 /// Unless the [`Outcome`] is [`Outcome::Complete`], all counts are lower
-/// bounds of what a complete search would see.
+/// bounds of what a complete search would see (after [`Outcome::Found`],
+/// they are what was seen up to the first target). Some options make counts
+/// lower bounds or restrict them even after a complete search; see the
+/// field docs and the [crate-level notes](crate#exactness-and-incomplete-results).
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Counts {
-    /// Triangulations encountered. With [`Settings::regular_learn`] or a
-    /// SAT-level flag restriction, triangulations excluded before being
+    /// Triangulations encountered, targets or not. With
+    /// [`Settings::regular_learn`], [`Settings::break_symmetries`] or a
+    /// SAT-level flag restriction ([`Settings::flag_sat`],
+    /// [`Settings::flag_carrier`]), triangulations excluded before being
     /// reached are not counted.
     pub triangulations: u64,
-    /// Regular triangulations seen, with [`Settings::regular`]. With `flag`
-    /// as well, only a lower bound even for a complete search: non-flag
-    /// triangulations are no longer tested once a regular one is seen.
+    /// Regular triangulations seen, with [`Settings::regular`]. With a flag
+    /// check as well, only a lower bound even for a complete search: non-flag
+    /// triangulations are no longer tested once a regular one is seen (with
+    /// [`Settings::flag_carrier`], never), so this may count flag ones only.
     pub regular: Option<u64>,
     /// Flag triangulations seen, with a flag check or a flag restriction.
+    /// Under a flag restriction without a check, every encountered
+    /// triangulation counts.
     pub flag: Option<u64>,
-    /// Regular flag (quadratic) triangulations seen, with both properties.
+    /// Quadratic (regular and flag) triangulations seen, with `regular` and
+    /// a flag option. Exact for a complete search.
     pub quadratic: Option<u64>,
-    /// Regularity LPs run, with [`Settings::regular`].
+    /// Regularity LPs run by the search, with [`Settings::regular`]. Lazy
+    /// checks called from visitors are not counted.
     pub regularity_tests: Option<u64>,
     /// The regularity-test cap ([`Settings::max_regularity_tests`]) skipped
-    /// a test before any regular triangulation was seen: whether one exists
-    /// is unknown.
+    /// a test before any regular triangulation was seen: whether a regular
+    /// triangulation exists is unknown, even if the search completed.
     pub regularity_limited: bool,
 }
 
-/// How a search ended.
+/// How a search ended, and so what its [`Counts`] mean.
+///
+/// | Outcome | Counts | No target found means |
+/// |---|---|---|
+/// | [`Complete`](Outcome::Complete) | exact (see [`Counts`] for option caveats) | none exists |
+/// | [`Found`](Outcome::Found) | what was seen up to the first target | (a target was found) |
+/// | [`Capped`](Outcome::Capped), [`TimedOut`](Outcome::TimedOut), [`Stopped`](Outcome::Stopped) | lower bounds | nothing |
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Outcome {
@@ -443,14 +664,48 @@ pub enum Outcome {
 }
 
 impl Outcome {
-    /// Whether the search was exhausted ([`Outcome::Complete`]).
+    /// Whether the search was exhausted ([`Outcome::Complete`]): counts are
+    /// exact and a missing target proves that none exists.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use unitrisat::{Goal, Matrix, Search, Settings};
+    /// let square = Matrix::new(2, vec![0, 0, 1, 0, 0, 1, 1, 1])?;
+    /// let first = Search::new(&square, &Settings::default()).run()?;
+    /// assert!(!first.outcome.is_exhaustive()); // Found: stopped at the first
+    /// assert!(!first.outcome.is_lower_bound()); // but reached its goal
+    /// let all = Search::new(&square, &Settings::default().with_goal(Goal::All)).run()?;
+    /// assert!(all.outcome.is_exhaustive());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
     pub fn is_exhaustive(self) -> bool {
         self == Self::Complete
     }
 
-    /// Whether the search was cut short before reaching its goal (capped,
-    /// timed out or stopped): counts are lower bounds and a missing target
-    /// proves nothing.
+    /// Whether the search was cut short before reaching its goal
+    /// ([`Outcome::Capped`], [`Outcome::TimedOut`] or [`Outcome::Stopped`]):
+    /// counts are lower bounds and a missing target proves nothing.
+    ///
+    /// Neither this nor [`Self::is_exhaustive`] holds for
+    /// [`Outcome::Found`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::num::NonZeroU64;
+    /// use unitrisat::{Goal, Matrix, Outcome, Search, Settings};
+    /// let square = Matrix::new(2, vec![0, 0, 1, 0, 0, 1, 1, 1])?;
+    /// let capped = Settings::default()
+    ///     .with_goal(Goal::All)
+    ///     .with_max_solutions(NonZeroU64::new(1));
+    /// let report = Search::new(&square, &capped).run()?;
+    /// assert_eq!(report.outcome, Outcome::Capped);
+    /// assert!(report.outcome.is_lower_bound()); // at least 1 triangulation
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
     pub fn is_lower_bound(self) -> bool {
         matches!(self, Self::Capped | Self::TimedOut | Self::Stopped)
     }
@@ -482,6 +737,22 @@ pub struct StageTimes {
 
 /// A stage transition or live count of a running search, for
 /// [`Search::progress`].
+///
+/// A successful search reports, in this order:
+///
+/// 1. [`Points`](Progress::Points), then [`Simplices`](Progress::Simplices)
+///    (immediately with [`Search::on`]);
+/// 2. [`Formula`](Progress::Formula), then [`Solving`](Progress::Solving),
+///    unless there is no candidate simplex or the [`StopToken`] was already
+///    stopped;
+/// 3. while solving, repeated [`Incremental`](Progress::Incremental) counts
+///    (incremental mode only) and [`Classification`](Progress::Classification)
+///    counts (only with a regularity or flag check), about every 100 ms;
+/// 4. [`Finished`](Progress::Finished).
+///
+/// A search that fails stops reporting at the failing stage; there is no
+/// `Finished` event. Variants and fields may be added in minor releases, so
+/// match with `..` and a wildcard arm.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug)]
 pub enum Progress {

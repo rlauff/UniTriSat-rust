@@ -43,7 +43,7 @@ cargo +1.97.0 test --workspace --all-features --release --locked -- --ignored
 ```
 
 GPU tests assert real CUDA execution; CPU fallback cannot make them pass.
-See [GPU setup](../crates/unitrisat-gpu/README.md). Native race checks and
+See [GPU notes](GPU.md). Native race checks and
 positive controls are in `crates/unitrisat-{cdd,cadical}/tsan/`; read each
 runner before use. Sanitizer runtime support is required.
 

@@ -1,7 +1,7 @@
 //! Safe FFI over the vendored, patched CaDiCaL 2.2.1.
 //!
 //! [`Solver`] owns one native instance and enforces CaDiCaL's state machine
-//! in Rust (REVIEW.md R9): clauses are submitted whole, assumptions only for
+//! in Rust: clauses are submitted whole, assumptions only for
 //! the next solve, and the model can be read only after a satisfiable solve.
 //! An invalid call returns an error instead of reaching C++, where CaDiCaL's
 //! `REQUIRE` checks would abort the process. Solving can be interrupted

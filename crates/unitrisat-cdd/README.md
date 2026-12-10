@@ -1,0 +1,34 @@
+# unitrisat-cdd
+
+Safe wrapper over the vendored cddlib 0.94n: exact LPs with GMP rationals
+(implementation crate of unitrisat).
+
+> Implementation crate of [unitrisat](https://crates.io/crates/unitrisat). It
+> has no stable API and may change in any release; use `unitrisat` instead.
+
+## What it provides
+
+- `hull_inequalities`: the H-representation of the convex hull of integer
+  points.
+- `solve_lp`: an exact linear program.
+
+Both use exact GMP rationals. Rows follow cddlib's convention:
+`[b, a_1, ..., a_d]` stands for `b + a_1 x_1 + ... + a_d x_d >= 0`. Both may be
+called from many threads at once.
+
+## Build requirements
+
+A C compiler. GMP comes from `gmp-mpfr-sys` (built from source, shared with
+`rug`), so only one GMP is built. The vendored cddlib (`vendor/cddlib`)
+carries one patch (`vendor/patches`) that makes LP statistics counters
+thread-local. The floating-point variants in `vendor/cddlib/generated` were
+produced by `vendor/generate_float_sources.py` from the upstream sources.
+`vendor/PROVENANCE.json`, `vendor/PATCHES.json` and
+`vendor/GENERATION_RECEIPT.json` record the origin and hashes;
+`vendor/SHA256SUMS` lists the shipped files.
+
+## License
+
+`GPL-3.0-only AND GPL-2.0-or-later`: the Rust code and shim are
+GPL-3.0-only; the vendored cddlib is GPL-2.0-or-later
+(`vendor/cddlib/COPYING`).

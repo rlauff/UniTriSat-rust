@@ -41,7 +41,54 @@ git; binary `unitrisat`). This is a Rust port of the Julia package
   JSON line per polytope, in the input coordinates.
 - Ctrl+C checkpoints to `.resume.json` snapshots; resuming keeps completed
   polytopes and lets flags override the saved settings.
-- Rust library API (`unitrisat::triangulate`) and a Julia frontend
-  (`bindings/julia`) that calls the Rust engine through a subprocess bridge.
+- Rust library `unitrisat` with a stable search API:
+  - `Search` runs one search, from vertices (`Search::new`) or on a
+    precomputed `Geometry` (`Search::on`), and returns a `Report` with an
+    `Outcome` (complete, found, capped, timed out, stopped), `Counts` and
+    stage timings. `triangulate` is the shorthand that retains every target.
+  - Only what is asked for is computed or kept: `Search::retain` keeps no,
+    the first or all targets; `for_each_target` and `for_each_candidate`
+    stream triangulations to a callback without storing them, and a
+    callback's `ControlFlow::Break` ends the search.
+  - A visited `Candidate` carries what the search established (target,
+    regular, flag); `Triangulation::is_regular`, `is_flag` and
+    `regularity_witness` (exact integer `Heights`) compute the rest lazily,
+    for one triangulation at a time.
+  - `Geometry` computes the lattice points and candidate simplices without
+    solving, and can be shared by several searches.
+  - `StopToken` stops searches from any thread; `Search::progress` receives
+    `Progress` events and live counts.
+  - `Settings` with `with_*` setters and vocabulary enums (`Goal`,
+    `Simplices`, `Solver`, `Mode`, `IntersectionBackend`) that parse from
+    and print as stable lowercase names; `Settings::validate` rejects
+    incompatible options before any computation.
+  - One `Error` type with an `ErrorKind` and the settings conflict
+    (`Error::settings`).
+  - `families` (hypercube, cross polytope, scaled simplex, cyclic polytope)
+    and `input` (the text format of the command-line tool).
+  - The pipeline stages, as `unitrisat::low_level` behind the `unstable`
+    feature, without any stability promise.
+- A Julia frontend (`bindings/julia`) that calls the Rust engine through a
+  subprocess bridge.
+
+### Changed
+
+Breaking changes for code that used the library before this release, as a
+path or git dependency:
+
+- The `job` module and `Detailed`/`JobError` are gone. Use `Search` and its
+  `Report`, or `triangulate`, which now returns a `Report`; errors are
+  `unitrisat::Error`. Resumable batch jobs moved into the command-line tool.
+- The `cli` feature is removed; the command-line tool has its own `clap`
+  value types.
+- `Settings` is `#[non_exhaustive]`: build it from `Settings::default()`
+  with the `with_*` setters or by assigning fields, not with a struct
+  literal.
+- The settings enums are defined in `unitrisat`: `Backend` is now `Solver`
+  (field `solver`), `Restriction` is now `Simplices` (field `simplices`), `Goal` replaces `enumerate::Goal`, and
+  `Mode` and `IntersectionBackend` moved from `job` to the crate root.
+- `unitrisat` no longer re-exports all of `unitrisat-core`. The stable
+  surface is the explicit list of items at the crate root plus `families`
+  and `input`; the stages are in `low_level` (`unstable` feature).
 
 [0.1.0]: https://github.com/rlauff/UniTriSat-rust/releases/tag/v0.1.0

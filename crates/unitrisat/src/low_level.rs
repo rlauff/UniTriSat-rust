@@ -1,9 +1,18 @@
 //! The pipeline stages behind [`Search`](crate::Search), for experiments.
 //!
-//! **No semver promise:** everything here may change in any release,
-//! including patch releases. Enable it with the non-default `unstable`
-//! feature. The stable API covers running searches; use this module only to
-//! call a stage directly, for example to build a formula without solving it.
+//! # Stability
+//!
+//! **No semver promise.** Everything here may change or disappear in any
+//! release, including patch releases, and the re-exported modules document
+//! implementation details. Enable it with the non-default `unstable`
+//! feature, and pin an exact version (`unitrisat = "=0.1.0"`) if you depend
+//! on it.
+//!
+//! The stable API covers running searches and checking triangulations; use
+//! this module only to call a stage directly, for example to build a formula
+//! without solving it.
+//!
+//! # Example
 //!
 //! [`parts`] hands out what a [`Geometry`] already computed, so the stage
 //! functions need not recompute it:
@@ -49,7 +58,7 @@ pub struct Parts<'g> {
     pub faces: &'g lattice::Faces,
 }
 
-/// The stage inputs `geometry` already holds.
+/// Returns the stage inputs `geometry` already holds, borrowed.
 #[must_use]
 pub fn parts(geometry: &Geometry) -> Parts<'_> {
     Parts {

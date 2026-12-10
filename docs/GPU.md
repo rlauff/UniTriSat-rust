@@ -1,5 +1,7 @@
 # Exact optional CUDA intersections
 
+Design and verification notes for the `unitrisat-gpu` crate.
+
 `unitrisat-gpu` uses cudarc 0.19.10 and runtime NVRTC compilation. Enable the
 `cuda` feature to use CUDA; the default build uses the existing CPU backend.
 Neither build needs CUDA headers, `nvcc`, or a toolkit at build time. At runtime,
@@ -66,6 +68,5 @@ post-delivery failure/cancellation, and verify incremental enumeration using
 both SAT engines through an asserted CUDA source.
 
 Recorded CPU/GPU measurements and their scope are in
-[PERFORMANCE.md](../../docs/PERFORMANCE.md). Historical benchmark workers and
-raw evidence are retained in the separate audit archive. Run any new performance
+[PERFORMANCE.md](PERFORMANCE.md). Run any new performance
 measurements without concurrent builds or tests and record actual power settings.

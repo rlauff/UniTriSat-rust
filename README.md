@@ -1,8 +1,12 @@
 # UniTriSat
 
-Exact triangulation searches for integer lattice polytopes, with optional
-regularity and flagness checks. Use the command-line tool on a text file or
-call `unitrisat::triangulate` from Rust.
+[![CI](https://github.com/rlauff/UniTriSat-rust/actions/workflows/rust.yml/badge.svg)](https://github.com/rlauff/UniTriSat-rust/actions/workflows/rust.yml)
+[![crates.io](https://img.shields.io/crates/v/unitrisat.svg)](https://crates.io/crates/unitrisat)
+[![docs.rs](https://img.shields.io/docsrs/unitrisat)](https://docs.rs/unitrisat)
+
+Exact searches for unimodular, regular, flag and quadratic triangulations of
+lattice polytopes. Use the command-line tool on a text file of polytopes, or
+the [`unitrisat`](https://docs.rs/unitrisat) library from Rust.
 
 ## Install
 
@@ -131,27 +135,46 @@ flags override them; use e.g. `--regular=false` to disable a saved option.
 Changing the requested properties keeps previous results but warns about mixed
 requests; those earlier results are excluded from the new request's counts.
 
-## Optional GPU and library use
+## Optional GPU build
 
 ```sh
 cargo build --release --locked -p unitrisat-cli --bin unitrisat --features cuda
 ./target/release/unitrisat polytopes.txt --backend=gpu
 ```
 
-GPU execution needs an NVIDIA driver and loadable NVRTC runtime; unavailable
-CUDA or unsupported inputs fall back to exact CPU computation.
-See [GPU setup](crates/unitrisat-gpu/README.md).
+GPU execution needs an NVIDIA driver and a loadable NVRTC runtime. When CUDA
+is unavailable or an input is unsupported, the search falls back to the exact
+CPU computation. See the [GPU notes](docs/GPU.md).
 
-For Rust callers, add the library with
+## Rust library
+
+The search engine is the `unitrisat` crate:
 
 ```sh
 cargo add unitrisat
 ```
 
-and call `unitrisat::triangulate(&vertices, &settings)`. API documentation is
-on [docs.rs](https://docs.rs/unitrisat), or build it locally with
-`cargo doc -p unitrisat --no-deps --open`. The same build requirements apply
-(compiler, `m4`, libclang).
+```rust
+use unitrisat::{Goal, Matrix, Search, Settings};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let square = Matrix::new(2, vec![0, 0, 1, 0, 0, 1, 1, 1])?;
+    let settings = Settings::default().with_goal(Goal::All).with_regular(true);
+    let report = Search::new(&square, &settings).run()?;
+    println!("{:?}: {:?}", report.outcome, report.counts);
+    Ok(())
+}
+```
+
+A search computes only what is asked for. It can count without storing,
+retain the first or all triangulations, stream them to a callback, check
+regularity or flagness lazily per triangulation, or compute the lattice points
+and simplices alone. The API documentation is on
+[docs.rs](https://docs.rs/unitrisat), and runnable programs are in
+[`crates/unitrisat/examples`](crates/unitrisat/examples). The build
+requirements above apply (compilers, `m4`, libclang).
+
+## License and citing
 
 Licensed under [GPL-3.0-only](LICENSE). The solver crates bundle PicoSAT and
 CaDiCaL (MIT) and cddlib (GPL-2.0-or-later); their license texts ship in each

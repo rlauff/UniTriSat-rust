@@ -23,8 +23,11 @@ use unitrisat_core::{
 ///
 /// Building a `Geometry` projects the vertices to their affine hull,
 /// computes the hull facets, every lattice point, every candidate simplex of
-/// the requested [`Simplices`] kind and their faces. Reuse one geometry for
-/// several searches with [`Search::on`](crate::Search::on).
+/// the requested [`Simplices`] kind and their faces. No formula is built and
+/// no solver runs, so this is the way to get lattice points or simplex
+/// counts alone. Reuse one geometry for several searches with
+/// [`Search::on`](crate::Search::on); it is `Sync`, so they may run
+/// concurrently.
 ///
 /// Points are numbered from 0 in the order of [`Geometry::points`];
 /// simplices from 0 in the order of [`Geometry::simplices`]. Triangulations
@@ -71,16 +74,19 @@ impl fmt::Debug for Geometry {
 }
 
 impl Geometry {
-    /// Computes the geometry of the polytope with these vertices (one per
-    /// row, any number of columns; the vertices may span a lower-dimensional
-    /// affine subspace).
+    /// Computes the geometry of the polytope with these vertices.
+    ///
+    /// One vertex per row, any number of columns; the vertices may span a
+    /// lower-dimensional affine subspace, and points inside their convex
+    /// hull are allowed. `simplices` selects the candidate simplices.
     ///
     /// # Errors
     ///
-    /// [`ErrorKind::Input`](crate::ErrorKind::Input) if the polytope is a
-    /// single point, [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported)
-    /// if it exceeds the supported sizes or exact arithmetic bounds,
-    /// [`ErrorKind::Backend`](crate::ErrorKind::Backend) if cddlib fails.
+    /// - [`ErrorKind::Input`](crate::ErrorKind::Input) if the polytope is a
+    ///   single point.
+    /// - [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported) if it
+    ///   exceeds the supported sizes or exact-arithmetic bounds.
+    /// - [`ErrorKind::Backend`](crate::ErrorKind::Backend) if cddlib fails.
     ///
     /// # Examples
     ///
@@ -146,18 +152,23 @@ impl Geometry {
     }
 
     /// The affine dimension of the polytope: the number of columns of
-    /// [`Self::projected_points`].
+    /// [`Self::projected_points`]. Each simplex has `dimension() + 1`
+    /// vertices.
+    #[must_use]
     pub fn dimension(&self) -> usize {
         self.projected.columns()
     }
 
     /// The number of input coordinates: the number of columns of
     /// [`Self::points`].
+    #[must_use]
     pub fn ambient_dimension(&self) -> usize {
         self.points().columns()
     }
 
     /// The lattice points of the polytope in input coordinates, one per row.
+    /// Row `i` is point `i` of [`Simplex::points`].
+    #[must_use]
     pub fn points(&self) -> &Matrix {
         self.input.as_ref().unwrap_or(&self.projected)
     }
@@ -166,21 +177,25 @@ impl Geometry {
     /// works in, one per row, in the order of [`Self::points`]. Equal to
     /// [`Self::points`] for a full-dimensional polytope; otherwise integral
     /// coordinates of the lattice of the polytope's affine hull.
+    #[must_use]
     pub fn projected_points(&self) -> &Matrix {
         &self.projected
     }
 
     /// The kind of simplices this geometry was built for.
+    #[must_use]
     pub fn simplices_kind(&self) -> Simplices {
         self.kind
     }
 
     /// The number of candidate simplices.
+    #[must_use]
     pub fn simplex_count(&self) -> usize {
         self.count
     }
 
     /// The simplex with this index, if there is one.
+    #[must_use]
     pub fn simplex(&self, index: u32) -> Option<Simplex<'_>> {
         let width = self.width();
         let start = usize::try_from(index).ok()?.checked_mul(width)?;
@@ -193,6 +208,7 @@ impl Geometry {
     }
 
     /// Every candidate simplex, by increasing index.
+    #[must_use]
     pub fn simplices(&self) -> impl ExactSizeIterator<Item = Simplex<'_>> {
         self.labels
             .chunks_exact(self.width())
@@ -205,11 +221,14 @@ impl Geometry {
             })
     }
 
-    /// The triangulation made of these simplices.
+    /// The triangulation made of these simplices, for its lazy checks.
     ///
-    /// Checks only that the indices are strictly increasing simplex
-    /// indices, not that the simplices really triangulate the polytope;
-    /// the properties of a set that is not a triangulation are meaningless.
+    /// Use it to check triangulations stored earlier, for example
+    /// [`Report::triangulations`](crate::Report::triangulations) of a search
+    /// on this geometry. Checks only that the indices are strictly
+    /// increasing simplex indices, not that the simplices really
+    /// triangulate the polytope; the properties of a set that is not a
+    /// triangulation are meaningless.
     ///
     /// # Errors
     ///
@@ -313,7 +332,7 @@ impl Geometry {
     }
 }
 
-/// One candidate simplex of a [`Geometry`].
+/// One candidate simplex of a [`Geometry`]: an index and its vertices.
 #[derive(Clone, Copy)]
 pub struct Simplex<'g> {
     geometry: &'g Geometry,
@@ -332,18 +351,21 @@ impl fmt::Debug for Simplex<'_> {
 
 impl<'g> Simplex<'g> {
     /// The index of the simplex in its geometry.
+    #[must_use]
     pub fn index(&self) -> u32 {
         self.index
     }
 
     /// Its vertices as increasing point indices into
     /// [`Geometry::points`]: dimension plus one of them.
+    #[must_use]
     pub fn points(&self) -> &'g [u32] {
         self.points
     }
 
     /// The coordinates of its vertices in input coordinates, in the order of
     /// [`Self::points`].
+    #[must_use]
     pub fn coordinates(&self) -> impl ExactSizeIterator<Item = &'g [i64]> + 'g {
         let geometry = self.geometry;
         self.points.iter().map(move |&label| geometry.point(label))
@@ -353,9 +375,16 @@ impl<'g> Simplex<'g> {
 /// A set of simplices of a [`Geometry`], normally a triangulation, with lazy
 /// checks of its properties.
 ///
-/// Every check runs only when called: [`Self::is_flag`] walks the faces of
-/// the complex, and [`Self::is_regular`] and [`Self::regularity_witness`]
-/// each solve one exact LP.
+/// Every check runs only when called, on this triangulation only:
+/// [`Self::is_flag`] walks the faces of the complex, and
+/// [`Self::is_regular`] and [`Self::regularity_witness`] each solve one
+/// exact LP. Nothing is cached; store the answer if you need it twice.
+///
+/// Get one from a visitor ([`Candidate::triangulation`]), from
+/// [`Report::retained`], or from [`Geometry::triangulation`].
+///
+/// [`Candidate::triangulation`]: crate::Candidate::triangulation
+/// [`Report::retained`]: crate::Report::retained
 #[derive(Clone, Copy)]
 pub struct Triangulation<'g> {
     geometry: &'g Geometry,
@@ -375,11 +404,13 @@ impl<'g> Triangulation<'g> {
     }
 
     /// Its simplices as strictly increasing simplex indices.
+    #[must_use]
     pub fn simplex_indices(&self) -> &'g [u32] {
         self.indices
     }
 
     /// Its simplices.
+    #[must_use]
     pub fn simplices(&self) -> impl ExactSizeIterator<Item = Simplex<'g>> + 'g {
         let geometry = self.geometry;
         self.indices
@@ -388,17 +419,19 @@ impl<'g> Triangulation<'g> {
     }
 
     /// The geometry its simplices belong to.
+    #[must_use]
     pub fn geometry(&self) -> &'g Geometry {
         self.geometry
     }
 
-    /// The simplex indices as an owned vector.
+    /// The simplex indices as an owned vector, to keep after a visitor call.
+    #[must_use]
     pub fn to_vec(&self) -> Vec<u32> {
         self.indices.to_vec()
     }
 
     /// Whether the triangulation is flag: every clique of its edge graph is
-    /// a face. Computed now, without an LP.
+    /// a face. Computed now, combinatorially, without an LP.
     ///
     /// # Errors
     ///
@@ -426,7 +459,10 @@ impl<'g> Triangulation<'g> {
     }
 
     /// Whether the triangulation is regular: induced by lifting its vertices
-    /// to some heights and projecting the lower hull. Solves one exact LP.
+    /// to some heights and projecting the lower hull. Solves one exact LP
+    /// over GMP rationals.
+    ///
+    /// Use [`Self::regularity_witness`] instead to also get the heights.
     ///
     /// # Errors
     ///
@@ -456,7 +492,7 @@ impl<'g> Triangulation<'g> {
 
     /// Heights that induce this triangulation, or `None` if it is not
     /// regular. Solves the same single exact LP as [`Self::is_regular`] and
-    /// returns its verified solution.
+    /// returns its verified solution as [`Heights`].
     ///
     /// # Errors
     ///
@@ -468,10 +504,10 @@ impl<'g> Triangulation<'g> {
     /// use unitrisat::{Matrix, Retain, Search, Settings};
     /// let square = Matrix::new(2, vec![0, 0, 1, 0, 0, 1, 1, 1])?;
     /// let report = Search::new(&square, &Settings::default()).retain(Retain::First).run()?;
-    /// let t = report.retained().next().unwrap();
-    /// let heights = t.regularity_witness()?.unwrap();
+    /// let t = report.retained().next().ok_or("no triangulation")?;
+    /// let heights = t.regularity_witness()?.ok_or("not regular")?;
     /// assert_eq!(heights.len(), 4);
-    /// let exact = heights.to_i64().unwrap();
+    /// let exact = heights.to_i64().ok_or("heights exceed i64")?;
     /// assert!(exact.iter().all(Option::is_some)); // every point is a vertex
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
@@ -486,14 +522,23 @@ impl<'g> Triangulation<'g> {
 }
 
 /// Exact integer heights, one per lattice point, that induce a regular
-/// triangulation.
+/// triangulation; from [`Triangulation::regularity_witness`].
 ///
 /// Lift every vertex `p` of the triangulation to `(p, h(p))`: the lower
 /// faces of the convex hull of the lifted points project to exactly the
-/// simplices of the triangulation. Points that are not vertices of the
-/// triangulation have no height (`None`); any sufficiently large height works
-/// for them. The heights are the LP solution scaled to coprime integers, so
-/// they can exceed `i64`; [`Self::to_strings`] is always exact.
+/// simplices of the triangulation. Entry `i` belongs to point `i` of
+/// [`Geometry::points`].
+///
+/// - **`None` entries:** points that are not vertices of the triangulation
+///   have no height; any sufficiently large height works for them.
+/// - **Scaling:** the LP solution is rational. It is multiplied by the
+///   least common multiple of its denominators and divided by the greatest
+///   common divisor of the results, so the heights are coprime integers.
+///   Heights inducing a triangulation are never unique (adding an affine
+///   function or scaling by a positive factor keeps them valid); these are
+///   one verified choice.
+/// - **Size:** they can exceed `i64`. [`Self::to_i64`] returns `None` then;
+///   [`Self::to_strings`] is always exact.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Heights {
     heights: Vec<Option<Integer>>,
@@ -528,16 +573,19 @@ impl Heights {
     }
 
     /// The number of lattice points, with or without a height.
+    #[must_use]
     pub fn len(&self) -> usize {
         self.heights.len()
     }
 
     /// Whether there are no lattice points at all.
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.heights.is_empty()
     }
 
     /// The heights as `i64`, or `None` if one does not fit.
+    #[must_use]
     pub fn to_i64(&self) -> Option<Vec<Option<i64>>> {
         self.heights
             .iter()
@@ -549,6 +597,7 @@ impl Heights {
     }
 
     /// The heights as exact decimal strings.
+    #[must_use]
     pub fn to_strings(&self) -> Vec<Option<String>> {
         self.heights
             .iter()

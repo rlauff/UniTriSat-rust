@@ -15,8 +15,8 @@
 //! `[+-]?[0-9]+` and must fit `i64`. Rows of one record must have equal
 //! length.
 //!
-//! Unlike Julia, malformed lines are errors, not skipped with a warning
-//! (DIFFERENCES.md).
+//! Malformed lines are errors, not skipped (the Julia package skipped them
+//! with a warning).
 
 use crate::{
     io::{LineError, Lines},
@@ -266,6 +266,9 @@ pub struct PointRecords<R> {
 
 impl<R: BufRead> PointRecords<R> {
     /// Reads records from `reader`.
+    ///
+    /// The iterator yields `Err` for the first malformed record or failed
+    /// read, and ends after it.
     pub fn new(reader: R) -> Self {
         Self {
             lines: Lines::new(reader),
@@ -368,7 +371,14 @@ impl<R: BufRead> Iterator for PointRecords<R> {
 
 impl<R: BufRead> std::iter::FusedIterator for PointRecords<R> {}
 
-/// Opens a vertex file for reading.
+/// Opens a vertex file and returns an iterator over its records.
+///
+/// The file is read lazily, one record at a time.
+///
+/// # Errors
+///
+/// [`InputError::Open`] if the file cannot be opened. Errors in its contents
+/// are yielded by the iterator.
 pub fn open_points(path: &Path) -> Result<PointRecords<BufReader<File>>, InputError> {
     let file = File::open(path).map_err(|source| InputError::Open {
         path: path.display().to_string(),

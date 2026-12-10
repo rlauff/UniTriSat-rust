@@ -2,7 +2,8 @@
 
 Use `--regular --regular-learn` to enable learning, optionally together with
 `--flag` or `--flag-sat`. The library setting is
-`job::Settings::regular_learn`, defaulting to false and requiring `regular`.
+`unitrisat::Settings::regular_learn` (`Settings::with_regular_learn(true)`),
+defaulting to false and requiring `regular`.
 `--regular` alone retains its existing per-triangulation exact LP check.
 
 This is a SAT-plus-exact-LP method, not Boolean encoding of height arithmetic.

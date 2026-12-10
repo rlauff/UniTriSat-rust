@@ -9,6 +9,7 @@ license = "GPL-3.0-only AND MIT"
 repository.workspace = true
 homepage.workspace = true
 documentation = "https://docs.rs/unitrisat-picosat"
+readme = "README.md"
 keywords = ["sat", "solver", "picosat", "ffi"]
 categories = ["external-ffi-bindings", "algorithms"]
 links = "unitrisat_picosat"

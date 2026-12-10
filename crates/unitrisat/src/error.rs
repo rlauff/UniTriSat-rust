@@ -15,17 +15,31 @@ use unitrisat_core::{
     symmetry::SymmetryError,
 };
 
-/// Why a computation failed.
+/// Why a search or geometry computation failed.
 ///
 /// The [`Display`](fmt::Display) text names the failing stage, for example
 /// `hull: ...` or `search: ...`; [`Error::kind`] classifies it, and
-/// [`std::error::Error::source`] exposes the underlying cause.
+/// [`std::error::Error::source`] exposes the underlying cause. Stopping a
+/// search early is not an error; see [`Outcome`](crate::Outcome).
+///
+/// # Examples
+///
+/// ```
+/// use unitrisat::{ErrorKind, Geometry, Matrix, Simplices};
+/// let point = Matrix::new(2, vec![3, 4])?;
+/// let error = Geometry::new(&point, Simplices::Unimodular).unwrap_err();
+/// assert_eq!(error.kind(), ErrorKind::Input);
+/// assert!(error.to_string().starts_with("projection: "));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 pub struct Error {
     kind: ErrorKind,
     inner: Box<Inner>,
 }
 
-/// The broad class of an [`Error`].
+/// The broad class of an [`Error`], for deciding how to react.
+///
+/// New kinds may be added in minor releases; match with a wildcard arm.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ErrorKind {
@@ -91,11 +105,31 @@ pub(crate) enum Inner {
 
 impl Error {
     /// The broad class of the failure.
+    #[must_use]
     pub fn kind(&self) -> ErrorKind {
         self.kind
     }
 
     /// The settings conflict, if this is an [`ErrorKind::Settings`] error.
+    ///
+    /// Every [`ErrorKind::Settings`] error has one, so this is `Some`
+    /// exactly for that kind. Match on the [`SettingsError`] to explain the
+    /// conflict or to fix the settings and retry.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use unitrisat::{Matrix, Search, Settings, SettingsError};
+    /// let square = Matrix::new(2, vec![0, 0, 1, 0, 0, 1, 1, 1])?;
+    /// let settings = Settings::default().with_regular_learn(true);
+    /// let error = Search::new(&square, &settings).run().unwrap_err();
+    /// assert_eq!(error.settings(), Some(&SettingsError::RegularLearnRequiresRegular));
+    /// // Fix the conflict and retry.
+    /// let report = Search::new(&square, &settings.with_regular(true)).run()?;
+    /// assert_eq!(report.counts.regular, Some(1));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
     pub fn settings(&self) -> Option<&SettingsError> {
         match &*self.inner {
             Inner::Settings(error) => Some(error),

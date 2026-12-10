@@ -135,7 +135,7 @@ part of the completed exact migration.
 | `flag_SAT=false` | True selects `Settings.flag_sat` (SAT flag clauses) in addition to the flag check, matching the original package; true without `flag_triangulation=true` is rejected, as there. Sent as the optional bridge field `flag_sat`. |
 | `validate=false` | This is already an unused configuration field in the old public implementation; accepting it does not promise an extra validator. |
 | `check_full_dimensionality=false` | Rust always performs exact projection; this accepted migration difference is documented in the adapter. |
-| `use_normaliz=false` | Rust uses its exact cdd pipeline. Per explicit user decision, true emits a deprecation warning and uses that same Rust engine; it does not load Normaliz. |
-| `plot=false` | True invokes the preserved Python renderer through lightweight Julia presentation glue. The user explicitly requires plotting; supported legacy views are D3 directly and D4–6 boundary views. Original D2 plotting was a no-op; the adapter reports it as unsupported. |
+| `use_normaliz=false` | Rust uses its exact cdd pipeline. True emits a deprecation warning and uses that same Rust engine; it does not load Normaliz. |
+| `plot=false` | True invokes the preserved Python renderer through lightweight Julia presentation glue. Plotting is kept as a supported feature; supported legacy views are D3 directly and D4–6 boundary views. Original D2 plotting was a no-op; the adapter reports it as unsupported. |
 | `terminal_output="final"`, `log_file=""` | Julia presentation layer can print summaries and append logs; exact colors/timestamps/live display are not numerical compatibility. |
 | `UNITRISAT_MAX_SOLUTIONS`, `UNITRISAT_MAX_REGULARITY_TESTS` | Preserve positive-integer environment cap behavior through existing Rust settings; do not substitute the CLI's finite default cap. |

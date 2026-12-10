@@ -8,6 +8,7 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 documentation = "https://docs.rs/unitrisat-core"
+readme = "README.md"
 keywords = ["triangulation", "polytope", "lattice", "sat", "regular"]
 categories = ["mathematics", "science"]
 # benches/ (Criterion benchmark and its fixtures) stays in the repository.

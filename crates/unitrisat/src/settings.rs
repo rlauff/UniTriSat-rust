@@ -17,6 +17,7 @@ macro_rules! vocabulary {
             pub const ALL: &'static [Self] = &[$(Self::$variant),+];
 
             /// The stable lowercase spelling, as accepted by [`FromStr`].
+            #[must_use]
             pub const fn as_str(self) -> &'static str {
                 match self {
                     $(Self::$variant => $text,)+
@@ -48,7 +49,7 @@ macro_rules! vocabulary {
     };
 }
 
-/// When a search may stop.
+/// Whether a search stops at the first target or enumerates all of them.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Goal {
@@ -61,42 +62,54 @@ pub enum Goal {
 vocabulary!(Goal, "goal", [First => "first", All => "all"]);
 
 /// Which simplices a triangulation may use.
+///
+/// A [`Geometry`](crate::Geometry) is built for one kind; its candidate
+/// simplices are all lattice simplices of that kind in the polytope.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Simplices {
-    /// Unimodular simplices (normalized volume 1).
+    /// Unimodular simplices: normalized volume 1, so their edge vectors
+    /// from one vertex form a lattice basis.
     #[default]
     Unimodular,
-    /// Any full-dimensional lattice simplex.
+    /// Any full-dimensional lattice simplex (positive volume). There are far
+    /// more of these, so formulas grow quickly.
     Nondegenerate,
 }
 vocabulary!(Simplices, "simplices", [Unimodular => "unimodular", Nondegenerate => "nondegenerate"]);
 
-/// The SAT solver.
+/// The SAT solver. All three are compiled from vendored sources.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Solver {
-    /// PicoSAT.
+    /// PicoSAT 965. Supports every option.
     #[default]
     PicoSat,
-    /// CaDiCaL.
+    /// CaDiCaL 2.2.1. Supports every option.
     Cadical,
-    /// Kissat: first-target, unfiltered searches in serial or split mode
-    /// only, since it cannot add clauses after its first solve. Unavailable
-    /// on Windows.
+    /// Kissat 4.0.4: first-target searches without `regular`, `flag` or
+    /// `flag_carrier`, in serial or split mode only, since it cannot add
+    /// clauses after its first solve ([`SettingsError::KissatUnsupported`]
+    /// otherwise). [`Settings::flag_sat`] is supported. Unavailable on
+    /// Windows ([`SettingsError::KissatUnavailable`]).
     Kissat,
 }
 vocabulary!(Solver, "solver", [PicoSat => "picosat", Cadical => "cadical", Kissat => "kissat"]);
 
-/// How the triangulations are enumerated.
+/// How the SAT formula is solved and the triangulations enumerated.
+///
+/// All modes find the same set of triangulations; they differ in speed and
+/// in the order targets are found, which matters for [`Goal::First`] and
+/// capped searches.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Mode {
     /// One solver on the full formula.
     #[default]
     Serial,
-    /// The full formula split by the central simplices over the threads of
-    /// the current rayon pool, one solver per group.
+    /// The full formula, split by which simplex contains a fixed generic
+    /// interior point (the central simplices): one solver per group of
+    /// central simplices, on the threads of the current rayon pool.
     Split,
     /// One solver on a reduced formula; intersection clauses are computed
     /// on the other threads and added while it solves.
@@ -104,21 +117,34 @@ pub enum Mode {
 }
 vocabulary!(Mode, "mode", [Serial => "serial", Split => "split", Incremental => "incremental"]);
 
-/// Where simplex intersections are computed.
+/// Where simplex intersections are computed. Both are exact.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum IntersectionBackend {
     /// Exact CPU intersection.
     #[default]
     Cpu,
-    /// Exact CUDA intersection (with the `cuda` feature), falling back to the
-    /// exact CPU implementation when CUDA is unavailable or unsupported.
+    /// Exact CUDA intersection with the `cuda` feature. Falls back to the
+    /// exact CPU implementation when the feature is off, no usable device or
+    /// NVRTC is found, or the input is unsupported on the GPU; the result is
+    /// the same either way.
     Gpu,
 }
 vocabulary!(IntersectionBackend, "intersection backend", [Cpu => "cpu", Gpu => "gpu"]);
 
-/// A string that names no value of a settings enum, from its [`FromStr`]
-/// implementation.
+/// A string that names no value of a settings enum.
+///
+/// Returned by the [`FromStr`] implementations; the message lists the
+/// accepted spellings.
+///
+/// # Examples
+///
+/// ```
+/// use unitrisat::Solver;
+/// assert_eq!("cadical".parse::<Solver>(), Ok(Solver::Cadical));
+/// let error = "minisat".parse::<Solver>().unwrap_err();
+/// assert!(error.to_string().contains("picosat, cadical, kissat"));
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("unknown {what} {value:?}; expected one of {}", expected.join(", "))]
 pub struct ParseValueError {
@@ -127,73 +153,110 @@ pub struct ParseValueError {
     expected: &'static [&'static str],
 }
 
-/// What a search computes.
+/// What a search looks for, and how.
 ///
 /// `Settings` is plain data: `Copy`, comparable and hashable. Start from
 /// [`Settings::default`] (the first unimodular triangulation, serial PicoSAT
 /// search on the CPU) and adjust it with the `with_*` setters or by
-/// assigning fields. Per-run things such as callbacks and stop tokens live
-/// on [`Search`](crate::Search) instead.
+/// assigning fields. Per-run things such as visitors, progress callbacks and
+/// stop tokens live on [`Search`](crate::Search) instead.
 ///
 /// New fields may be added in minor releases, so the struct cannot be built
-/// with a literal outside this crate.
+/// with a literal or `..Default::default()` outside this crate.
+///
+/// Options that do not fit together are rejected by [`Settings::validate`],
+/// which [`Search::run`](crate::Search::run) calls before any computation.
 ///
 /// # Examples
 ///
+/// All quadratic (regular and flag) triangulations, with CaDiCaL, at most 60
+/// seconds:
+///
 /// ```
-/// use unitrisat::{Goal, Settings};
-/// let settings = Settings::default().with_goal(Goal::All).with_regular(true);
+/// use std::time::Duration;
+/// use unitrisat::{Goal, Settings, Solver};
+///
+/// let settings = Settings::default()
+///     .with_goal(Goal::All)
+///     .with_regular(true)
+///     .with_flag(true)
+///     .with_solver(Solver::Cadical)
+///     .with_timeout(Some(Duration::from_secs(60)));
 /// assert!(settings.validate().is_ok());
+///
+/// // Fields can also be assigned directly.
+/// let mut first = settings;
+/// first.goal = Goal::First;
+/// assert_ne!(first, settings);
 /// ```
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Settings {
     /// Stop at the first target triangulation, or enumerate all of them.
+    /// Default: [`Goal::First`].
     pub goal: Goal,
-    /// Which simplices a triangulation may use.
+    /// Which simplices a triangulation may use. Default:
+    /// [`Simplices::Unimodular`].
     pub simplices: Simplices,
-    /// Targets must be regular (one exact LP per tested triangulation).
+    /// Targets must be regular. Each encountered triangulation is tested
+    /// with one exact LP (fewer with `flag` as well; see
+    /// [`Counts::regular`](crate::Counts::regular)). Default: `false`.
     pub regular: bool,
-    /// Targets must be flag. Together with `regular`, the targets are the
-    /// quadratic (regular and flag) triangulations.
+    /// Targets must be flag; each encountered triangulation gets an exact
+    /// flag check. Together with `regular`, the targets are the quadratic
+    /// (regular and flag) triangulations. Default: `false`.
     pub flag: bool,
     /// Learn exact nonregularity conflicts after failed regularity LPs and
     /// skip every candidate containing them. Requires `regular`; the
     /// triangulation and flag counts then cover only encountered candidates.
+    /// Not always faster. Default: `false`.
     pub regular_learn: bool,
-    /// Restrict the SAT search to flag triangulations. Independent of
-    /// `flag`, which still runs the exact check when requested. Counts and
-    /// caps then refer to the flag-restricted search domain.
+    /// Encode flagness in the SAT formula, so that only flag triangulations
+    /// are encountered. Independent of `flag`, which still runs the exact
+    /// check when requested (redundantly). Counts and caps then refer to the
+    /// flag triangulations only. Default: `false`.
     pub flag_sat: bool,
     /// Add level-two and level-three carrier SAT constraints and check
-    /// flagness exactly on every candidate. Requires unimodular simplices.
-    /// Like `flag_sat`, it restricts the search domain to flag candidates.
+    /// flagness exactly on every candidate, which makes flag part of the
+    /// target. The constraints are necessary conditions for flagness: they
+    /// exclude many non-flag triangulations before they are reached, so, as
+    /// with `flag_sat`, counts do not describe all triangulations. With
+    /// `regular`, only flag candidates are tested for regularity. Requires
+    /// unimodular simplices. Default: `false`.
     pub flag_carrier: bool,
     /// Reduce symmetry-equivalent candidates in first-target searches.
     /// Verified affine lattice symmetries preserve the existence of the
     /// requested type; encountered counts are then lower bounds, not orbit
-    /// counts. Ignored with [`Goal::All`].
+    /// counts. Ignored with [`Goal::All`]. Default: `false`.
     pub break_symmetries: bool,
-    /// Stop after this many encountered triangulations; the search then
-    /// ends [`Outcome::Capped`](crate::Outcome::Capped).
+    /// Stop after this many encountered triangulations (targets or not);
+    /// the search then ends [`Outcome::Capped`](crate::Outcome::Capped).
+    /// Default: `None` (no limit).
     pub max_solutions: Option<NonZeroU64>,
     /// With both `regular` and `flag` (or `flag_carrier`): stop testing
     /// regularity on non-flag triangulations after this many tests. Has no
     /// effect otherwise. See [`Counts::regularity_limited`](crate::Counts::regularity_limited).
+    /// Default: `None` (no limit).
     pub max_regularity_tests: Option<NonZeroU64>,
     /// Interrupt the search this long after the run started; it then ends
-    /// [`Outcome::TimedOut`](crate::Outcome::TimedOut).
+    /// [`Outcome::TimedOut`](crate::Outcome::TimedOut). Default: `None` (no
+    /// limit).
     pub timeout: Option<Duration>,
-    /// How the triangulations are enumerated.
+    /// How the formula is solved. Default: [`Mode::Serial`].
     pub mode: Mode,
-    /// The SAT solver.
+    /// The SAT solver. Default: [`Solver::PicoSat`].
     pub solver: Solver,
-    /// Where simplex intersections are computed.
+    /// Where simplex intersections are computed. Default:
+    /// [`IntersectionBackend::Cpu`].
     pub intersection_backend: IntersectionBackend,
 }
 
 /// Incompatible settings, rejected by [`Settings::validate`] before any
 /// computation starts.
+///
+/// [`Search::run`](crate::Search::run) reports it as an
+/// [`ErrorKind::Settings`](crate::ErrorKind::Settings) error; get it back
+/// with [`Error::settings`](crate::Error::settings).
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum SettingsError {
@@ -270,6 +333,7 @@ impl Settings {
 
     /// Whether every encountered candidate receives an exact flag check
     /// (`flag` or `flag_carrier`).
+    #[must_use]
     pub const fn checks_flag(&self) -> bool {
         self.flag || self.flag_carrier
     }
@@ -277,16 +341,23 @@ impl Settings {
     /// Whether a SAT-level flag option (`flag_sat` or `flag_carrier`)
     /// restricts the candidates to flag triangulations. Counts then do not
     /// describe the unrestricted set of triangulations.
+    #[must_use]
     pub const fn restricts_to_flag(&self) -> bool {
         self.flag_sat || self.flag_carrier
     }
 
-    /// Checks that the options are compatible with each other and with the
-    /// solver. [`Search::run`](crate::Search::run) calls this first.
+    /// Checks that the options are compatible with each other, with the
+    /// solver and with this platform.
+    ///
+    /// [`Search::run`](crate::Search::run) calls this first, so calling it
+    /// yourself is needed only to reject settings early, for example while
+    /// parsing a configuration.
     ///
     /// # Errors
     ///
-    /// The first incompatibility found, as a [`SettingsError`].
+    /// The first incompatibility found, as a [`SettingsError`]:
+    /// `flag_carrier` without unimodular simplices, `regular_learn` without
+    /// `regular`, or Kissat with an option it cannot serve or on Windows.
     ///
     /// # Examples
     ///

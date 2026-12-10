@@ -2,7 +2,7 @@
 
 `--flag-carrier` adds level-2 and level-3 carrier constraints to the existing
 simplex SAT formula, then checks each candidate with the exact flag classifier.
-The Rust setting is `Settings.flag_carrier`; it defaults to false. Passing
+The library setting is `unitrisat::Settings::flag_carrier`; it defaults to false. Passing
 `--flag` is optional because the exact check is mandatory in carrier mode.
 
 ```sh

@@ -1,8 +1,9 @@
 //! Direct file-based triangulation searches with human or TSV output.
 
 use crate::display::{Reporter, TerminalOutput};
-use crate::job::{self, IntersectionBackend, Mode, Row, Settings, Status, TSV_HEADER};
+use crate::job::{self, IntersectionBackend, Mode, Row, Settings, Status, TSV_HEADER, Target};
 use crate::resume::{ResumeError, RuntimeOptions, Session};
+use crate::triangulations::{Collector, Printer};
 use clap::{Args, CommandFactory, FromArgMatches, Parser, ValueEnum, parser::ValueSource};
 use std::{
     collections::BTreeSet,
@@ -39,6 +40,18 @@ pub struct Cli {
     /// completion order with their original input indices.
     #[arg(long, value_name = "N", num_args = 0..=1, default_missing_value = "4", require_equals = true)]
     pub parallel: Option<usize>,
+    /// Print every target triangulation found (exactly those counted as the
+    /// requested type) as one JSON line per completed polytope: its index,
+    /// status, lattice points in input coordinates and triangulations as
+    /// simplices of point indices. Polytopes completed in an earlier session
+    /// of a resumed run are not printed again.
+    #[arg(long, action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true", default_value_t = false, require_equals = true)]
+    pub print_triangulations: bool,
+    /// Write the --print-triangulations lines to FILE instead of standard
+    /// output (implies --print-triangulations). A new run truncates FILE; a
+    /// resumed run appends to it.
+    #[arg(long, value_name = "FILE")]
+    pub out: Option<PathBuf>,
     /// Search options.
     #[command(flatten)]
     pub search: SearchArgs,
@@ -64,6 +77,16 @@ impl Cli {
             .filter(|id| matches.value_source(id.as_str()) == Some(ValueSource::CommandLine))
             .map(ToString::to_string)
             .collect();
+        if cli.explicit.contains("out") {
+            if cli.explicit.contains("print_triangulations") && !cli.print_triangulations {
+                return Err(clap::Error::raw(
+                    clap::error::ErrorKind::ArgumentConflict,
+                    "--out implies --print-triangulations; it cannot be combined with --print-triangulations=false\n",
+                ));
+            }
+            cli.print_triangulations = true;
+            cli.explicit.insert("print_triangulations".into());
+        }
         cli.parsed_search = Some(cli.search.clone());
         cli.parsed_runtime = Some(cli.runtime_values());
         let snapshot = cli
@@ -89,6 +112,8 @@ impl Cli {
             parallel: self.parallel.and_then(NonZeroUsize::new),
             terminal_output: self.terminal_output,
             output_format: self.output_format,
+            print_triangulations: self.print_triangulations,
+            out: self.out.clone(),
         }
     }
 
@@ -124,20 +149,24 @@ impl Cli {
         override_field!("max_regularity_tests", max_regularity_tests);
         override_field!("timeout", timeout);
         let values = self.runtime_values();
-        let baseline = self.parsed_runtime.unwrap_or_default();
+        let baseline = self.parsed_runtime.clone().unwrap_or_default();
         if saved.is_none() {
-            runtime = values;
+            runtime = values.clone();
         }
         macro_rules! runtime_field {
             ($key:literal, $field:ident) => {
                 if self.explicit.contains($key) || values.$field != baseline.$field {
-                    runtime.$field = values.$field;
+                    runtime.$field = values.$field.clone();
                 }
             };
         }
         runtime_field!("parallel", parallel);
         runtime_field!("terminal_output", terminal_output);
         runtime_field!("output_format", output_format);
+        runtime_field!("print_triangulations", print_triangulations);
+        runtime_field!("out", out);
+        // Saved absolute, so a resumed run finds it from any directory.
+        runtime.out = runtime.out.map(std::path::absolute).transpose()?;
         Ok((settings, runtime))
     }
 }
@@ -379,7 +408,18 @@ fn execute_run<O: Write, E: Write>(
     resolved.parallel = runtime.parallel.map(NonZeroUsize::get);
     resolved.terminal_output = runtime.terminal_output;
     resolved.output_format = runtime.output_format;
+    resolved.print_triangulations = runtime.print_triangulations;
+    resolved.out = runtime.out;
     let cli = &resolved;
+    let mut printer = match (cli.print_triangulations, &cli.out) {
+        (false, _) => None,
+        (true, None) => Some(Printer::stdout()),
+        (true, Some(path)) => Some(Printer::open(
+            path,
+            session.resumed(),
+            &[input, session.input_path(), session.checkpoint_path()],
+        )?),
+    };
     if signals {
         session.install_ctrlc()?;
     }
@@ -405,7 +445,7 @@ fn execute_run<O: Write, E: Write>(
         err_terminal && !out_terminal
     };
     if let Some(workers) = cli.parallel {
-        return crate::parallel::execute(cli, &session, workers, terminal, out, err);
+        return crate::parallel::execute(cli, &session, workers, terminal, printer, out, err);
     }
     let mut report = Reporter::new(cli.terminal_output, terminal, total, settings);
     report.restore_clock(session.elapsed()?, session.started_unix()?);
@@ -440,6 +480,8 @@ fn execute_run<O: Write, E: Write>(
             continue;
         }
         let mut stage_timings = None;
+        let mut points = None;
+        let collector = printer.as_ref().map(|_| Collector::new());
         let result;
         {
             let stream: &mut dyn Write = if cli.output_format == OutputFormat::Human {
@@ -451,7 +493,38 @@ fn execute_run<O: Write, E: Write>(
             {
                 session.begin(index)?;
                 let mut write_error = None;
-                result = if !cli.terminal_output.running {
+                result = if let Some(collector) = &collector {
+                    let sink = |target: Target<'_>| collector.push(target);
+                    let mut observe = |event| {
+                        if let job::Progress::Finished { timings } = event {
+                            stage_timings = Some(timings);
+                        }
+                        if write_error.is_none() {
+                            write_error = report.event(event, stream).err();
+                        }
+                    };
+                    let streamed = if cli.terminal_output.running {
+                        job::run_streaming_with_progress(
+                            index,
+                            &record.vertices,
+                            &settings,
+                            &sink,
+                            &mut observe,
+                        )
+                    } else {
+                        job::run_streaming(index, &record.vertices, &settings, &sink).inspect(
+                            |streamed| {
+                                observe(job::Progress::Finished {
+                                    timings: streamed.timings,
+                                });
+                            },
+                        )
+                    };
+                    streamed.map(|streamed| {
+                        points = Some(streamed.points);
+                        streamed.row
+                    })
+                } else if !cli.terminal_output.running {
                     job::run_detailed(
                         index,
                         &record.vertices,
@@ -489,7 +562,19 @@ fn execute_run<O: Write, E: Write>(
         match result {
             Ok(row) => {
                 report.eta_finished(index, crate::eta::sample(row.status, stage_timings));
-                let row = session.finish_timed(row, stage_timings)?;
+                let row = match (&mut printer, collector, points) {
+                    (Some(printer), Some(collector), Some(points)) => {
+                        let collected = collector.finish()?;
+                        session.finish_timed_then(row, stage_timings, |row| {
+                            if printer.is_stdout() {
+                                report.diagnostic();
+                            }
+                            printer.write(out, row.index, row.status, &points, collected)?;
+                            Ok::<_, CliError>(())
+                        })?
+                    }
+                    _ => session.finish_timed(row, stage_timings)?,
+                };
                 tally.add(&row);
                 report.row(&row);
                 if cli.output_format == OutputFormat::Tsv {
@@ -499,6 +584,10 @@ fn execute_run<O: Write, E: Write>(
             }
             Err(error) => {
                 report.eta_finished(index, None);
+                if let Some(error) = collector.as_ref().and_then(Collector::take_error) {
+                    // A failing triangulation output ends the run.
+                    return Err(error.into());
+                }
                 session.fail(index, error.to_string())?;
                 tally.failed = tally.failed.saturating_add(1);
                 report.diagnostic();

@@ -681,7 +681,8 @@ fn progress_skipped_regularity_tests_never_count_as_negative() {
         }
     }
     let cube = families::hypercube(3).unwrap();
-    let lattice = Lattice::new::<false>(&cube, Restriction::Unimodular, &mut |_| {}).unwrap();
+    let lattice =
+        Lattice::new::<false>(&cube, Restriction::Unimodular, false, &mut |_| {}).unwrap();
     for mode in [Mode::Serial, Mode::Split, Mode::Incremental] {
         let formula = Formula::new(&lattice, mode, IntersectionBackend::Cpu, false).unwrap();
         for backend in [Backend::PicoSat, Backend::Cadical] {
@@ -754,7 +755,8 @@ fn progress_live_observer_panic_cancels_and_joins_every_mode() {
         }
     }
     let cube = families::hypercube(3).unwrap();
-    let lattice = Lattice::new::<false>(&cube, Restriction::Unimodular, &mut |_| {}).unwrap();
+    let lattice =
+        Lattice::new::<false>(&cube, Restriction::Unimodular, false, &mut |_| {}).unwrap();
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(1)
         .build()
@@ -867,7 +869,8 @@ fn progress_failed_or_panicking_classifier_joins_without_false_rejections() {
         }
     }
     let square = families::hypercube(2).unwrap();
-    let lattice = Lattice::new::<false>(&square, Restriction::Unimodular, &mut |_| {}).unwrap();
+    let lattice =
+        Lattice::new::<false>(&square, Restriction::Unimodular, false, &mut |_| {}).unwrap();
     for mode in [Mode::Serial, Mode::Split, Mode::Incremental] {
         let formula = Formula::new(&lattice, mode, IntersectionBackend::Cpu, false).unwrap();
         for backend in [Backend::PicoSat, Backend::Cadical] {
@@ -1314,5 +1317,127 @@ fn regular_learn_caps_timeouts_and_observer_cancellation() {
             }
         });
         assert!(matches!(canceled, Err(JobError::Panic(_))));
+    }
+}
+
+/// Runs [`run_streaming`] and collects the targets as point-index simplices.
+fn streamed(vertices: &Matrix, settings: &Settings) -> (Stream, Vec<Vec<Vec<u32>>>) {
+    let targets = Mutex::new(Vec::new());
+    let sink = |target: Target<'_>| {
+        let simplices = target.point_indices().map(<[u32]>::to_vec).collect();
+        targets.lock().unwrap().push(simplices);
+        true
+    };
+    let stream = run_streaming(1, vertices, settings, &sink).unwrap();
+    (stream, targets.into_inner().unwrap())
+}
+
+#[test]
+fn streaming_hands_over_exactly_the_counted_targets() {
+    let cube = families::hypercube(3).unwrap();
+    for mode in [Mode::Serial, Mode::Split, Mode::Incremental] {
+        for (regular, flag, flag_sat) in [
+            (false, false, false),
+            (true, false, false),
+            (false, true, false),
+            (true, true, false),
+            (false, false, true),
+            (true, false, true),
+        ] {
+            for goal in [Goal::First, Goal::All] {
+                let settings = Settings {
+                    mode,
+                    goal,
+                    regular,
+                    flag,
+                    flag_sat,
+                    ..settings()
+                };
+                let (stream, targets) = streamed(&cube, &settings);
+                let what = format!("{settings:?}");
+                let counted = match (regular, flag || flag_sat) {
+                    (false, false) => stream.row.triangulations,
+                    (true, false) => stream.row.regular,
+                    (false, true) => stream.row.flag,
+                    (true, true) => stream.row.quadratic,
+                };
+                assert_eq!(targets.len() as u64, counted, "{what}");
+                let detailed = run_detailed(1, &cube, &settings, Keep::All).unwrap();
+                assert_eq!(stream.points, detailed.points);
+                if goal == Goal::All {
+                    // A complete search: the same triangulations as retained.
+                    assert_eq!(counts_of(&stream.row), counts_of(&detailed.row));
+                    let mut expected: Vec<Vec<Vec<u32>>> = detailed
+                        .triangulations
+                        .iter()
+                        .map(|t| {
+                            t.iter()
+                                .map(|&s| {
+                                    let s = s as usize * 4;
+                                    detailed.simplices[s..s + 4].to_vec()
+                                })
+                                .collect()
+                        })
+                        .collect();
+                    let mut targets = targets.clone();
+                    expected.sort();
+                    targets.sort();
+                    assert_eq!(targets, expected, "{what}");
+                }
+                for triangulation in &targets {
+                    // Six unimodular tetrahedra on the cube's eight points.
+                    assert_eq!(triangulation.len(), 6, "{what}");
+                    assert!(triangulation.iter().flatten().all(|&p| p < 8));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn streaming_respects_the_cap_and_reports_input_coordinates() {
+    let cube = families::hypercube(3).unwrap();
+    let capped = Settings {
+        max_solutions: NonZeroU64::new(5),
+        ..settings()
+    };
+    let (stream, targets) = streamed(&cube, &capped);
+    assert_eq!(counts_of(&stream.row), (Status::Capped, 5, 0, 0, 0));
+    assert_eq!(stream.outcome, Outcome::Capped);
+    assert_eq!(targets.len(), 5);
+    // A sheared unit square in the plane x3 = x2 + 5 of Z^3: the points are
+    // reported in the input coordinates, not the projected ones.
+    let square = Matrix::new(3, vec![2, 0, 5, 3, 0, 5, 2, 1, 6, 3, 1, 6]).unwrap();
+    let (stream, targets) = streamed(&square, &settings());
+    assert_eq!(counts_of(&stream.row), (Status::Ok, 2, 0, 0, 0));
+    let mut points: Vec<&[i64]> = stream.points.iter_rows().collect();
+    points.sort_unstable();
+    assert_eq!(points, [[2, 0, 5], [2, 1, 6], [3, 0, 5], [3, 1, 6]]);
+    assert_eq!(targets.len(), 2);
+    for triangulation in targets {
+        assert_eq!(triangulation.len(), 2);
+        assert!(triangulation.iter().all(|simplex| simplex.len() == 3));
+    }
+    // Full-dimensional input keeps its coordinates.
+    let (stream, _) = streamed(&cube, &settings());
+    let detailed = run_detailed(1, &cube, &settings(), Keep::None).unwrap();
+    assert_eq!(stream.points, detailed.points);
+}
+
+#[test]
+fn a_stopping_sink_fails_the_job() {
+    let cube = families::hypercube(3).unwrap();
+    for mode in [Mode::Serial, Mode::Split, Mode::Incremental] {
+        let settings = Settings { mode, ..settings() };
+        let calls = std::sync::atomic::AtomicU64::new(0);
+        let sink = |_: Target<'_>| calls.fetch_add(1, Ordering::SeqCst) < 2;
+        assert!(
+            matches!(
+                run_streaming(1, &cube, &settings, &sink),
+                Err(JobError::Stopped)
+            ),
+            "{mode:?}"
+        );
+        assert!(calls.load(Ordering::SeqCst) < 72, "{mode:?}");
     }
 }

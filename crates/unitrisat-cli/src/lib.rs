@@ -33,5 +33,6 @@ pub use unitrisat::job;
 mod eta;
 pub mod julia_bridge;
 mod parallel;
+mod triangulations;
 
 pub mod resume;

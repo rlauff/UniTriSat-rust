@@ -139,7 +139,8 @@ impl SavedSettings {
 }
 
 /// Runtime preferences restored separately from computation settings.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Fields added later default when absent, so older snapshots still load.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeOptions {
     /// Independent polytope workers; none uses the normal single-job driver.
@@ -148,6 +149,13 @@ pub struct RuntimeOptions {
     pub terminal_output: crate::display::TerminalOutput,
     /// Human or machine-readable output.
     pub output_format: crate::cli::OutputFormat,
+    /// Print the target triangulations of every completed polytope.
+    #[serde(default)]
+    pub print_triangulations: bool,
+    /// Absolute destination of the printed triangulations; standard output
+    /// if none.
+    #[serde(default)]
+    pub out: Option<PathBuf>,
 }
 impl Default for RuntimeOptions {
     fn default() -> Self {
@@ -160,6 +168,8 @@ impl Default for RuntimeOptions {
                 final_summary: true,
             },
             output_format: crate::cli::OutputFormat::Human,
+            print_triangulations: false,
+            out: None,
         }
     }
 }
@@ -587,6 +597,7 @@ pub struct Session {
     total: u64,
     warnings: Vec<String>,
     eta_ids: Option<Arc<[u16]>>,
+    resumed: bool,
     state: Arc<Mutex<State>>,
     running: Arc<Mutex<bool>>,
 }
@@ -664,7 +675,7 @@ impl Session {
             saved_settings,
             saved
                 .as_ref()
-                .map_or_else(RuntimeOptions::default, |s| s.runtime),
+                .map_or_else(RuntimeOptions::default, |s| s.runtime.clone()),
         )?;
         settings.validate()?;
         if settings.max_regularity_tests.is_some() && !(settings.regular && settings.flag) {
@@ -760,6 +771,7 @@ impl Session {
                 .checked_add(1)
                 .ok_or_else(|| ResumeError::Invalid("too many input records".into()))?;
         }
+        let resumed = saved.is_some();
         let state = if let Some(mut saved) = saved {
             if saved.total != total {
                 return Err(ResumeError::Invalid(
@@ -805,6 +817,7 @@ impl Session {
             total,
             warnings,
             eta_ids: eta_ids.map(Arc::from),
+            resumed,
             state: Arc::new(Mutex::new(state)),
             running: Arc::new(Mutex::new(true)),
         })
@@ -846,10 +859,14 @@ impl Session {
     pub fn total(&self) -> u64 {
         self.total
     }
+    /// Whether this run continues a saved snapshot.
+    pub fn resumed(&self) -> bool {
+        self.resumed
+    }
 
     /// Runtime options after saved preferences and explicit overrides are merged.
     pub fn runtime(&self) -> Result<RuntimeOptions, ResumeError> {
-        Ok(self.state()?.runtime)
+        Ok(self.state()?.runtime.clone())
     }
     /// Diagnostics which must be displayed even with terminal output disabled.
     pub fn warnings(&self) -> &[String] {
@@ -942,9 +959,23 @@ impl Session {
     /// attempt time is added to the newly computed row's elapsed cost.
     pub fn finish_timed(
         &self,
-        mut row: Row,
+        row: Row,
         timings: Option<crate::job::StageTimes>,
     ) -> Result<Row, ResumeError> {
+        self.finish_timed_then(row, timings, |_| Ok(()))
+    }
+
+    /// [`Self::finish_timed`], running `emit` on the final row after
+    /// validation and before the result is retained. The checkpoint lock is
+    /// held throughout, so an interruption snapshot either contains the
+    /// result and everything `emit` wrote, or neither; if `emit` fails the
+    /// job stays unfinished.
+    pub(crate) fn finish_timed_then<E: From<ResumeError>>(
+        &self,
+        mut row: Row,
+        timings: Option<crate::job::StageTimes>,
+        emit: impl FnOnce(&Row) -> Result<(), E>,
+    ) -> Result<Row, E> {
         let mut state = self.state()?;
         let prior = state
             .attempt_elapsed
@@ -956,27 +987,31 @@ impl Session {
         if row.status == Status::Skipped || Row::parse(&text).is_none() {
             return Err(ResumeError::Invalid(
                 "a completed job must have a valid result row".into(),
-            ));
+            )
+            .into());
         }
         if let Some(t) = timings
             && [t.lattice, t.formula, t.search]
                 .into_iter()
                 .any(|v| Duration::try_from_secs_f64(v).is_err())
         {
-            return Err(ResumeError::Invalid("invalid stage timings".into()));
+            return Err(ResumeError::Invalid("invalid stage timings".into()).into());
         }
-        if !state.active.remove(&row.index) {
+        if !state.active.contains(&row.index) {
             return Err(ResumeError::Invalid(
                 "result does not belong to an active polytope".into(),
-            ));
+            )
+            .into());
         }
-        state.active_started.remove(&row.index);
-        state.attempt_elapsed.remove(&row.index);
         let origin = state
             .settings_history
             .iter()
             .position(|s| s == &state.settings)
             .ok_or_else(|| ResumeError::Invalid("missing current settings provenance".into()))?;
+        emit(&row)?;
+        state.active.remove(&row.index);
+        state.active_started.remove(&row.index);
+        state.attempt_elapsed.remove(&row.index);
         state.result_settings.insert(row.index, origin);
         if let Some(t) = timings {
             state.timings.insert(row.index, t.into());

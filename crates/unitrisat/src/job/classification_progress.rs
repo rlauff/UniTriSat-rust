@@ -325,7 +325,7 @@ mod tests {
         let caller = std::thread::current().id();
         let vertices = families::hypercube(3).unwrap();
         let lattice =
-            Lattice::new::<false>(&vertices, Restriction::Unimodular, &mut |_| {}).unwrap();
+            Lattice::new::<false>(&vertices, Restriction::Unimodular, false, &mut |_| {}).unwrap();
         for mode in [Mode::Serial, Mode::Split, Mode::Incremental] {
             let formula = Formula::new(&lattice, mode, IntersectionBackend::Cpu, false).unwrap();
             for backend in [Backend::PicoSat, Backend::Cadical] {

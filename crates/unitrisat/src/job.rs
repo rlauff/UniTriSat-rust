@@ -3,7 +3,9 @@
 //! The pipeline projects to full dimension, computes hull facets, lattice
 //! points, simplices and faces, builds the SAT formula and runs the selected
 //! enumeration mode. Optional filters classify regular, flag or quadratic
-//! triangulations. [`run_detailed`] retains geometry; [`run`] returns counts.
+//! triangulations. [`run_detailed`] retains geometry; [`run`] returns counts;
+//! [`run_streaming`] hands each target triangulation to a callback as it is
+//! found and returns the lattice points in input coordinates.
 //!
 //! [`Row`] uses a stable TSV format. Capped and timed-out searches return
 //! lower bounds. Disabled classifications have zero counts. Dependency panics
@@ -16,19 +18,24 @@ use std::{
     io::{self, Write},
     num::NonZeroU64,
     panic::{self, AssertUnwindSafe},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 use unitrisat_core::{
     cnf::{self, Cnf, CnfError},
     enumerate::{
-        self, AnyTriangulation, Classify, EnumerateError, Enumeration, Goal, Keep, Options, Outcome,
+        self, AnyTriangulation, Classification, Classify, EnumerateError, Enumeration, Goal, Keep,
+        Options, Outcome,
     },
     flag::{Flag, FlagError},
     hull::{self, HullError},
     intersect::{self, IntersectError},
     lattice::{
-        self, Central, CentralError, Faces, FacesError, PointsError, ProjectionError, Restriction,
-        SimplicesError,
+        self, Central, CentralError, Embedding, Faces, FacesError, PointsError, ProjectionError,
+        Restriction, SimplicesError,
     },
     matrix::Matrix,
     quadratic::{Quadratic, QuadraticError},
@@ -351,6 +358,9 @@ pub enum JobError {
     /// The job panicked: a bug, reported instead of ending the batch.
     #[error("panic: {0}")]
     Panic(String),
+    /// The target callback of [`run_streaming`] asked to stop the search.
+    #[error("the target triangulation receiver stopped the search")]
+    Stopped,
 }
 
 /// A completed stage or transition in one polytope's computation.
@@ -447,6 +457,7 @@ fn run_counts<const PROGRESS: bool>(
             settings,
             start,
             Keep::None,
+            None,
             observer,
             |_, found, counts, _| (found.outcome, counts),
         )
@@ -503,15 +514,23 @@ struct Lattice {
     faces: Faces,
     /// Number of simplices.
     count: usize,
+    /// The map back to the input coordinates of a projected polytope, if
+    /// requested.
+    embedding: Option<Embedding>,
 }
 
 impl Lattice {
     fn new<const PROGRESS: bool>(
         vertices: &Matrix,
         restriction: Restriction,
+        embed: bool,
         observer: &mut impl FnMut(Progress),
     ) -> Result<Self, JobError> {
         let projected = lattice::project_to_full_dimension(vertices)?;
+        let embedding = match &projected {
+            Some(projected) if embed => Some(Embedding::new(vertices, projected)?),
+            _ => None,
+        };
         let full = projected.as_ref().unwrap_or(vertices);
         let facets = hull::facets(full)?;
         let points = lattice::lattice_points(full, &facets)?;
@@ -535,7 +554,17 @@ impl Lattice {
             simplices,
             faces,
             count,
+            embedding,
         })
+    }
+
+    /// The lattice points in the input coordinates.
+    fn input_points(self) -> Result<(Matrix, Vec<u32>), JobError> {
+        let points = match &self.embedding {
+            Some(embedding) => embedding.apply(&self.points)?,
+            None => self.points,
+        };
+        Ok((points, self.simplices))
     }
 
     fn pairs(&self, backend: IntersectionBackend) -> Result<Vec<(u32, u32)>, IntersectError> {
@@ -618,6 +647,37 @@ impl Formula {
         }
     }
 
+    /// [`Self::search`], with every target also handed to `sink` if given.
+    fn search_streamed<const PROGRESS: bool, C: Classify>(
+        &self,
+        lattice: &Lattice,
+        options: &Options,
+        classify: &C,
+        tests: classification_progress::Tests<'_>,
+        sink: Option<&Sink<'_>>,
+        observer: &mut impl FnMut(Progress),
+    ) -> Result<Enumeration, JobError>
+    where
+        JobError: From<EnumerateError<C::Error>>,
+    {
+        let Some(sink) = sink else {
+            return Ok(self.search::<PROGRESS, _>(lattice, options, classify, tests, observer)?);
+        };
+        let streamed = Streamed {
+            inner: classify,
+            sink,
+            vertices: &lattice.simplices,
+            width: lattice.points.columns().saturating_add(1),
+            stopped: AtomicBool::new(false),
+            stops: Mutex::default(),
+        };
+        let found = self.search::<PROGRESS, _>(lattice, options, &streamed, tests, observer);
+        if streamed.stopped.load(Ordering::SeqCst) {
+            return Err(JobError::Stopped);
+        }
+        Ok(found?)
+    }
+
     fn search_direct<const PROGRESS: bool, C: Classify>(
         &self,
         lattice: &Lattice,
@@ -678,6 +738,182 @@ impl Formula {
     }
 }
 
+/// The receiver of [`run_streaming`]: called once for every target
+/// triangulation, exactly those counted as targets, possibly from several
+/// threads at once. Returning `false` stops the search; the job then fails
+/// with [`JobError::Stopped`].
+pub type Sink<'a> = dyn Fn(Target<'_>) -> bool + Sync + 'a;
+
+/// A target triangulation as handed to a [`Sink`].
+#[derive(Clone, Copy, Debug)]
+pub struct Target<'a> {
+    simplices: &'a [u32],
+    vertices: &'a [u32],
+    width: usize,
+}
+
+impl<'a> Target<'a> {
+    /// The increasing zero-based simplex indices, as in
+    /// [`Detailed::triangulations`].
+    pub fn simplices(&self) -> &'a [u32] {
+        self.simplices
+    }
+
+    /// The simplices as lists of zero-based lattice point indices (dimension
+    /// plus one each), in the order of [`Self::simplices`].
+    pub fn point_indices(&self) -> impl Iterator<Item = &'a [u32]> + 'a {
+        let (vertices, width) = (self.vertices, self.width);
+        self.simplices.iter().filter_map(move |&simplex| {
+            let start = usize::try_from(simplex).ok()?.checked_mul(width)?;
+            vertices.get(start..start.checked_add(width)?)
+        })
+    }
+}
+
+/// A classifier that hands its targets to a [`Sink`].
+struct Streamed<'a, C> {
+    inner: &'a C,
+    sink: &'a Sink<'a>,
+    /// Flat simplex vertex indices.
+    vertices: &'a [u32],
+    width: usize,
+    /// The sink asked to stop.
+    stopped: AtomicBool,
+    /// The search's interruption flags.
+    stops: Mutex<Vec<Arc<AtomicBool>>>,
+}
+
+impl<C> Streamed<'_, C> {
+    /// Interrupts the search; repeated on every later call because an
+    /// incremental solver may reset its flag between solver calls.
+    fn interrupt(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
+        for stop in self
+            .stops
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+        {
+            stop.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+impl<C: Classify> Classify for Streamed<'_, C> {
+    type Error = C::Error;
+
+    fn accepts_all(&self) -> bool {
+        self.inner.accepts_all()
+    }
+
+    fn is_target(&self, simplices: &[u32]) -> Result<bool, Self::Error> {
+        Ok(self.classify(simplices)?.target)
+    }
+
+    fn classify(&self, simplices: &[u32]) -> Result<Classification, Self::Error> {
+        let answer = self.inner.classify(simplices)?;
+        if self.stopped.load(Ordering::SeqCst) {
+            self.interrupt();
+        } else if answer.target {
+            let target = Target {
+                simplices,
+                vertices: self.vertices,
+                width: self.width,
+            };
+            if !(self.sink)(target) {
+                self.interrupt();
+            }
+        }
+        Ok(answer)
+    }
+
+    fn register_stop(&self, stop: &Arc<AtomicBool>) {
+        self.inner.register_stop(stop);
+        self.stops
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(Arc::clone(stop));
+    }
+}
+
+/// The result of [`run_streaming`]; the targets went to the [`Sink`].
+#[derive(Debug)]
+pub struct Stream {
+    /// Counts, status and total job wall time.
+    pub row: Row,
+    /// Exact search termination reason.
+    pub outcome: Outcome,
+    /// Lattice points in the input coordinates (mapped back from the
+    /// full-dimensional projection of a lower-dimensional polytope), indexed
+    /// by [`Target::point_indices`].
+    pub points: Matrix,
+    /// Wall times of consecutive pipeline stages.
+    pub timings: StageTimes,
+}
+
+/// Runs the same pipeline as [`run`], handing every target triangulation to
+/// `sink` as it is found instead of retaining it. A panic becomes
+/// [`JobError::Panic`].
+pub fn run_streaming(
+    index: u64,
+    vertices: &Matrix,
+    settings: &Settings,
+    sink: &Sink<'_>,
+) -> Result<Stream, JobError> {
+    streaming::<false>(index, vertices, settings, sink, &mut |_| {})
+}
+
+/// [`run_streaming`] with the stage notifications and live counts of
+/// [`run_with_progress`].
+pub fn run_streaming_with_progress(
+    index: u64,
+    vertices: &Matrix,
+    settings: &Settings,
+    sink: &Sink<'_>,
+    observer: &mut impl FnMut(Progress),
+) -> Result<Stream, JobError> {
+    streaming::<true>(index, vertices, settings, sink, observer)
+}
+
+fn streaming<const PROGRESS: bool>(
+    index: u64,
+    vertices: &Matrix,
+    settings: &Settings,
+    sink: &Sink<'_>,
+    observer: &mut impl FnMut(Progress),
+) -> Result<Stream, JobError> {
+    settings.validate()?;
+    let start = Instant::now();
+    panic::catch_unwind(AssertUnwindSafe(|| {
+        pipeline::<true, PROGRESS, _>(
+            vertices,
+            settings,
+            start,
+            Keep::None,
+            Some(sink),
+            observer,
+            |lattice, found, counts, timings| -> Result<Stream, JobError> {
+                let row = Row {
+                    index,
+                    status: status(found.outcome, counts.limited),
+                    triangulations: counts.triangulations,
+                    regular: counts.regular,
+                    flag: counts.flag,
+                    quadratic: counts.quadratic,
+                    seconds: start.elapsed().as_secs_f64(),
+                };
+                Ok(Stream {
+                    row,
+                    outcome: found.outcome,
+                    points: lattice.input_points()?.0,
+                    timings,
+                })
+            },
+        )
+    }))
+    .map_err(|payload| JobError::Panic(panic_message(payload.as_ref())))??
+}
+
 /// Detailed output for adapters that retain target triangulations.
 #[derive(Debug)]
 pub struct Detailed {
@@ -722,6 +958,7 @@ pub fn run_detailed(
             settings,
             start,
             keep,
+            None,
             &mut |_| {},
             |lattice, found, counts, timings| Detailed {
                 row: Row {
@@ -751,12 +988,14 @@ fn pipeline<const TIMED: bool, const PROGRESS: bool, T>(
     settings: &Settings,
     start: Instant,
     keep: Keep,
+    sink: Option<&Sink<'_>>,
     observer: &mut impl FnMut(Progress),
     finish: impl FnOnce(Lattice, Enumeration, Counts, StageTimes) -> T,
 ) -> Result<T, JobError> {
     let mut stage = TIMED.then(Instant::now);
     let mut timings = StageTimes::default();
-    let lattice = Lattice::new::<PROGRESS>(vertices, settings.restriction, observer)?;
+    let lattice =
+        Lattice::new::<PROGRESS>(vertices, settings.restriction, sink.is_some(), observer)?;
     if let Some(clock) = stage {
         timings.lattice = clock.elapsed().as_secs_f64();
         stage = Some(Instant::now());
@@ -807,11 +1046,12 @@ fn pipeline<const TIMED: bool, const PROGRESS: bool, T>(
     };
     let (found, mut counts) = match (settings.regular, settings.flag) {
         (false, false) => {
-            let found = formula.search::<PROGRESS, _>(
+            let found = formula.search_streamed::<PROGRESS, _>(
                 &lattice,
                 &options,
                 &AnyTriangulation,
                 classification_progress::Tests::default(),
+                sink,
                 observer,
             )?;
             let counts = Counts {
@@ -822,7 +1062,7 @@ fn pipeline<const TIMED: bool, const PROGRESS: bool, T>(
         }
         (true, false) => {
             let regular = classification_progress::Counted::<_, PROGRESS>::new(regularity()?);
-            let found = formula.search::<PROGRESS, _>(
+            let found = formula.search_streamed::<PROGRESS, _>(
                 &lattice,
                 &options,
                 &regular,
@@ -830,6 +1070,7 @@ fn pipeline<const TIMED: bool, const PROGRESS: bool, T>(
                     regular: Some(&regular.tally),
                     flag: None,
                 },
+                sink,
                 observer,
             )?;
             let counts = Counts {
@@ -841,7 +1082,7 @@ fn pipeline<const TIMED: bool, const PROGRESS: bool, T>(
         }
         (false, true) => {
             let flag = classification_progress::Counted::<_, PROGRESS>::new(flag()?);
-            let found = formula.search::<PROGRESS, _>(
+            let found = formula.search_streamed::<PROGRESS, _>(
                 &lattice,
                 &options,
                 &flag,
@@ -849,6 +1090,7 @@ fn pipeline<const TIMED: bool, const PROGRESS: bool, T>(
                     regular: None,
                     flag: Some(&flag.tally),
                 },
+                sink,
                 observer,
             )?;
             let counts = Counts {
@@ -862,7 +1104,7 @@ fn pipeline<const TIMED: bool, const PROGRESS: bool, T>(
             let regular = classification_progress::Counted::<_, PROGRESS>::new(regularity()?);
             let flag = classification_progress::Counted::<_, PROGRESS>::new(flag()?);
             let quadratic = Quadratic::new(flag, &regular, settings.max_regularity_tests);
-            let found = formula.search::<PROGRESS, _>(
+            let found = formula.search_streamed::<PROGRESS, _>(
                 &lattice,
                 &options,
                 &quadratic,
@@ -870,6 +1112,7 @@ fn pipeline<const TIMED: bool, const PROGRESS: bool, T>(
                     regular: Some(&regular.tally),
                     flag: Some(&quadratic.flag_classifier().tally),
                 },
+                sink,
                 observer,
             )?;
             let counts = quadratic.counts();

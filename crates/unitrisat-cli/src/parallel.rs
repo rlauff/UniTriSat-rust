@@ -5,6 +5,7 @@ use crate::{
     display::{ParallelReporter, WorkerSnapshot},
     job::{self, Progress, Row, StageTimes},
     resume::Session,
+    triangulations::{Collected, Collector, Printer},
 };
 use std::{
     io::Write,
@@ -173,6 +174,9 @@ struct Completion {
     index: u64,
     result: Result<Row, job::JobError>,
     timings: Option<StageTimes>,
+    /// With --print-triangulations: the points and triangulations of a
+    /// result that the coordinator still has to print and finish.
+    printed: Option<(unitrisat::Matrix, Collected)>,
 }
 
 fn snapshots(slots: &[Mutex<WorkerSnapshot>]) -> Vec<WorkerSnapshot> {
@@ -184,6 +188,7 @@ pub(crate) fn execute<O: Write, E: Write>(
     session: &Session,
     workers: usize,
     terminal: bool,
+    mut printer: Option<Printer>,
     out: &mut O,
     err: &mut E,
 ) -> Result<Tally, CliError> {
@@ -197,6 +202,7 @@ pub(crate) fn execute<O: Write, E: Write>(
     );
     let pools = pools(workers)?;
     let settings = session.settings();
+    let printing = printer.is_some();
     let mut reporter = ParallelReporter::new(
         cli.terminal_output,
         terminal,
@@ -248,8 +254,52 @@ pub(crate) fn execute<O: Write, E: Write>(
                 .ok_or_else(|| CliError::Worker("invalid worker index".into()))?;
             lock(slot).begin(index);
             let mut timings = None;
+            let mut printed = None;
             let result = if let Some(row) = session.completed(index)? {
                 Ok(row)
+            } else if printing {
+                session.begin(index)?;
+                let collector = Collector::new();
+                let sink = |target: job::Target<'_>| collector.push(target);
+                let result = panic::catch_unwind(AssertUnwindSafe(|| {
+                    pool.install(|| {
+                        if cli.terminal_output.running {
+                            job::run_streaming_with_progress(
+                                index,
+                                &record.vertices,
+                                &settings,
+                                &sink,
+                                &mut |event| {
+                                    if let Progress::Finished { timings: finished } = event {
+                                        timings = Some(finished);
+                                    }
+                                    lock(slot).event(event);
+                                },
+                            )
+                        } else {
+                            job::run_streaming(index, &record.vertices, &settings, &sink)
+                                .inspect(|streamed| timings = Some(streamed.timings))
+                        }
+                    })
+                }))
+                .unwrap_or_else(|_| {
+                    Err(job::JobError::Panic("worker computation panicked".into()))
+                });
+                if let Some(error) = collector.take_error() {
+                    // A failing triangulation output ends the run.
+                    return Err(error.into());
+                }
+                match result {
+                    // Printed and finished by the coordinator.
+                    Ok(streamed) => {
+                        printed = Some((streamed.points, collector.finish()?));
+                        Ok(streamed.row)
+                    }
+                    Err(error) => {
+                        session.fail(index, error.to_string())?;
+                        Err(error)
+                    }
+                }
             } else {
                 session.begin(index)?;
                 let result = panic::catch_unwind(AssertUnwindSafe(|| {
@@ -296,6 +346,7 @@ pub(crate) fn execute<O: Write, E: Write>(
                 index,
                 result,
                 timings,
+                printed,
             })
         },
         |event| {
@@ -310,6 +361,19 @@ pub(crate) fn execute<O: Write, E: Write>(
                     tally.polytopes = tally.polytopes.saturating_add(1);
                     match completion.result {
                         Ok(row) => {
+                            let row = match (completion.printed, &mut printer) {
+                                (Some((points, collected)), Some(printer)) => session
+                                    .finish_timed_then(row, completion.timings, |row| {
+                                        if printer.is_stdout() {
+                                            reporter.diagnostic();
+                                        }
+                                        printer.write(
+                                            out, row.index, row.status, &points, collected,
+                                        )?;
+                                        Ok::<_, CliError>(())
+                                    })?,
+                                _ => row,
+                            };
                             tally.add(&row);
                             reporter.completed(&row, completion.timings, &tally);
                             if cli.output_format == OutputFormat::Tsv {

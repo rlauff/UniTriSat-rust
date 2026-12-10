@@ -65,6 +65,8 @@ progress, counts, elapsed time and an estimated time remaining.
 | `--simplices=nondegenerate` | Allow any full-dimensional simplex instead of only unimodular ones. |
 | `--max-solutions N`, `--timeout SECONDS` | Limit work per polytope; incomplete counts are lower bounds. |
 | `--output-format=tsv --terminal-output=none` | Print machine-readable result rows without progress reports. |
+| `--print-triangulations` | Print every triangulation of the requested type that was found (the counted ones), as one JSON line per polytope. |
+| `--out=FILE` | Write the `--print-triangulations` lines to FILE instead of standard output; implies `--print-triangulations`. |
 
 Kissat supports first-solution serial/split searches, including `--flag-sat`,
 but rejects `--all`, `--mode=incremental`, `--regular`,
@@ -75,6 +77,20 @@ With `--flag-sat`, results show flag counts and, when requested, quadratic
 counts; they do not establish general triangulability counts. With
 `--regular-learn`, encountered triangulation/flag counts can be lower bounds
 even after completion. See `--help` for all options and limits.
+
+`--print-triangulations` writes one line per completed polytope, in
+completion order:
+
+```text
+{"index":1,"status":"ok","points":[[0,0],[1,0],[0,1],[1,1]],"triangulations":[[[0,1,3],[0,2,3]],[[0,1,2],[1,2,3]]]}
+```
+
+`index` is the input position, `points` the lattice points in the input
+coordinates (also for lower-dimensional input), and each triangulation a list
+of simplices of indices into `points`. Lines are written only when a polytope
+completes; failed polytopes get none. Both options are saved in resume
+snapshots: a resumed run appends to the same `--out` file (dropping a line
+torn by a crash) and does not repeat polytopes completed earlier.
 
 ## Interrupt and resume
 

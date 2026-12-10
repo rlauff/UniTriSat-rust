@@ -1069,3 +1069,179 @@ fn capped_target_average_is_explicitly_observed() {
     );
     assert!(!out.contains("Average Target Solutions/Poly:"));
 }
+
+/// The JSON lines of `text`, sorted by index.
+fn json_lines(text: &str) -> Vec<serde_json::Value> {
+    let mut lines: Vec<serde_json::Value> = text
+        .lines()
+        .filter(|line| line.starts_with('{'))
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    lines.sort_by_key(|line| line["index"].as_u64().unwrap());
+    lines
+}
+
+#[test]
+fn out_implies_print_triangulations_and_both_are_listed() {
+    let help = Cli::command().render_long_help().to_string();
+    assert!(help.contains("--print-triangulations") && help.contains("--out"));
+    assert!(!parse(&["input"]).unwrap().print_triangulations);
+    assert!(
+        parse(&["input", "--print-triangulations"])
+            .unwrap()
+            .print_triangulations
+    );
+    let implied = parse(&["input", "--out", "file"]).unwrap();
+    assert!(implied.print_triangulations);
+    assert_eq!(implied.out, Some(PathBuf::from("file")));
+    assert!(parse(&["input", "--out=file", "--print-triangulations=false"]).is_err());
+}
+
+#[test]
+fn printed_triangulations_match_the_counts_in_every_driver() {
+    let tree = tempfile::tempdir().unwrap();
+    let input = tree.path().join("points");
+    // A square, the same square sheared into Z^3, and a polygon without
+    // regular-flag restrictions.
+    fs::write(
+        &input,
+        "[[0,0],[1,0],[0,1],[1,1]]\n[[2,0,5],[3,0,5],[2,1,6],[3,1,6]]\n[[0,0],[2,0],[0,2]]\n",
+    )
+    .unwrap();
+    let out = tree.path().join("triangulations.jsonl");
+    for filters in [
+        &["--all"][..],
+        &["--all", "--regular", "--flag"],
+        &[],
+        &["--flag-sat", "--all"],
+    ] {
+        let mut previous = None;
+        for driver in [
+            &["--parallel=0"][..],
+            &["--parallel=2"],
+            &["--parallel=2", "--terminal-output=none"],
+        ] {
+            let mut args = vec!["--output-format=tsv", "--out", out.to_str().unwrap()];
+            args.extend_from_slice(filters);
+            args.extend_from_slice(driver);
+            let (result, rows, _) = run(&input, &args);
+            assert_eq!(result.unwrap().polytopes, 3);
+            // Standard output keeps only the TSV rows.
+            assert!(!rows.contains('{'), "{rows}");
+            let lines = json_lines(&fs::read_to_string(&out).unwrap());
+            assert_eq!(lines.len(), 3);
+            let mut rows: Vec<Row> = rows.lines().filter_map(Row::parse).collect();
+            rows.sort_by_key(|row| row.index);
+            for (line, row) in lines.iter().zip(rows) {
+                assert_eq!(line["index"].as_u64(), Some(row.index));
+                assert_eq!(line["status"].as_str(), Some(row.status.as_str()));
+                let counted = if filters.contains(&"--flag") {
+                    row.quadratic
+                } else {
+                    row.triangulations
+                };
+                let triangulations = line["triangulations"].as_array().unwrap();
+                assert_eq!(
+                    triangulations.len() as u64,
+                    counted,
+                    "{filters:?} {driver:?}"
+                );
+                let points = line["points"].as_array().unwrap();
+                for simplex in triangulations.iter().flat_map(|t| t.as_array().unwrap()) {
+                    assert!(
+                        simplex
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .all(|p| p.as_u64().unwrap() < points.len() as u64)
+                    );
+                }
+            }
+            // The embedded square is reported in its input coordinates.
+            assert_eq!(
+                lines[1]["points"],
+                serde_json::json!([[2, 0, 5], [3, 0, 5], [2, 1, 6], [3, 1, 6]])
+            );
+            if filters.contains(&"--all") {
+                let mut sets: Vec<String> = lines
+                    .iter()
+                    .map(|l| l["triangulations"].to_string())
+                    .collect();
+                sets.sort();
+                if let Some(previous) = &previous {
+                    assert_eq!(previous, &sets);
+                }
+                previous = Some(sets);
+            }
+        }
+    }
+    // Without --out the lines go to standard output after the rows.
+    let (result, stdout, _) = run(&input, &["--print-triangulations", "--output-format=tsv"]);
+    result.unwrap();
+    assert_eq!(json_lines(&stdout).len(), 3);
+    let (_, stdout, _) = run(&input, &["--output-format=tsv"]);
+    assert!(!stdout.contains('{'));
+}
+
+#[test]
+fn resumed_runs_append_printed_triangulations_and_old_snapshots_load() {
+    let tree = tempfile::tempdir().unwrap();
+    let input = tree.path().join("points");
+    let checkpoint = tree.path().join("saved.data");
+    let out = tree.path().join("triangulations.jsonl");
+    fs::write(&input, TRIANGLE.repeat(2)).unwrap();
+    let initial = parse(&[
+        input.to_str().unwrap(),
+        "--out",
+        out.to_str().unwrap(),
+        "--terminal-output=none",
+    ])
+    .unwrap();
+    let session =
+        Session::open_positional(&input, Some(&checkpoint), |s, r| initial.resolve(s, r)).unwrap();
+    assert!(!session.resumed());
+    session.begin(1).unwrap();
+    let first = crate::job::run(
+        1,
+        &unitrisat::Matrix::new(2, vec![0, 0, 1, 0, 0, 1]).unwrap(),
+        &session.settings(),
+    )
+    .unwrap();
+    session.finish(first).unwrap();
+    session.save().unwrap();
+    drop(session);
+    // The first session's line, followed by a line torn by an interruption.
+    fs::write(&out, "{\"index\":1}\n{\"index\":2,\"sta").unwrap();
+    // The checkpoint alone restores the destination and appends to it.
+    let (result, stdout, _) = run(&checkpoint, &[]);
+    assert_eq!(result.unwrap().polytopes, 2);
+    assert!(!stdout.contains('{'));
+    let text = fs::read_to_string(&out).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 2, "{text}");
+    assert_eq!(lines[0], "{\"index\":1}");
+    assert_eq!(json_lines(lines[1])[0]["index"], 2);
+    // A snapshot written before the options existed still loads, printing
+    // nothing.
+    let mut saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&checkpoint).unwrap()).unwrap();
+    let runtime = saved["runtime"].as_object_mut().unwrap();
+    assert!(
+        runtime
+            .remove("print_triangulations")
+            .unwrap()
+            .as_bool()
+            .unwrap()
+    );
+    assert!(runtime.remove("out").unwrap().is_string());
+    fs::write(&checkpoint, saved.to_string()).unwrap();
+    let old = parse(&[checkpoint.to_str().unwrap()]).unwrap();
+    let restored = Session::open_positional(&checkpoint, None, |s, r| old.resolve(s, r)).unwrap();
+    assert!(restored.resumed());
+    let runtime = restored.runtime().unwrap();
+    assert!(!runtime.print_triangulations && runtime.out.is_none());
+    // The output must not overwrite the input or the checkpoint.
+    let (result, _, _) = run(&input, &["--out", input.to_str().unwrap()]);
+    assert!(result.is_err());
+    assert_eq!(fs::read_to_string(&input).unwrap(), TRIANGLE.repeat(2));
+}

@@ -203,3 +203,47 @@ fn projected_coordinates_must_fit_i64() {
         matrix(1, &[0, 2])
     );
 }
+
+#[test]
+fn embedding_inverts_the_projection() {
+    // The triangle conv{0, 2e1, 3e2} embedded in Z^4 by x -> A x + c, a
+    // nonprimitive edge in Z^2 and a tetrahedron in Z^5.
+    let a = [[1, 2], [0, 1], [3, 5], [-2, 7]];
+    let c = [5, -1, 4, 0];
+    let mut triangle = Vec::new();
+    for p in [[0, 0], [2, 0], [0, 3], [1, 1]] {
+        for (row, shift) in a.iter().zip(c) {
+            triangle.push(row[0] * p[0] + row[1] * p[1] + shift);
+        }
+    }
+    for vertices in [
+        matrix(4, &triangle),
+        matrix(2, &[3, 4, 5, 6, 7, 8]),
+        matrix(
+            5,
+            &[0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 1, 1, 1],
+        ),
+    ] {
+        let projected = project_to_full_dimension(&vertices).unwrap().unwrap();
+        let embedding = Embedding::new(&vertices, &projected).unwrap();
+        assert_eq!(embedding.apply(&projected).unwrap(), vertices);
+    }
+    // Row counts must agree, and points must have the projected dimension.
+    let vertices = matrix(4, &triangle);
+    let projected = project_to_full_dimension(&vertices).unwrap().unwrap();
+    assert_eq!(
+        Embedding::new(&vertices, &matrix(2, &projected.values()[..6])),
+        Err(ProjectionError::Mismatch)
+    );
+    let embedding = Embedding::new(&vertices, &projected).unwrap();
+    // A matrix that is not a projection of the vertices is rejected.
+    let wrong = matrix(1, &[0, 2, 1]);
+    assert_eq!(
+        Embedding::new(&matrix(2, &[3, 4, 5, 6, 7, 8]), &wrong),
+        Err(ProjectionError::Mismatch)
+    );
+    assert_eq!(
+        embedding.apply(&matrix(3, &[0, 0, 0])),
+        Err(ProjectionError::Mismatch)
+    );
+}

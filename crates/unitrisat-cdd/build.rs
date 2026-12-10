@@ -17,6 +17,14 @@ const FLOAT_UNITS: [&str; 6] = [
 ];
 
 fn main() {
+    // docs.rs (and `DOCS_RS=1 cargo doc`): rustdoc never links, so skip
+    // compiling the vendored C/C++ sources. Normal builds never set DOCS_RS.
+    // This also runs before the DEP_GMP_INCLUDE_DIR check below, so the docs
+    // build does not depend on gmp-mpfr-sys's link metadata.
+    println!("cargo::rerun-if-env-changed=DOCS_RS");
+    if env::var_os("DOCS_RS").is_some() {
+        return;
+    }
     println!("cargo::rerun-if-changed=vendor/cddlib");
     println!("cargo::rerun-if-changed=shim/ucdd.c");
     // Set by gmp-mpfr-sys (links = "gmp") for crates that compile C against it.

@@ -5,12 +5,20 @@ name: Rust
 on:
   push:
   pull_request:
+  # Weekly run: new advisories (cargo-deny) and toolchain/dependency drift
+  # show up before a release, not during one.
+  schedule:
+    - cron: "17 5 * * 1"
 
 permissions:
   contents: read
 
 env:
   CARGO_TERM_COLOR: always
+  # The manifests do not deny all warnings (that would break published crates
+  # on newer toolchains); CI does.
+  RUSTFLAGS: -D warnings
+  RUSTDOCFLAGS: -D warnings
 
 defaults:
   run:
@@ -42,8 +50,26 @@ jobs:
         run: cargo test --workspace --all-features --release --locked
       - name: Docs
         run: cargo doc --workspace --no-deps --locked
-        env:
-          RUSTDOCFLAGS: -D warnings
+
+  package:
+    name: cargo package (library crates)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.97.0
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes libclang-dev
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
+      - name: List package contents
+        run: cargo package --workspace --exclude unitrisat-cli --locked --list
+      # Builds every library crate from its .crate file, resolving unpublished
+      # sibling crates through cargo's local overlay registry.
+      - name: Package and verify
+        run: cargo package --workspace --exclude unitrisat-cli --locked
 
   dependencies:
     name: cargo-deny, cargo-machete

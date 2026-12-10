@@ -1,11 +1,11 @@
 # Queued solver and incremental performance work
 
-Requested on 2026-10-21. A bounded Kissat/PicoSAT/CaDiCaL CPU comparison is complete;
+Planned since 2026-10-21. A bounded Kissat/PicoSAT/CaDiCaL CPU comparison is complete;
 see [the measurements](PERFORMANCE.md#kissat-comparison-2026-10-21). Broader solver
 evaluation and interruption tuning remain queued. Kissat is available for
 compatible first-solution searches; PicoSAT remains the default. Every code
-change and final default requires approval by two strong reviewers; an Astra
-author may count as one of them. Correctness gates precede performance selection.
+change and any change of default needs independent review. Correctness gates
+precede performance selection.
 
 ## Solver evaluation
 

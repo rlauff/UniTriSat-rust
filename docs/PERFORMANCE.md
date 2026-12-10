@@ -50,8 +50,8 @@ different valid first triangulations were permitted. Full-call timings exclude
 file parsing, process startup, terminal output and Julia transport.
 
 The AMD Ryzen 7 260 laptop retained its `powersave` governor and `low-power`
-platform profile. The user's large run was stopped; ordinary desktop services
-and a transient package-cache update remained. No concurrent agent builds or
+platform profile. Other large computations were stopped; ordinary desktop
+services and a transient package-cache update remained. No concurrent builds or
 benchmarks ran. CPU frequency and temperature were not controlled. Process RSS
 was recorded per whole case, not per solver, and cannot rank solver memory use.
 No GPU or incremental solver comparison was performed.
@@ -95,12 +95,12 @@ Samples share process/cache state; substantial block drift occurred in some
 cases. Means are recorded without selecting favorable minima. Actual power
 telemetry reported external power, despite the earlier travel/battery expectation.
 
-The applied, independently reviewed D2 witness bypass improves the previous Rust
+The applied, independently reviewed 2D witness bypass improves the previous Rust
 baseline by about 1.31–1.52× on those two cases. Serial collection reuse,
-D3 witness reduction, cached facet projections, facet endpoint shortcuts and GPU
+3D witness reduction, cached facet projections, facet endpoint shortcuts and GPU
 buffer reuse were tested and rejected for regressions or insignificant gains.
-The user explicitly accepted documenting remaining stage exceptions after the
-focused optimizer found no clean measured solution. Correctness and exactness
+The remaining stage exceptions are documented because focused optimization
+found no clean measured solution for them. Correctness and exactness
 were not relaxed. Raw distributions, unsuccessful experiments and review reports
 are preserved in the separate migration evidence bundle described in
 [VALIDATION.md](VALIDATION.md).

@@ -7,21 +7,42 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.97"
 license = "GPL-3.0-only"
-publish = false
+repository = "https://github.com/rlauff/UniTriSat-rust"
+homepage = "https://github.com/rlauff/UniTriSat-rust"
 
-# Big numbers (D5): one GMP, built from bundled source by gmp-mpfr-sys, shared
+# Big numbers: one GMP, built from bundled source by gmp-mpfr-sys, shared
 # by cddlib (C, via the DEP_GMP_* metadata) and rug (Rust). Cargo allows only
 # one package with `links = "gmp"` per build, so a second gmp-mpfr-sys version
 # cannot enter the graph. Default features are off: no MPFR/MPC is built and
 # each crate enables only the rug types it uses.
+#
+# The published library crates use caret requirements at the locked versions;
+# Cargo.lock and `--locked` keep builds reproducible. The internal crates are
+# released in lockstep and depend on each other with exact versions.
 [workspace.dependencies]
-gmp-mpfr-sys = { version = "=1.7.1", default-features = false }
-rug = { version = "=1.30.0", default-features = false }
+gmp-mpfr-sys = { version = "1.7.1", default-features = false }
+rug = { version = "1.30.0", default-features = false }
+thiserror = "2.0.21"
+rayon = "1.12.0"
+cc = { version = "1.2.65", default-features = false }
+rustsat = { version = "0.7.5", default-features = false }
+rustsat-kissat = { version = "0.7.5", default-features = false, features = ["quiet", "safe", "v4-0-4"] }
+cudarc = { version = "0.19.10", default-features = false, features = ["std", "driver", "nvrtc", "dynamic-loading", "cuda-13000"] }
+criterion = { version = "0.8.2", default-features = false }
+proptest = "1.9.0"
+unitrisat-picosat = { path = "crates/unitrisat-picosat", version = "=0.1.0" }
+unitrisat-cadical = { path = "crates/unitrisat-cadical", version = "=0.1.0" }
+unitrisat-cdd = { path = "crates/unitrisat-cdd", version = "=0.1.0" }
+unitrisat-core = { path = "crates/unitrisat-core", version = "=0.1.0" }
+unitrisat-gpu = { path = "crates/unitrisat-gpu", version = "=0.1.0" }
 
 # Lints shared by every crate. Crate roots add the production-only clippy
 # denials (see crates/unitrisat/src/lib.rs) so that test code may assert.
+# CI turns all remaining warnings into errors (RUSTFLAGS/RUSTDOCFLAGS
+# `-D warnings`); the manifest does not, so a new lint on a newer toolchain
+# (e.g. the nightly docs.rs uses) cannot break a published crate's build.
 [workspace.lints.rust]
-warnings = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(docsrs)"] }
 missing_docs = "deny"
 unsafe_code = "deny"
 unreachable_pub = "deny"

@@ -1,6 +1,6 @@
 name: Rust
 
-# Linux validation; see docs/DEVELOPMENT.md for local commands.
+# Validation (Linux; build and tests also on macOS and Windows-GNU); see docs/DEVELOPMENT.md for local commands.
 
 on:
   push:
@@ -50,6 +50,57 @@ jobs:
         run: cargo test --workspace --all-features --release --locked
       - name: Docs
         run: cargo doc --workspace --no-deps --locked
+
+  # Build and test on other platforms: macOS on Apple Silicon (arm64) and
+  # Windows with the GNU toolchain under MSYS2 (GMP does not build with MSVC).
+  # Only build and tests; lints and packaging run on Linux. Pushes to branches
+  # other than main are covered by their pull requests.
+  macos:
+    name: macOS (Apple Silicon) build and tests
+    if: github.event_name != 'push' || github.ref == 'refs/heads/main'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.97.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
+      - name: Build
+        run: cargo build --workspace --all-targets --locked
+      - name: Tests
+        run: cargo test --workspace --locked
+
+  windows-gnu:
+    name: Windows (MinGW) build and tests
+    if: github.event_name != 'push' || github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    env:
+      # Overrides rust-toolchain.toml's host default (MSVC) with the GNU host.
+      RUSTUP_TOOLCHAIN: 1.97.0-x86_64-pc-windows-gnu
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          # Keep the runner's rustup/cargo on PATH inside the MSYS2 shell.
+          path-type: inherit
+          install: >-
+            diffutils
+            m4
+            make
+            mingw-w64-x86_64-gcc
+      - name: Install Rust (GNU host)
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
+      - name: Build
+        run: cargo build --workspace --all-targets --locked
+      - name: Tests
+        run: cargo test --workspace --locked
 
   package:
     name: cargo package (library crates)

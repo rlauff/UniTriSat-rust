@@ -1576,7 +1576,14 @@ fn symmetry_breaking_is_bypassed_for_complete_enumeration() {
                 )
                 .unwrap();
                 assert_eq!(actual.triangulations, expected.triangulations);
-                assert_eq!(counts_of(&actual.row), counts_of(&expected.row));
+                // The quadratic classifier stops testing non-flag candidates
+                // once a regular one is seen, so the regular count is an
+                // order-dependent lower bound under split/incremental threads.
+                let deterministic = |row: &Row| {
+                    let (status, triangulations, _, flag, quadratic) = counts_of(row);
+                    (status, triangulations, flag, quadratic)
+                };
+                assert_eq!(deterministic(&actual.row), deterministic(&expected.row));
                 assert_eq!(actual.outcome, Outcome::Complete);
             }
         }

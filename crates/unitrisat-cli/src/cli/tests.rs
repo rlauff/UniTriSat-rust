@@ -177,7 +177,7 @@ fn direct_flags_work_before_or_after_filename_and_aliases_are_typed() {
         "input.txt",
     ])
     .unwrap();
-    let s = first.search.settings(Mode::Serial, Solver::Picosat);
+    let s = first.search.settings(ModeArg::Serial, Solver::Picosat);
     assert_eq!(s.intersection_backend, IntersectionBackend::Gpu);
     assert_eq!(s.mode, Mode::Incremental);
     assert_eq!(s.backend, Backend::Cadical);
@@ -398,7 +398,9 @@ fn kissat_valid_options_and_default_solver_are_preserved() {
             ])
             .unwrap();
             assert_eq!(
-                cli.search.settings(Mode::Serial, Solver::Picosat).backend,
+                cli.search
+                    .settings(ModeArg::Serial, Solver::Picosat)
+                    .backend,
                 Backend::Kissat
             );
         }
@@ -407,7 +409,7 @@ fn kissat_valid_options_and_default_solver_are_preserved() {
         parse(&["input"])
             .unwrap()
             .search
-            .settings(Mode::Serial, Solver::Picosat)
+            .settings(ModeArg::Serial, Solver::Picosat)
             .backend,
         Backend::PicoSat
     );
@@ -1354,7 +1356,7 @@ fn flag_carrier_parsing_requires_supported_solver_and_unimodular_simplices() {
     assert!(
         parsed
             .search
-            .settings(Mode::Serial, Solver::Picosat)
+            .settings(ModeArg::Serial, Solver::Picosat)
             .checks_flag()
     );
     assert!(

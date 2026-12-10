@@ -52,7 +52,6 @@ pub const TSV_HEADER: &str =
 /// [`enumerate::parallel_split`] or [`enumerate::incremental`]. The variant
 /// docs are the `--mode` help texts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
 pub enum Mode {
     /// One solver on the full formula.
     Serial,
@@ -64,7 +63,6 @@ pub enum Mode {
 
 /// Where simplex intersections are computed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
 pub enum IntersectionBackend {
     /// Exact CPU intersection.
     Cpu,

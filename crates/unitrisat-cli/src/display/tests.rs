@@ -1,5 +1,5 @@
 use super::*;
-use crate::cli::{Cli, Solver};
+use crate::cli::{Cli, ModeArg, Solver};
 
 #[test]
 fn section_selection_is_exact_and_composable() {
@@ -14,7 +14,7 @@ fn section_selection_is_exact_and_composable() {
 #[test]
 fn progress_is_coalesced_but_final_update_is_forced() {
     let cli = Cli::try_parse_input_from(["unitrisat", "input"]).unwrap();
-    let settings = cli.search.settings(Mode::Serial, Solver::Picosat);
+    let settings = cli.search.settings(ModeArg::Serial, Solver::Picosat);
     let mut report = Reporter::new(
         TerminalOutput::parse("running").unwrap(),
         false,
@@ -53,7 +53,7 @@ fn progress_is_coalesced_but_final_update_is_forced() {
 #[test]
 fn incremental_counters_flush_changed_values_and_reset_for_each_polytope() {
     let cli = Cli::try_parse_input_from(["unitrisat", "input", "--mode", "incremental"]).unwrap();
-    let settings = cli.search.settings(Mode::Serial, Solver::Picosat);
+    let settings = cli.search.settings(ModeArg::Serial, Solver::Picosat);
     let mut report = Reporter::new(
         TerminalOutput::parse("running").unwrap(),
         false,
@@ -134,7 +134,7 @@ fn incremental_counters_are_not_shown_in_other_modes_or_without_running_output()
         ("incremental", "final"),
     ] {
         let cli = Cli::try_parse_input_from(["unitrisat", "input", "--mode", mode]).unwrap();
-        let settings = cli.search.settings(Mode::Serial, Solver::Picosat);
+        let settings = cli.search.settings(ModeArg::Serial, Solver::Picosat);
         let mut report =
             Reporter::new(TerminalOutput::parse(sections).unwrap(), false, 1, settings);
         let mut out = Vec::new();
@@ -167,7 +167,7 @@ fn frame_value<'a>(frame: &'a str, label: &str) -> Option<&'a str> {
 #[test]
 fn classification_rejections_are_throttled_exact_and_final_snapshot_is_visible() {
     let cli = Cli::try_parse_input_from(["unitrisat", "input", "--regular", "--flag"]).unwrap();
-    let settings = cli.search.settings(Mode::Serial, Solver::Picosat);
+    let settings = cli.search.settings(ModeArg::Serial, Solver::Picosat);
     let mut report = Reporter::new(
         TerminalOutput::parse("running").unwrap(),
         false,
@@ -237,7 +237,7 @@ fn live_rejection_snapshots_obey_filter_and_running_section_selection() {
                 .chain(filters.iter().copied()),
         )
         .unwrap();
-        let settings = cli.search.settings(Mode::Serial, Solver::Picosat);
+        let settings = cli.search.settings(ModeArg::Serial, Solver::Picosat);
         let mut report = Reporter::new(TerminalOutput::parse(section).unwrap(), false, 1, settings);
         let mut out = Vec::new();
         report.begin(1, &mut out).unwrap();
@@ -291,7 +291,7 @@ fn replayed_rows_do_not_fabricate_unavailable_live_counters() {
         "incremental",
     ])
     .unwrap();
-    let settings = cli.search.settings(Mode::Serial, Solver::Picosat);
+    let settings = cli.search.settings(ModeArg::Serial, Solver::Picosat);
     let mut report = Reporter::new(TerminalOutput::parse("all").unwrap(), false, 1, settings);
     let mut out = Vec::new();
     report.begin(1, &mut out).unwrap();
@@ -336,7 +336,7 @@ fn parallel_report(args: &[&str], sections: &str, terminal: bool) -> ParallelRep
         TerminalOutput::parse(sections).unwrap(),
         terminal,
         3,
-        cli.search.settings(Mode::Serial, Solver::Picosat),
+        cli.search.settings(ModeArg::Serial, Solver::Picosat),
         3,
     )
 }
@@ -720,7 +720,7 @@ fn exhausted_flag_sat_search_does_not_claim_no_triangulation_exists() {
 #[test]
 fn eta_places_low_confidence_immediately_after_the_time() {
     let cli = Cli::try_parse_input_from(["unitrisat", "input"]).unwrap();
-    let settings = cli.search.settings(Mode::Serial, Solver::Picosat);
+    let settings = cli.search.settings(ModeArg::Serial, Solver::Picosat);
     let mut report = Reporter::new(
         TerminalOutput::parse("running").unwrap(),
         false,

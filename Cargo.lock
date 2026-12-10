@@ -1192,7 +1192,6 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 name = "unitrisat"
 version = "0.1.0"
 dependencies = [
- "clap",
  "rayon",
  "thiserror",
  "unitrisat-core",

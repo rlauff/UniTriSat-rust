@@ -94,7 +94,7 @@ impl Cli {
             .as_deref()
             .is_some_and(|p| crate::resume::is_checkpoint(p).unwrap_or(false));
         if !snapshot {
-            let settings = cli.search.settings(Mode::Serial, Solver::Picosat);
+            let settings = cli.search.settings(ModeArg::Serial, Solver::Picosat);
             settings.validate().map_err(|error| {
                 clap::Error::raw(clap::error::ErrorKind::ArgumentConflict, error)
             })?;
@@ -124,11 +124,11 @@ impl Cli {
         saved: Option<Settings>,
         mut runtime: RuntimeOptions,
     ) -> Result<(Settings, RuntimeOptions), ResumeError> {
-        let values = self.search.settings(Mode::Serial, Solver::Picosat);
+        let values = self.search.settings(ModeArg::Serial, Solver::Picosat);
         let baseline = self
             .parsed_search
             .as_ref()
-            .map(|s| s.settings(Mode::Serial, Solver::Picosat))
+            .map(|s| s.settings(ModeArg::Serial, Solver::Picosat))
             .unwrap_or_default();
         let mut settings = saved.unwrap_or(values);
         macro_rules! override_field {
@@ -185,6 +185,47 @@ pub enum OutputFormat {
     Tsv,
 }
 
+/// How the triangulations are enumerated. The variant docs are the `--mode`
+/// help texts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, ValueEnum)]
+pub enum ModeArg {
+    /// One solver on the full formula.
+    Serial,
+    /// The full formula split by the central simplices over the threads.
+    Split,
+    /// One solver on a reduced formula; intersection clauses arrive while it solves.
+    Incremental,
+}
+
+impl From<ModeArg> for Mode {
+    fn from(mode: ModeArg) -> Self {
+        match mode {
+            ModeArg::Serial => Self::Serial,
+            ModeArg::Split => Self::Split,
+            ModeArg::Incremental => Self::Incremental,
+        }
+    }
+}
+
+/// Where simplex intersections are computed. The variant docs are the
+/// `--backend` help texts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, ValueEnum)]
+pub enum IntersectionArg {
+    /// Exact CPU intersection.
+    Cpu,
+    /// Exact CUDA intersection, with automatic CPU fallback when unavailable.
+    Gpu,
+}
+
+impl From<IntersectionArg> for IntersectionBackend {
+    fn from(backend: IntersectionArg) -> Self {
+        match backend {
+            IntersectionArg::Cpu => Self::Cpu,
+            IntersectionArg::Gpu => Self::Gpu,
+        }
+    }
+}
+
 /// The SAT solver.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum Solver {
@@ -210,8 +251,8 @@ pub enum Simplices {
 #[group(id = "search_options", multiple = true)]
 pub struct SearchArgs {
     /// Intersection backend; gpu falls back to CPU when CUDA is unavailable.
-    #[arg(long = "backend", visible_alias = "intersection-backend", value_enum, default_value_t = IntersectionBackend::Cpu)]
-    pub intersection_backend: IntersectionBackend,
+    #[arg(long = "backend", visible_alias = "intersection-backend", value_enum, default_value_t = IntersectionArg::Cpu)]
+    pub intersection_backend: IntersectionArg,
     /// Enumerate every triangulation instead of stopping at the first one of
     /// the requested type.
     #[arg(long, visible_alias = "find-all", action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true", default_value_t = false, require_equals = true)]
@@ -240,7 +281,7 @@ pub struct SearchArgs {
     pub break_symmetries: bool,
     /// Solving mode [default: serial].
     #[arg(long, value_enum)]
-    pub mode: Option<Mode>,
+    pub mode: Option<ModeArg>,
     /// SAT solver [default: picosat].
     #[arg(long, value_enum)]
     pub solver: Option<Solver>,
@@ -266,14 +307,14 @@ pub struct SearchArgs {
 impl SearchArgs {
     /// The job settings, with the subcommand's `mode` and `solver` where
     /// none was given.
-    pub fn settings(&self, mode: Mode, solver: Solver) -> Settings {
+    pub fn settings(&self, mode: ModeArg, solver: Solver) -> Settings {
         Settings {
-            intersection_backend: self.intersection_backend,
+            intersection_backend: self.intersection_backend.into(),
             restriction: match self.simplices {
                 Simplices::Unimodular => Restriction::Unimodular,
                 Simplices::Nondegenerate => Restriction::Nondegenerate,
             },
-            mode: self.mode.unwrap_or(mode),
+            mode: self.mode.unwrap_or(mode).into(),
             backend: match self.solver.unwrap_or(solver) {
                 Solver::Picosat => Backend::PicoSat,
                 Solver::Cadical => Backend::Cadical,

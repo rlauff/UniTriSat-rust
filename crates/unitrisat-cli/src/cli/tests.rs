@@ -180,7 +180,7 @@ fn direct_flags_work_before_or_after_filename_and_aliases_are_typed() {
     let s = first.search.settings(ModeArg::Serial, Solver::Picosat);
     assert_eq!(s.intersection_backend, IntersectionBackend::Gpu);
     assert_eq!(s.mode, Mode::Incremental);
-    assert_eq!(s.backend, Backend::Cadical);
+    assert_eq!(s.solver, unitrisat::Solver::Cadical);
     assert_eq!(s.goal, Goal::All);
     assert!(s.regular && s.flag);
     let second = parse(&[
@@ -398,10 +398,8 @@ fn kissat_valid_options_and_default_solver_are_preserved() {
             ])
             .unwrap();
             assert_eq!(
-                cli.search
-                    .settings(ModeArg::Serial, Solver::Picosat)
-                    .backend,
-                Backend::Kissat
+                cli.search.settings(ModeArg::Serial, Solver::Picosat).solver,
+                unitrisat::Solver::Kissat
             );
         }
     }
@@ -410,8 +408,8 @@ fn kissat_valid_options_and_default_solver_are_preserved() {
             .unwrap()
             .search
             .settings(ModeArg::Serial, Solver::Picosat)
-            .backend,
-        Backend::PicoSat
+            .solver,
+        unitrisat::Solver::PicoSat
     );
 }
 
@@ -747,10 +745,7 @@ fn resumed_learning_overrides_inherit_regular_and_preserve_completed_rows() {
     let input = tree.path().join("points");
     let checkpoint = tree.path().join("snapshot");
     fs::write(&input, TRIANGLE.repeat(2)).unwrap();
-    let settings = Settings {
-        regular: true,
-        ..Settings::default()
-    };
+    let settings = Settings::default().with_regular(true);
     let session = Session::open(Some(&input), None, Some(&checkpoint), Some(settings)).unwrap();
     let old = Row {
         index: 1,
@@ -849,11 +844,7 @@ fn resumed_quadratic_output_projects_canonical_completed_and_fresh_rows() {
     let input = tree.path().join("points");
     let checkpoint = tree.path().join("saved");
     fs::write(&input, TRIANGLE.repeat(2)).unwrap();
-    let settings = Settings {
-        regular: true,
-        flag_sat: true,
-        ..Settings::default()
-    };
+    let settings = Settings::default().with_regular(true).with_flag_sat(true);
     let session = Session::open(Some(&input), None, Some(&checkpoint), Some(settings)).unwrap();
     let row = Row {
         index: 1,
@@ -889,11 +880,7 @@ fn projected_skipped_rows_keep_status_counts_and_seconds() {
     let mut out = Vec::new();
     write_result(
         &row,
-        Settings {
-            regular: true,
-            flag_sat: true,
-            ..Settings::default()
-        },
+        Settings::default().with_regular(true).with_flag_sat(true),
         &mut out,
     )
     .unwrap();
@@ -975,11 +962,9 @@ fn different_request_results_are_retained_without_current_query_claims() {
             let input = tree.path().join("points");
             let checkpoint = tree.path().join("checkpoint");
             fs::write(&input, TRIANGLE).unwrap();
-            let settings = Settings {
-                flag_sat: old_flag_sat,
-                goal: Goal::All,
-                ..Settings::default()
-            };
+            let settings = Settings::default()
+                .with_flag_sat(old_flag_sat)
+                .with_goal(Goal::All);
             let session =
                 Session::open(Some(&input), None, Some(&checkpoint), Some(settings)).unwrap();
             let old = Row {

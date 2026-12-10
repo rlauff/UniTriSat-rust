@@ -14,10 +14,8 @@ use std::{
     time::Duration,
 };
 use unitrisat::{
-    enumerate::Goal,
+    Goal, SettingsError, Simplices as SimplicesKind, Solver as SatSolver,
     input::{self, InputError},
-    lattice::Restriction,
-    solve::Backend,
 };
 
 /// Exact triangulation searches for every polytope in an input file.
@@ -96,7 +94,10 @@ impl Cli {
         if !snapshot {
             let settings = cli.search.settings(ModeArg::Serial, Solver::Picosat);
             settings.validate().map_err(|error| {
-                clap::Error::raw(clap::error::ErrorKind::ArgumentConflict, error)
+                clap::Error::raw(
+                    clap::error::ErrorKind::ArgumentConflict,
+                    settings_message(&error),
+                )
             })?;
             if settings.max_regularity_tests.is_some()
                 && !(settings.regular && settings.checks_flag())
@@ -139,9 +140,9 @@ impl Cli {
             };
         }
         override_field!("intersection_backend", intersection_backend);
-        override_field!("simplices", restriction);
+        override_field!("simplices", simplices);
         override_field!("mode", mode);
-        override_field!("solver", backend);
+        override_field!("solver", solver);
         override_field!("all", goal);
         override_field!("regular", regular);
         override_field!("regular_learn", regular_learn);
@@ -308,29 +309,53 @@ impl SearchArgs {
     /// The job settings, with the subcommand's `mode` and `solver` where
     /// none was given.
     pub fn settings(&self, mode: ModeArg, solver: Solver) -> Settings {
-        Settings {
-            intersection_backend: self.intersection_backend.into(),
-            restriction: match self.simplices {
-                Simplices::Unimodular => Restriction::Unimodular,
-                Simplices::Nondegenerate => Restriction::Nondegenerate,
-            },
-            mode: self.mode.unwrap_or(mode).into(),
-            backend: match self.solver.unwrap_or(solver) {
-                Solver::Picosat => Backend::PicoSat,
-                Solver::Cadical => Backend::Cadical,
-                Solver::Kissat => Backend::Kissat,
-            },
-            goal: if self.all { Goal::All } else { Goal::First },
-            regular: self.regular,
-            regular_learn: self.regular_learn,
-            flag: self.flag,
-            flag_sat: self.flag_sat,
-            flag_carrier: self.flag_carrier,
-            break_symmetries: self.break_symmetries,
-            max_solutions: NonZeroU64::new(self.max_solutions),
-            max_regularity_tests: NonZeroU64::new(self.max_regularity_tests),
-            timeout: self.timeout.filter(|t| !t.is_zero()),
+        Settings::default()
+            .with_intersection_backend(self.intersection_backend.into())
+            .with_simplices(match self.simplices {
+                Simplices::Unimodular => SimplicesKind::Unimodular,
+                Simplices::Nondegenerate => SimplicesKind::Nondegenerate,
+            })
+            .with_mode(self.mode.unwrap_or(mode).into())
+            .with_solver(match self.solver.unwrap_or(solver) {
+                Solver::Picosat => SatSolver::PicoSat,
+                Solver::Cadical => SatSolver::Cadical,
+                Solver::Kissat => SatSolver::Kissat,
+            })
+            .with_goal(if self.all { Goal::All } else { Goal::First })
+            .with_regular(self.regular)
+            .with_regular_learn(self.regular_learn)
+            .with_flag(self.flag)
+            .with_flag_sat(self.flag_sat)
+            .with_flag_carrier(self.flag_carrier)
+            .with_break_symmetries(self.break_symmetries)
+            .with_max_solutions(NonZeroU64::new(self.max_solutions))
+            .with_max_regularity_tests(NonZeroU64::new(self.max_regularity_tests))
+            .with_timeout(self.timeout.filter(|t| !t.is_zero()))
+    }
+}
+
+/// The message of a settings conflict, in terms of the command-line flags.
+pub(crate) fn settings_message(error: &SettingsError) -> String {
+    match error {
+        SettingsError::CarrierRequiresUnimodular => "--flag-carrier requires --simplices=unimodular; use --flag or --flag-sat for other restrictions".into(),
+        SettingsError::RegularLearnRequiresRegular => "--regular-learn requires --regular".into(),
+        SettingsError::KissatUnavailable => {
+            "Kissat is unavailable on Windows; use PicoSAT or CaDiCaL".into()
         }
+        SettingsError::KissatUnsupported(option) => {
+            let flag = match *option {
+                "incremental mode" => " (--mode incremental)",
+                "regularity filtering" => " (--regular)",
+                "carrier filtering" => " (--flag-carrier)",
+                "flag filtering" => " (--flag)",
+                "enumerating all triangulations" => " (--all / --find-all)",
+                _ => "",
+            };
+            format!(
+                "Kissat is incompatible with {option}{flag}: it cannot add clauses after solving; use PicoSAT or CaDiCaL"
+            )
+        }
+        _ => error.to_string(),
     }
 }
 

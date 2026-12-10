@@ -6,7 +6,7 @@
 //! once to an immutable temporary snapshot, hashed while copying, then parsed
 //! for the record count. Computation reads that same snapshot.
 
-use crate::job::{IntersectionBackend, Mode, Row, Settings, Status};
+use crate::job::{Row, Settings, Status};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::{
@@ -18,13 +18,13 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant, SystemTime},
 };
-use unitrisat::{enumerate::Goal, input, lattice::Restriction, solve::Backend};
+use unitrisat::{Goal, input};
 
 /// A checkpoint could not be created, validated, or written.
 #[derive(Debug, thiserror::Error)]
 pub enum ResumeError {
     /// Computation options are incompatible with the selected solver.
-    #[error(transparent)]
+    #[error("{}", crate::cli::settings_message(.0))]
     Settings(#[from] crate::job::SettingsError),
     /// A filesystem operation failed.
     #[error("checkpoint I/O: {0}")]
@@ -69,28 +69,10 @@ struct SavedSettings {
 impl From<Settings> for SavedSettings {
     fn from(s: Settings) -> Self {
         Self {
-            backend: match s.intersection_backend {
-                IntersectionBackend::Cpu => "cpu",
-                IntersectionBackend::Gpu => "gpu",
-            }
-            .into(),
-            simplices: match s.restriction {
-                Restriction::Unimodular => "unimodular",
-                Restriction::Nondegenerate => "nondegenerate",
-            }
-            .into(),
-            mode: match s.mode {
-                Mode::Serial => "serial",
-                Mode::Split => "split",
-                Mode::Incremental => "incremental",
-            }
-            .into(),
-            solver: match s.backend {
-                Backend::PicoSat => "picosat",
-                Backend::Cadical => "cadical",
-                Backend::Kissat => "kissat",
-            }
-            .into(),
+            backend: s.intersection_backend.as_str().into(),
+            simplices: s.simplices.as_str().into(),
+            mode: s.mode.as_str().into(),
+            solver: s.solver.as_str().into(),
             all: s.goal == Goal::All,
             regular: s.regular,
             regular_learn: s.regular_learn,
@@ -108,40 +90,21 @@ impl From<Settings> for SavedSettings {
 impl SavedSettings {
     fn decode(&self) -> Result<Settings, ResumeError> {
         let invalid = || ResumeError::Invalid("checkpoint has unknown computation settings".into());
-        let settings = Settings {
-            intersection_backend: match self.backend.as_str() {
-                "cpu" => IntersectionBackend::Cpu,
-                "gpu" => IntersectionBackend::Gpu,
-                _ => return Err(invalid()),
-            },
-            restriction: match self.simplices.as_str() {
-                "unimodular" => Restriction::Unimodular,
-                "nondegenerate" => Restriction::Nondegenerate,
-                _ => return Err(invalid()),
-            },
-            mode: match self.mode.as_str() {
-                "serial" => Mode::Serial,
-                "split" => Mode::Split,
-                "incremental" => Mode::Incremental,
-                _ => return Err(invalid()),
-            },
-            backend: match self.solver.as_str() {
-                "picosat" => Backend::PicoSat,
-                "cadical" => Backend::Cadical,
-                "kissat" => Backend::Kissat,
-                _ => return Err(invalid()),
-            },
-            goal: if self.all { Goal::All } else { Goal::First },
-            regular: self.regular,
-            regular_learn: self.regular_learn,
-            flag: self.flag,
-            flag_sat: self.flag_sat,
-            flag_carrier: self.flag_carrier,
-            break_symmetries: self.break_symmetries,
-            max_solutions: self.max_solutions,
-            max_regularity_tests: self.max_regularity_tests,
-            timeout: self.timeout,
-        };
+        let settings = Settings::default()
+            .with_intersection_backend(self.backend.parse().map_err(|_| invalid())?)
+            .with_simplices(self.simplices.parse().map_err(|_| invalid())?)
+            .with_mode(self.mode.parse().map_err(|_| invalid())?)
+            .with_solver(self.solver.parse().map_err(|_| invalid())?)
+            .with_goal(if self.all { Goal::All } else { Goal::First })
+            .with_regular(self.regular)
+            .with_regular_learn(self.regular_learn)
+            .with_flag(self.flag)
+            .with_flag_sat(self.flag_sat)
+            .with_flag_carrier(self.flag_carrier)
+            .with_break_symmetries(self.break_symmetries)
+            .with_max_solutions(self.max_solutions)
+            .with_max_regularity_tests(self.max_regularity_tests)
+            .with_timeout(self.timeout);
         Ok(settings)
     }
 }
@@ -210,7 +173,7 @@ impl From<SavedTimings> for crate::job::StageTimes {
 fn same_query(a: Settings, b: Settings) -> bool {
     // Symmetry breaking changes execution and observed candidate counts, but
     // preserves the requested existence result. It is not a different query.
-    a.restriction == b.restriction
+    a.simplices == b.simplices
         && a.goal == b.goal
         && a.regular == b.regular
         && a.regular_learn == b.regular_learn

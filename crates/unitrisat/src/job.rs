@@ -11,23 +11,23 @@
 //! lower bounds. Disabled classifications have zero counts. Dependency panics
 //! become [`JobError::Panic`] at the per-polytope boundary.
 
+pub use crate::settings::{IntersectionBackend, Mode, Settings, SettingsError};
 use std::{
     any::Any,
     convert::Infallible,
     fmt,
     io::{self, Write},
-    num::NonZeroU64,
     panic::{self, AssertUnwindSafe},
     sync::{
         Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, Instant},
+    time::Instant,
 };
 use unitrisat_core::{
     cnf::{self, Cnf, CnfError},
     enumerate::{
-        self, AnyTriangulation, Classification, Classify, EnumerateError, Enumeration, Goal, Keep,
+        self, AnyTriangulation, Classification, Classify, EnumerateError, Enumeration, Keep,
         Options, Outcome,
     },
     flag::{Flag, FlagError},
@@ -40,165 +40,12 @@ use unitrisat_core::{
     matrix::Matrix,
     quadratic::{Quadratic, QuadraticError},
     regular::{RegularError, Regularity},
-    solve::Backend,
     symmetry::{self, SymmetryError},
 };
 
 /// The header line of a TSV result file.
 pub const TSV_HEADER: &str =
     "# idx\tstatus\tn_triangulations\tn_regular\tn_flag\tn_quadratic\tseconds";
-
-/// How the triangulations are enumerated: [`enumerate::serial`],
-/// [`enumerate::parallel_split`] or [`enumerate::incremental`]. The variant
-/// docs are the `--mode` help texts.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Mode {
-    /// One solver on the full formula.
-    Serial,
-    /// The full formula split by the central simplices over the threads.
-    Split,
-    /// One solver on a reduced formula; intersection clauses arrive while it solves.
-    Incremental,
-}
-
-/// Where simplex intersections are computed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum IntersectionBackend {
-    /// Exact CPU intersection.
-    Cpu,
-    /// Exact CUDA intersection, with automatic CPU fallback when unavailable.
-    Gpu,
-}
-
-/// What a job computes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Settings {
-    /// Intersection backend, including streamed clauses in incremental mode.
-    pub intersection_backend: IntersectionBackend,
-    /// Which simplices may be used.
-    pub restriction: Restriction,
-    /// How the triangulations are enumerated.
-    pub mode: Mode,
-    /// The SAT solver.
-    pub backend: Backend,
-    /// Stop at the first target triangulation, or enumerate all of them.
-    pub goal: Goal,
-    /// Test regularity.
-    pub regular: bool,
-    /// Learn exact nonregularity conflicts after failed regularity LPs.
-    /// Requires `regular`; counts then cover only encountered candidates.
-    pub regular_learn: bool,
-    /// Test flagness.
-    pub flag: bool,
-    /// Restrict the SAT search to flag triangulations. Independent of `flag`,
-    /// which still runs the classifier when requested. Counts and caps then
-    /// refer to the flag-restricted search domain.
-    pub flag_sat: bool,
-    /// Add level-two and level-three carrier SAT constraints for unimodular
-    /// triangulations and independently check flagness on every candidate.
-    pub flag_carrier: bool,
-    /// Reduce symmetry-equivalent candidates in first-target searches.
-    /// Verified affine lattice symmetries preserve existence of the requested
-    /// type; encountered counts are lower bounds, not symmetry-orbit counts.
-    /// Ignored for `Goal::All` so full enumeration remains unchanged.
-    pub break_symmetries: bool,
-    /// The solution cap of D1 (`--max-solutions`).
-    pub max_solutions: Option<NonZeroU64>,
-    /// The regularity-test cap of D1 (`--max-regularity-tests`); it only
-    /// skips tests when both filters are on.
-    pub max_regularity_tests: Option<NonZeroU64>,
-    /// The per-job timeout of D1, counted from the start of the job; it
-    /// interrupts the search.
-    pub timeout: Option<Duration>,
-}
-
-/// Incompatible computation options, rejected before geometry or search starts.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum SettingsError {
-    /// The carrier lemma applies to unimodular triangulations.
-    #[error(
-        "--flag-carrier requires --simplices=unimodular; use --flag or --flag-sat for other restrictions"
-    )]
-    CarrierRequiresUnimodular,
-    /// Conflict learning requires the regularity classifier.
-    #[error("--regular-learn requires --regular")]
-    RegularLearnRequiresRegular,
-    /// The native Kissat backend is not available on Windows.
-    #[cfg(windows)]
-    #[error("Kissat is unavailable on Windows; use PicoSAT or CaDiCaL")]
-    KissatUnavailable,
-    /// Kissat cannot add clauses after its first solve.
-    #[error(
-        "Kissat is incompatible with {0}: it cannot add clauses after solving; use PicoSAT or CaDiCaL"
-    )]
-    KissatUnsupported(&'static str),
-}
-
-impl Settings {
-    /// Whether each encountered candidate receives an exact flag check.
-    pub const fn checks_flag(&self) -> bool {
-        self.flag || self.flag_carrier
-    }
-
-    /// Whether either SAT-based flag option restricts the candidate search
-    /// domain. Counts then do not describe the unfiltered domain.
-    pub const fn restricts_to_flag(&self) -> bool {
-        self.flag_sat || self.flag_carrier
-    }
-
-    /// Validate solver compatibility before opening input or starting any jobs.
-    /// Kissat supports first, unfiltered searches in serial and split modes.
-    pub fn validate(&self) -> Result<(), SettingsError> {
-        if self.flag_carrier && self.restriction != Restriction::Unimodular {
-            return Err(SettingsError::CarrierRequiresUnimodular);
-        }
-        if self.regular_learn && !self.regular {
-            return Err(SettingsError::RegularLearnRequiresRegular);
-        }
-        if self.backend == Backend::Kissat {
-            let unsupported = if self.mode == Mode::Incremental {
-                Some("incremental mode (--mode incremental)")
-            } else if self.regular {
-                Some("regularity filtering (--regular)")
-            } else if self.flag_carrier {
-                Some("carrier filtering (--flag-carrier)")
-            } else if self.flag {
-                Some("flag filtering (--flag)")
-            } else if self.goal == Goal::All {
-                Some("enumerating all triangulations (--all / --find-all)")
-            } else {
-                None
-            };
-            if let Some(option) = unsupported {
-                return Err(SettingsError::KissatUnsupported(option));
-            }
-            #[cfg(windows)]
-            return Err(SettingsError::KissatUnavailable);
-        }
-        Ok(())
-    }
-}
-
-impl Default for Settings {
-    fn default() -> Self {
-        Self {
-            intersection_backend: IntersectionBackend::Cpu,
-            restriction: Restriction::Unimodular,
-            mode: Mode::Serial,
-            backend: Backend::PicoSat,
-            goal: Goal::First,
-            regular: false,
-            regular_learn: false,
-            flag: false,
-            flag_sat: false,
-            flag_carrier: false,
-            break_symmetries: false,
-            max_solutions: None,
-            max_regularity_tests: None,
-            timeout: None,
-        }
-    }
-}
 
 /// The status column of a [`Row`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -1055,8 +902,12 @@ fn pipeline<const TIMED: bool, const PROGRESS: bool, T>(
 ) -> Result<T, JobError> {
     let mut stage = TIMED.then(Instant::now);
     let mut timings = StageTimes::default();
-    let lattice =
-        Lattice::new::<PROGRESS>(vertices, settings.restriction, sink.is_some(), observer)?;
+    let lattice = Lattice::new::<PROGRESS>(
+        vertices,
+        settings.simplices.to_core(),
+        sink.is_some(),
+        observer,
+    )?;
     if let Some(clock) = stage {
         timings.lattice = clock.elapsed().as_secs_f64();
         stage = Some(Instant::now());
@@ -1084,7 +935,7 @@ fn pipeline<const TIMED: bool, const PROGRESS: bool, T>(
         settings.intersection_backend,
         settings.flag_sat,
         settings.flag_carrier,
-        settings.break_symmetries && settings.goal == Goal::First,
+        settings.break_symmetries && settings.goal == crate::Goal::First,
     )?;
     if let Some(clock) = stage {
         timings.formula = clock.elapsed().as_secs_f64();
@@ -1094,8 +945,8 @@ fn pipeline<const TIMED: bool, const PROGRESS: bool, T>(
         observer(Progress::Solving);
     }
     let options = Options {
-        backend: settings.backend,
-        goal: settings.goal,
+        backend: settings.core_solver(),
+        goal: settings.core_goal(),
         keep,
         max_solutions: settings.max_solutions,
         // An unrepresentable deadline is no deadline.

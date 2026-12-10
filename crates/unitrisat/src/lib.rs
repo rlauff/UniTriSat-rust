@@ -50,7 +50,11 @@
 pub use matrix::Matrix;
 pub use unitrisat_core::*;
 pub mod job;
-pub use job::{Detailed, IntersectionBackend, JobError, Mode, Settings};
+mod settings;
+pub use job::{Detailed, JobError};
+pub use settings::{
+    Goal, IntersectionBackend, Mode, ParseValueError, Settings, SettingsError, Simplices, Solver,
+};
 
 /// Searches an arbitrary vertex matrix with the requested settings, retaining
 /// every target encountered before the selected stopping condition.

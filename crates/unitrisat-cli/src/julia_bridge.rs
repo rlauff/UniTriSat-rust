@@ -10,13 +10,7 @@ use std::{
     path::{Path, PathBuf},
     time::Instant,
 };
-use unitrisat::{
-    enumerate::{Goal, Keep},
-    input,
-    lattice::Restriction,
-    matrix::Matrix,
-    solve::Backend,
-};
+use unitrisat::{Goal, Simplices, enumerate::Keep, input, matrix::Matrix};
 
 /// Protocol, input, computation or output failure. No partial batch is successful.
 #[derive(Debug, thiserror::Error)]
@@ -152,41 +146,36 @@ impl RequestSettings {
             return Err(invalid("flag_SAT=true requires flag_triangulation=true"));
         }
         Ok((
-            Settings {
-                intersection_backend: match self.backend {
+            Settings::default()
+                .with_intersection_backend(match self.backend {
                     Device::Cpu => IntersectionBackend::Cpu,
                     Device::Gpu => IntersectionBackend::Gpu,
-                },
-                restriction: if self.unimodular {
-                    Restriction::Unimodular
+                })
+                .with_simplices(if self.unimodular {
+                    Simplices::Unimodular
                 } else {
-                    Restriction::Nondegenerate
-                },
-                mode: match self.mode {
+                    Simplices::Nondegenerate
+                })
+                .with_mode(match self.mode {
                     SearchMode::Serial => Mode::Serial,
                     SearchMode::Split => Mode::Split,
                     SearchMode::Incremental => Mode::Incremental,
-                },
-                backend: match self.solver {
-                    Solver::Picosat => Backend::PicoSat,
-                    Solver::Cadical => Backend::Cadical,
-                    Solver::Kissat => Backend::Kissat,
-                },
-                goal: if self.find_all {
+                })
+                .with_solver(match self.solver {
+                    Solver::Picosat => unitrisat::Solver::PicoSat,
+                    Solver::Cadical => unitrisat::Solver::Cadical,
+                    Solver::Kissat => unitrisat::Solver::Kissat,
+                })
+                .with_goal(if self.find_all {
                     Goal::All
                 } else {
                     Goal::First
-                },
-                regular: self.regular,
-                regular_learn: false,
-                flag: self.flag,
-                flag_sat: self.flag_sat,
-                flag_carrier: false,
-                break_symmetries: false,
-                max_solutions: cap(self.max_solutions.as_deref())?,
-                max_regularity_tests: cap(self.max_regularity_tests.as_deref())?,
-                timeout: None,
-            },
+                })
+                .with_regular(self.regular)
+                .with_flag(self.flag)
+                .with_flag_sat(self.flag_sat)
+                .with_max_solutions(cap(self.max_solutions.as_deref())?)
+                .with_max_regularity_tests(cap(self.max_regularity_tests.as_deref())?),
             match self.keep {
                 Retention::None => Keep::None,
                 Retention::First => Keep::First,

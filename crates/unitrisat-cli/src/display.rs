@@ -7,7 +7,7 @@ use std::{
     io::{self, Write},
     time::{Duration, Instant, SystemTime},
 };
-use unitrisat::{enumerate::Goal, lattice::Restriction, solve::Backend};
+use unitrisat::{Goal, Simplices, Solver};
 
 /// Independently selectable output sections.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -191,14 +191,16 @@ impl Reporter {
             return Ok(());
         }
         let s = self.settings;
-        let solver = match s.backend {
-            Backend::PicoSat => "picosat",
-            Backend::Cadical => "cadical",
-            Backend::Kissat => "kissat",
+        let solver = match s.solver {
+            Solver::PicoSat => "picosat",
+            Solver::Cadical => "cadical",
+            Solver::Kissat => "kissat",
+            _ => s.solver.as_str(),
         };
         let backend = match s.intersection_backend {
             IntersectionBackend::Cpu => "cpu",
             IntersectionBackend::Gpu => "gpu (automatic CPU fallback)",
+            _ => s.intersection_backend.as_str(),
         };
         let mut text = String::new();
         for (label, value) in [
@@ -230,7 +232,7 @@ impl Reporter {
             ("Number of polytopes found:", self.total.to_string()),
             (
                 "Restricting to unimodular simplices:",
-                (s.restriction == Restriction::Unimodular).to_string(),
+                (s.simplices == Simplices::Unimodular).to_string(),
             ),
             ("Looking for regular triangulations:", s.regular.to_string()),
             (
@@ -385,11 +387,11 @@ impl Reporter {
 
     fn counts(&self, text: &mut String) {
         let t = self.tally;
-        let negative_label = match (self.settings.restricts_to_flag(), self.settings.restriction) {
-            (true, Restriction::Unimodular) => "No unimodular flag triangulation:",
-            (true, Restriction::Nondegenerate) => "No flag triangulation:",
-            (false, Restriction::Unimodular) => "No unimodular triangulation:",
-            (false, Restriction::Nondegenerate) => "Non-Triangulatable:",
+        let negative_label = match (self.settings.restricts_to_flag(), self.settings.simplices) {
+            (true, Simplices::Unimodular) => "No unimodular flag triangulation:",
+            (true, _) => "No flag triangulation:",
+            (false, Simplices::Unimodular) => "No unimodular triangulation:",
+            (false, _) => "Non-Triangulatable:",
         };
         let width = negative_label.len().saturating_add(1).max(30);
         if !self.settings.restricts_to_flag() {

@@ -1,12 +1,14 @@
 use super::*;
+use crate::settings::{Goal, Simplices, Solver};
+use std::{num::NonZeroU64, time::Duration};
 use unitrisat_core::families;
 
 fn settings() -> Settings {
     Settings {
         intersection_backend: IntersectionBackend::Cpu,
-        restriction: Restriction::Unimodular,
+        simplices: Simplices::Unimodular,
         mode: Mode::Serial,
-        backend: Backend::PicoSat,
+        solver: Solver::PicoSat,
         goal: Goal::All,
         regular: false,
         regular_learn: false,
@@ -88,10 +90,10 @@ fn status_follows_the_outcome() {
 /// scratch script in the P6.1 claim log): name, vertices, restriction,
 /// (regular, flag) and (triangulations, regular, flag, quadratic).
 /// A Julia reference case.
-type Case = (&'static str, Matrix, Restriction, (bool, bool), [u64; 4]);
+type Case = (&'static str, Matrix, Simplices, (bool, bool), [u64; 4]);
 
 fn julia_cases() -> Vec<Case> {
-    use Restriction::{Nondegenerate, Unimodular};
+    use Simplices::{Nondegenerate, Unimodular};
     let cube3 = families::hypercube(3).unwrap();
     vec![
         (
@@ -171,11 +173,11 @@ fn julia_cases() -> Vec<Case> {
 fn families_match_julia_in_every_mode() {
     for (name, vertices, restriction, (regular, flag), julia) in julia_cases() {
         for mode in [Mode::Serial, Mode::Split, Mode::Incremental] {
-            for backend in [Backend::PicoSat, Backend::Cadical] {
+            for backend in [Solver::PicoSat, Solver::Cadical] {
                 let settings = Settings {
-                    restriction,
+                    simplices: restriction,
                     mode,
-                    backend,
+                    solver: backend,
                     regular,
                     flag,
                     ..settings()
@@ -275,7 +277,7 @@ fn a_polytope_without_simplices_has_no_triangulation() {
     }
     // With every full-dimensional simplex it is its own triangulation.
     let settings = Settings {
-        restriction: Restriction::Nondegenerate,
+        simplices: Simplices::Nondegenerate,
         regular: true,
         ..settings()
     };
@@ -315,10 +317,10 @@ fn panic_messages_are_kept() {
 fn gpu_selection_matches_cpu_in_serial_split_and_incremental_modes() {
     let vertices = unitrisat_core::families::hypercube(3).unwrap();
     for mode in [Mode::Serial, Mode::Split, Mode::Incremental] {
-        for backend in [Backend::PicoSat, Backend::Cadical] {
+        for backend in [Solver::PicoSat, Solver::Cadical] {
             let settings = Settings {
                 mode,
-                backend,
+                solver: backend,
                 goal: Goal::All,
                 regular: true,
                 flag: false,
@@ -348,11 +350,11 @@ fn gpu_selection_matches_cpu_in_serial_split_and_incremental_modes() {
 fn detailed_retention_preserves_count_pipeline_in_every_mode() {
     let square = families::hypercube(2).unwrap();
     for mode in [Mode::Serial, Mode::Split, Mode::Incremental] {
-        for backend in [Backend::PicoSat, Backend::Cadical] {
+        for backend in [Solver::PicoSat, Solver::Cadical] {
             for (regular, flag) in [(false, false), (true, false), (false, true), (true, true)] {
                 let options = Settings {
                     mode,
-                    backend,
+                    solver: backend,
                     regular,
                     flag,
                     ..settings()
@@ -415,10 +417,10 @@ fn detailed_retains_only_target_triangulations_on_cube_three() {
 #[ignore = "requires CUDA and NVRTC; GPU availability is asserted before detailed incremental parity"]
 fn detailed_gpu_incremental_matches_retained_cpu_targets() {
     let vertices = families::hypercube(3).unwrap();
-    for backend in [Backend::PicoSat, Backend::Cadical] {
+    for backend in [Solver::PicoSat, Solver::Cadical] {
         let options = Settings {
             mode: Mode::Incremental,
-            backend,
+            solver: backend,
             regular: true,
             flag: true,
             ..settings()
@@ -513,11 +515,11 @@ fn detailed_gpu_incremental_matches_retained_cpu_targets() {
 fn progress_preserves_results_and_reports_stage_order() {
     let square = families::hypercube(2).unwrap();
     for mode in [Mode::Serial, Mode::Split, Mode::Incremental] {
-        for backend in [Backend::PicoSat, Backend::Cadical] {
+        for backend in [Solver::PicoSat, Solver::Cadical] {
             for (regular, flag) in [(false, false), (true, false), (false, true), (true, true)] {
                 let options = Settings {
                     mode,
-                    backend,
+                    solver: backend,
                     regular,
                     flag,
                     ..settings()
@@ -620,11 +622,11 @@ fn progress_disabled_path_never_calls_observer() {
 fn progress_classification_cube_counts_are_exact_in_every_mode() {
     let cube = families::hypercube(3).unwrap();
     for mode in [Mode::Serial, Mode::Split, Mode::Incremental] {
-        for backend in [Backend::PicoSat, Backend::Cadical] {
+        for backend in [Solver::PicoSat, Solver::Cadical] {
             for (regular, flag) in [(true, false), (false, true), (true, true)] {
                 let options = Settings {
                     mode,
-                    backend,
+                    solver: backend,
                     regular,
                     flag,
                     ..settings()
@@ -684,7 +686,7 @@ fn progress_skipped_regularity_tests_never_count_as_negative() {
     }
     let cube = families::hypercube(3).unwrap();
     let lattice =
-        Lattice::new::<false>(&cube, Restriction::Unimodular, false, &mut |_| {}).unwrap();
+        Lattice::new::<false>(&cube, Simplices::Unimodular.to_core(), false, &mut |_| {}).unwrap();
     for mode in [Mode::Serial, Mode::Split, Mode::Incremental] {
         let formula = Formula::new(
             &lattice,
@@ -695,10 +697,10 @@ fn progress_skipped_regularity_tests_never_count_as_negative() {
             false,
         )
         .unwrap();
-        for backend in [Backend::PicoSat, Backend::Cadical] {
+        for backend in [Solver::PicoSat, Solver::Cadical] {
             let options = Options {
-                backend,
-                goal: Goal::All,
+                backend: backend.core(),
+                goal: unitrisat_core::enumerate::Goal::All,
                 keep: Keep::None,
                 max_solutions: None,
                 deadline: None,
@@ -766,7 +768,7 @@ fn progress_live_observer_panic_cancels_and_joins_every_mode() {
     }
     let cube = families::hypercube(3).unwrap();
     let lattice =
-        Lattice::new::<false>(&cube, Restriction::Unimodular, false, &mut |_| {}).unwrap();
+        Lattice::new::<false>(&cube, Simplices::Unimodular.to_core(), false, &mut |_| {}).unwrap();
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(1)
         .build()
@@ -782,10 +784,10 @@ fn progress_live_observer_panic_cancels_and_joins_every_mode() {
                 false,
             )
             .unwrap();
-            for backend in [Backend::PicoSat, Backend::Cadical] {
+            for backend in [Solver::PicoSat, Solver::Cadical] {
                 let options = Options {
-                    backend,
-                    goal: Goal::All,
+                    backend: backend.core(),
+                    goal: unitrisat_core::enumerate::Goal::All,
                     keep: Keep::None,
                     max_solutions: None,
                     deadline: None,
@@ -834,10 +836,10 @@ fn progress_live_observer_panic_cancels_and_joins_every_mode() {
 fn progress_capped_snapshot_matches_partial_row() {
     let cube = families::hypercube(3).unwrap();
     for mode in [Mode::Serial, Mode::Split, Mode::Incremental] {
-        for backend in [Backend::PicoSat, Backend::Cadical] {
+        for backend in [Solver::PicoSat, Solver::Cadical] {
             let options = Settings {
                 mode,
-                backend,
+                solver: backend,
                 regular: true,
                 flag: true,
                 max_solutions: NonZeroU64::new(3),
@@ -888,7 +890,8 @@ fn progress_failed_or_panicking_classifier_joins_without_false_rejections() {
     }
     let square = families::hypercube(2).unwrap();
     let lattice =
-        Lattice::new::<false>(&square, Restriction::Unimodular, false, &mut |_| {}).unwrap();
+        Lattice::new::<false>(&square, Simplices::Unimodular.to_core(), false, &mut |_| {})
+            .unwrap();
     for mode in [Mode::Serial, Mode::Split, Mode::Incremental] {
         let formula = Formula::new(
             &lattice,
@@ -899,11 +902,11 @@ fn progress_failed_or_panicking_classifier_joins_without_false_rejections() {
             false,
         )
         .unwrap();
-        for backend in [Backend::PicoSat, Backend::Cadical] {
+        for backend in [Solver::PicoSat, Solver::Cadical] {
             for panics in [false, true] {
                 let options = Options {
-                    backend,
-                    goal: Goal::All,
+                    backend: backend.core(),
+                    goal: unitrisat_core::enumerate::Goal::All,
                     keep: Keep::None,
                     max_solutions: None,
                     deadline: None,
@@ -952,7 +955,7 @@ fn progress_failed_or_panicking_classifier_joins_without_false_rejections() {
 #[test]
 fn kissat_settings_reject_incompatible_searches_before_geometry() {
     let base = Settings {
-        backend: Backend::Kissat,
+        solver: Solver::Kissat,
         ..Settings::default()
     };
     // This point cannot produce a hull; configuration must fail first.
@@ -1002,7 +1005,7 @@ fn kissat_first_search_settings_allow_split_devices_and_limits() {
     for mode in [Mode::Serial, Mode::Split] {
         for intersection_backend in [IntersectionBackend::Cpu, IntersectionBackend::Gpu] {
             Settings {
-                backend: Backend::Kissat,
+                solver: Solver::Kissat,
                 mode,
                 intersection_backend,
                 max_solutions: NonZeroU64::new(1),
@@ -1013,7 +1016,7 @@ fn kissat_first_search_settings_allow_split_devices_and_limits() {
             .unwrap();
         }
     }
-    assert_eq!(Settings::default().backend, Backend::PicoSat);
+    assert_eq!(Settings::default().solver, Solver::PicoSat);
 }
 
 #[test]
@@ -1022,7 +1025,7 @@ fn kissat_first_search_runs_serial_split_detailed_and_progress() {
     let vertices = Matrix::new(2, vec![0, 0, 1, 0, 0, 1, 1, 1]).unwrap();
     for mode in [Mode::Serial, Mode::Split] {
         let settings = Settings {
-            backend: Backend::Kissat,
+            solver: Solver::Kissat,
             mode,
             ..Settings::default()
         };
@@ -1047,7 +1050,7 @@ fn kissat_first_search_runs_serial_split_detailed_and_progress() {
 #[cfg(windows)]
 fn kissat_unavailable_platform_fails_before_geometry() {
     let settings = Settings {
-        backend: Backend::Kissat,
+        solver: Solver::Kissat,
         ..Settings::default()
     };
     assert_eq!(settings.validate(), Err(SettingsError::KissatUnavailable));
@@ -1064,7 +1067,7 @@ fn kissat_expired_job_timeout_returns_capped_without_a_solution() {
     let vertices = Matrix::new(2, vec![0, 0, 1, 0, 0, 1]).unwrap();
     for mode in [Mode::Serial, Mode::Split] {
         let settings = Settings {
-            backend: Backend::Kissat,
+            solver: Solver::Kissat,
             mode,
             timeout: Some(Duration::ZERO),
             ..Settings::default()
@@ -1095,14 +1098,14 @@ fn flag_sat_pipeline_preserves_geometry_counts_and_classifier_independence() {
         .unwrap();
         assert!(expected.row.flag < expected.row.triangulations);
         for mode in [Mode::Serial, Mode::Split, Mode::Incremental] {
-            for backend in [Backend::PicoSat, Backend::Cadical] {
+            for backend in [Solver::PicoSat, Solver::Cadical] {
                 for intersection_backend in [IntersectionBackend::Cpu, IntersectionBackend::Gpu] {
                     for (regular, flag) in
                         [(false, false), (false, true), (true, false), (true, true)]
                     {
                         let options = Settings {
                             mode,
-                            backend,
+                            solver: backend,
                             intersection_backend,
                             regular,
                             flag,
@@ -1189,7 +1192,7 @@ fn flag_sat_allows_kissat_without_enabling_the_checker() {
     for mode in [Mode::Serial, Mode::Split] {
         let options = Settings {
             mode,
-            backend: Backend::Kissat,
+            solver: Solver::Kissat,
             flag_sat: true,
             ..Settings::default()
         };
@@ -1230,7 +1233,7 @@ fn regular_learn_requires_regularity_and_keeps_kissat_restriction() {
         Settings {
             regular_learn: true,
             regular: true,
-            backend: Backend::Kissat,
+            solver: Solver::Kissat,
             ..Settings::default()
         }
         .validate(),
@@ -1492,7 +1495,7 @@ fn symmetry_breaking_preserves_requested_existence_across_modes() {
             Matrix::new(2, vec![3, -2, 5, -2, 3, -1, 5, -1]).unwrap(),
             Matrix::new(3, vec![0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 2]).unwrap(),
         ] {
-            for restriction in [Restriction::Unimodular, Restriction::Nondegenerate] {
+            for restriction in [Simplices::Unimodular, Simplices::Nondegenerate] {
                 for (regular, flag, flag_sat) in [
                     (false, false, false),
                     (true, false, false),
@@ -1503,7 +1506,7 @@ fn symmetry_breaking_preserves_requested_existence_across_modes() {
                     (true, true, true),
                 ] {
                     let base = Settings {
-                        restriction,
+                        simplices: restriction,
                         regular,
                         flag,
                         flag_sat,
@@ -1593,18 +1596,18 @@ fn symmetry_breaking_is_bypassed_for_complete_enumeration() {
 #[test]
 fn symmetry_breaking_supports_solvers_devices_caps_and_progress() {
     let vertices = families::hypercube(2).unwrap();
-    for backend in [Backend::PicoSat, Backend::Cadical, Backend::Kissat] {
-        if cfg!(windows) && backend == Backend::Kissat {
+    for backend in [Solver::PicoSat, Solver::Cadical, Solver::Kissat] {
+        if cfg!(windows) && backend == Solver::Kissat {
             continue;
         }
         for mode in [Mode::Serial, Mode::Split, Mode::Incremental] {
-            if backend == Backend::Kissat && mode == Mode::Incremental {
+            if backend == Solver::Kissat && mode == Mode::Incremental {
                 continue;
             }
             for intersection_backend in [IntersectionBackend::Cpu, IntersectionBackend::Gpu] {
                 let options = Settings {
                     mode,
-                    backend,
+                    solver: backend,
                     intersection_backend,
                     flag_sat: true,
                     break_symmetries: true,
@@ -1655,7 +1658,7 @@ fn flag_carrier_settings_require_unimodularity_and_an_incremental_solver() {
     assert_eq!(
         Settings {
             flag_carrier: true,
-            restriction: Restriction::Nondegenerate,
+            simplices: Simplices::Nondegenerate,
             ..settings()
         }
         .validate(),
@@ -1666,7 +1669,7 @@ fn flag_carrier_settings_require_unimodularity_and_an_incremental_solver() {
             Settings {
                 flag_carrier: true,
                 flag_sat,
-                backend: Backend::Kissat,
+                solver: Solver::Kissat,
                 ..Settings::default()
             }
             .validate(),
@@ -1679,7 +1682,7 @@ fn flag_carrier_settings_require_unimodularity_and_an_incremental_solver() {
             &carrier_tetrahedron(),
             &Settings {
                 flag_carrier: true,
-                restriction: Restriction::Nondegenerate,
+                simplices: Simplices::Nondegenerate,
                 ..settings()
             }
         ),
@@ -1706,12 +1709,12 @@ fn flag_carrier_preserves_flag_targets_across_modes_solvers_and_combined_encodin
         )
         .unwrap();
         for mode in [Mode::Serial, Mode::Split, Mode::Incremental] {
-            for backend in [Backend::PicoSat, Backend::Cadical] {
+            for backend in [Solver::PicoSat, Solver::Cadical] {
                 for flag_sat in [false, true] {
                     for flag in [false, true] {
                         let options = Settings {
                             mode,
-                            backend,
+                            solver: backend,
                             flag,
                             flag_sat,
                             flag_carrier: true,
@@ -1744,12 +1747,12 @@ fn flag_carrier_rejects_higher_missing_cliques_and_skips_their_regularity_tests(
     pool.install(|| {
         let vertices = carrier_tetrahedron();
         for mode in [Mode::Serial, Mode::Split, Mode::Incremental] {
-            for backend in [Backend::PicoSat, Backend::Cadical] {
+            for backend in [Solver::PicoSat, Solver::Cadical] {
                 for goal in [Goal::First, Goal::All] {
                     for regular in [false, true] {
                         let options = Settings {
                             mode,
-                            backend,
+                            solver: backend,
                             goal,
                             regular,
                             regular_learn: regular,
@@ -1797,12 +1800,12 @@ fn flag_carrier_regular_learning_symmetry_and_gpu_preserve_targets() {
     pool.install(|| {
         let vertices = families::hypercube(2).unwrap();
         for mode in [Mode::Serial, Mode::Split, Mode::Incremental] {
-            for backend in [Backend::PicoSat, Backend::Cadical] {
+            for backend in [Solver::PicoSat, Solver::Cadical] {
                 for intersection_backend in [IntersectionBackend::Cpu, IntersectionBackend::Gpu] {
                     for flag_sat in [false, true] {
                         let options = Settings {
                             mode,
-                            backend,
+                            solver: backend,
                             intersection_backend,
                             flag_sat,
                             flag_carrier: true,
@@ -1876,5 +1879,12 @@ fn flag_carrier_caps_timeout_and_cancellation_preserve_rejection_counts() {
             },
         );
         assert!(matches!(canceled, Err(JobError::Panic(_))));
+    }
+}
+
+impl Solver {
+    /// The core backend, for tests that drive the core enumeration directly.
+    fn core(self) -> unitrisat_core::solve::Backend {
+        Settings::default().with_solver(self).core_solver()
     }
 }

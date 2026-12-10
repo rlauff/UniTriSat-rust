@@ -1,4 +1,5 @@
 use super::*;
+use unitrisat::{IntersectionBackend, Mode};
 
 const INPUT: &str = "[[0,0],[1,0],[0,1]]\n[[0,0],[1,0],[1,1],[0,1]]\n";
 
@@ -25,22 +26,21 @@ fn row(index: u64, status: Status) -> Row {
 #[test]
 fn completed_rows_restored_interrupted_job_restarts() {
     let (_dir, input, checkpoint) = fixture();
-    let settings = Settings {
-        mode: Mode::Incremental,
-        backend: Backend::Cadical,
-        intersection_backend: IntersectionBackend::Gpu,
-        restriction: Restriction::Nondegenerate,
-        goal: Goal::All,
-        regular: true,
-        regular_learn: true,
-        flag: true,
-        flag_sat: true,
-        flag_carrier: false,
-        break_symmetries: true,
-        max_solutions: NonZeroU64::new(15),
-        max_regularity_tests: NonZeroU64::new(4),
-        timeout: Some(Duration::new(60, 123)),
-    };
+    let settings = Settings::default()
+        .with_mode(Mode::Incremental)
+        .with_solver(unitrisat::Solver::Cadical)
+        .with_intersection_backend(IntersectionBackend::Gpu)
+        .with_simplices(unitrisat::Simplices::Nondegenerate)
+        .with_goal(Goal::All)
+        .with_regular(true)
+        .with_regular_learn(true)
+        .with_flag(true)
+        .with_flag_sat(true)
+        .with_flag_carrier(false)
+        .with_break_symmetries(true)
+        .with_max_solutions(NonZeroU64::new(15))
+        .with_max_regularity_tests(NonZeroU64::new(4))
+        .with_timeout(Some(Duration::new(60, 123)));
     let session = Session::open(Some(&input), None, Some(&checkpoint), Some(settings)).unwrap();
     assert_eq!(session.total(), 2);
     session.begin(1).unwrap();
@@ -108,10 +108,7 @@ fn rejects_input_changes_settings_changes_and_source_as_destination() {
             None,
             Some(&checkpoint),
             None,
-            Some(Settings {
-                goal: Goal::All,
-                ..Settings::default()
-            })
+            Some(Settings::default().with_goal(Goal::All))
         )
         .is_err()
     );
@@ -591,13 +588,11 @@ fn invalid_worker_transitions_leave_active_state_and_rows_unchanged() {
 #[cfg(not(windows))]
 fn kissat_checkpoint_versions_round_trip_and_reject_invalid_saved_settings() {
     let (_dir, input, checkpoint) = fixture();
-    let settings = Settings {
-        backend: Backend::Kissat,
-        mode: Mode::Split,
-        intersection_backend: IntersectionBackend::Gpu,
-        timeout: Some(Duration::from_secs(3)),
-        ..Settings::default()
-    };
+    let settings = Settings::default()
+        .with_solver(unitrisat::Solver::Kissat)
+        .with_mode(Mode::Split)
+        .with_intersection_backend(IntersectionBackend::Gpu)
+        .with_timeout(Some(Duration::from_secs(3)));
     let session = Session::open(Some(&input), None, Some(&checkpoint), Some(settings)).unwrap();
     session.save().unwrap();
     let original: serde_json::Value =
@@ -662,10 +657,7 @@ fn elapsed_and_interrupted_cost_accumulate_without_save_double_count_or_offline_
         Some(&input),
         None,
         Some(&checkpoint),
-        Some(Settings {
-            timeout: Some(Duration::from_secs(2)),
-            ..Settings::default()
-        }),
+        Some(Settings::default().with_timeout(Some(Duration::from_secs(2)))),
     )
     .unwrap();
     session.begin(1).unwrap();
@@ -792,10 +784,7 @@ fn eta_retires_saved_work_but_relearns_unrecorded_topology_and_quiet_skips_descr
     );
     let changed = Session::open_positional(&checkpoint, None, |saved, runtime| {
         Ok((
-            Settings {
-                backend: Backend::Cadical,
-                ..saved.unwrap()
-            },
+            saved.unwrap().with_solver(unitrisat::Solver::Cadical),
             runtime,
         ))
     })
@@ -969,12 +958,61 @@ fn snapshots_written_with_carrier_and_symmetry_fields_load() {
     let restored = Session::open(None, Some(&checkpoint), None, None).unwrap();
     assert_eq!(
         restored.settings(),
-        Settings {
-            mode: Mode::Incremental,
-            regular: true,
-            flag_carrier: true,
-            break_symmetries: true,
-            ..Settings::default()
-        }
+        Settings::default()
+            .with_mode(Mode::Incremental)
+            .with_regular(true)
+            .with_flag_carrier(true)
+            .with_break_symmetries(true)
+    );
+}
+
+#[test]
+fn saved_settings_round_trip_every_field_and_value() {
+    use unitrisat::{Simplices, Solver};
+    let base = Settings::default();
+    let mut variants = vec![base];
+    variants.extend(Goal::ALL.iter().map(|&v| base.with_goal(v)));
+    variants.extend(Simplices::ALL.iter().map(|&v| base.with_simplices(v)));
+    variants.extend(Mode::ALL.iter().map(|&v| base.with_mode(v)));
+    variants.extend(Solver::ALL.iter().map(|&v| base.with_solver(v)));
+    variants.extend(
+        IntersectionBackend::ALL
+            .iter()
+            .map(|&v| base.with_intersection_backend(v)),
+    );
+    variants.extend([
+        base.with_regular(true),
+        base.with_flag(true),
+        base.with_regular_learn(true),
+        base.with_flag_sat(true),
+        base.with_flag_carrier(true),
+        base.with_break_symmetries(true),
+        base.with_max_solutions(NonZeroU64::new(9)),
+        base.with_max_regularity_tests(NonZeroU64::new(5)),
+        base.with_timeout(Some(Duration::new(7, 11))),
+    ]);
+    for settings in variants {
+        let saved = SavedSettings::from(settings);
+        assert_eq!(saved.decode().unwrap(), settings, "{saved:?}");
+        let json = serde_json::to_value(&saved).unwrap();
+        let reloaded: SavedSettings = serde_json::from_value(json).unwrap();
+        assert_eq!(reloaded.decode().unwrap(), settings);
+    }
+    // The persisted spellings are the historical checkpoint vocabulary.
+    let saved = SavedSettings::from(
+        Settings::default()
+            .with_simplices(Simplices::Nondegenerate)
+            .with_mode(Mode::Incremental)
+            .with_solver(Solver::Cadical)
+            .with_intersection_backend(IntersectionBackend::Gpu),
+    );
+    assert_eq!(
+        (
+            saved.backend.as_str(),
+            saved.simplices.as_str(),
+            saved.mode.as_str(),
+            saved.solver.as_str()
+        ),
+        ("gpu", "nondegenerate", "incremental", "cadical")
     );
 }

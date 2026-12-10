@@ -1,0 +1,493 @@
+//! What a search computes: [`Settings`] and its vocabulary enums.
+//!
+//! The enums are defined here rather than re-exported from the implementation
+//! crates, so their names and variants are part of this crate's semver
+//! promise only. Every enum has a stable lowercase spelling
+//! ([`Goal::as_str`] and friends) that round-trips through [`FromStr`] and
+//! [`Display`](fmt::Display).
+
+use std::{fmt, num::NonZeroU64, str::FromStr, time::Duration};
+use unitrisat_core::{enumerate, lattice::Restriction, solve::Backend};
+
+/// Implements `ALL`, `as_str`, `FromStr` and `Display` for a unit-variant enum.
+macro_rules! vocabulary {
+    ($name:ident, $what:literal, [$($variant:ident => $text:literal),+ $(,)?]) => {
+        impl $name {
+            /// Every value, in declaration order.
+            pub const ALL: &'static [Self] = &[$(Self::$variant),+];
+
+            /// The stable lowercase spelling, as accepted by [`FromStr`].
+            pub const fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $text,)+
+                }
+            }
+        }
+
+        impl FromStr for $name {
+            type Err = ParseValueError;
+
+            fn from_str(text: &str) -> Result<Self, Self::Err> {
+                Self::ALL
+                    .iter()
+                    .copied()
+                    .find(|value| value.as_str() == text)
+                    .ok_or_else(|| ParseValueError {
+                        what: $what,
+                        value: text.to_owned(),
+                        expected: &[$($text),+],
+                    })
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(self.as_str())
+            }
+        }
+    };
+}
+
+/// When a search may stop.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Goal {
+    /// Stop at the first target triangulation.
+    #[default]
+    First,
+    /// Enumerate every target triangulation.
+    All,
+}
+vocabulary!(Goal, "goal", [First => "first", All => "all"]);
+
+/// Which simplices a triangulation may use.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Simplices {
+    /// Unimodular simplices (normalized volume 1).
+    #[default]
+    Unimodular,
+    /// Any full-dimensional lattice simplex.
+    Nondegenerate,
+}
+vocabulary!(Simplices, "simplices", [Unimodular => "unimodular", Nondegenerate => "nondegenerate"]);
+
+/// The SAT solver.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Solver {
+    /// PicoSAT.
+    #[default]
+    PicoSat,
+    /// CaDiCaL.
+    Cadical,
+    /// Kissat: first-target, unfiltered searches in serial or split mode
+    /// only, since it cannot add clauses after its first solve. Unavailable
+    /// on Windows.
+    Kissat,
+}
+vocabulary!(Solver, "solver", [PicoSat => "picosat", Cadical => "cadical", Kissat => "kissat"]);
+
+/// How the triangulations are enumerated.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Mode {
+    /// One solver on the full formula.
+    #[default]
+    Serial,
+    /// The full formula split by the central simplices over the threads of
+    /// the current rayon pool, one solver per group.
+    Split,
+    /// One solver on a reduced formula; intersection clauses are computed
+    /// on the other threads and added while it solves.
+    Incremental,
+}
+vocabulary!(Mode, "mode", [Serial => "serial", Split => "split", Incremental => "incremental"]);
+
+/// Where simplex intersections are computed.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum IntersectionBackend {
+    /// Exact CPU intersection.
+    #[default]
+    Cpu,
+    /// Exact CUDA intersection (with the `cuda` feature), falling back to the
+    /// exact CPU implementation when CUDA is unavailable or unsupported.
+    Gpu,
+}
+vocabulary!(IntersectionBackend, "intersection backend", [Cpu => "cpu", Gpu => "gpu"]);
+
+/// A string that names no value of a settings enum, from its [`FromStr`]
+/// implementation.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("unknown {what} {value:?}; expected one of {}", expected.join(", "))]
+pub struct ParseValueError {
+    what: &'static str,
+    value: String,
+    expected: &'static [&'static str],
+}
+
+/// What a search computes.
+///
+/// `Settings` is plain data: `Copy`, comparable and hashable. Start from
+/// [`Settings::default`] (the first unimodular triangulation, serial PicoSAT
+/// search on the CPU) and adjust it with the `with_*` setters or by
+/// assigning fields. Per-run things such as callbacks and stop tokens live
+/// on `Search` instead.
+///
+/// New fields may be added in minor releases, so the struct cannot be built
+/// with a literal outside this crate.
+///
+/// # Examples
+///
+/// ```
+/// use unitrisat::{Goal, Settings};
+/// let settings = Settings::default().with_goal(Goal::All).with_regular(true);
+/// assert!(settings.validate().is_ok());
+/// ```
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Settings {
+    /// Stop at the first target triangulation, or enumerate all of them.
+    pub goal: Goal,
+    /// Which simplices a triangulation may use.
+    pub simplices: Simplices,
+    /// Targets must be regular (one exact LP per tested triangulation).
+    pub regular: bool,
+    /// Targets must be flag. Together with `regular`, the targets are the
+    /// quadratic (regular and flag) triangulations.
+    pub flag: bool,
+    /// Learn exact nonregularity conflicts after failed regularity LPs and
+    /// skip every candidate containing them. Requires `regular`; the
+    /// triangulation and flag counts then cover only encountered candidates.
+    pub regular_learn: bool,
+    /// Restrict the SAT search to flag triangulations. Independent of
+    /// `flag`, which still runs the exact check when requested. Counts and
+    /// caps then refer to the flag-restricted search domain.
+    pub flag_sat: bool,
+    /// Add level-two and level-three carrier SAT constraints and check
+    /// flagness exactly on every candidate. Requires unimodular simplices.
+    /// Like `flag_sat`, it restricts the search domain to flag candidates.
+    pub flag_carrier: bool,
+    /// Reduce symmetry-equivalent candidates in first-target searches.
+    /// Verified affine lattice symmetries preserve the existence of the
+    /// requested type; encountered counts are then lower bounds, not orbit
+    /// counts. Ignored with [`Goal::All`].
+    pub break_symmetries: bool,
+    /// Stop after this many encountered triangulations; the search then
+    /// ends `Outcome::Capped`.
+    pub max_solutions: Option<NonZeroU64>,
+    /// With both `regular` and `flag` (or `flag_carrier`): stop testing
+    /// regularity on non-flag triangulations after this many tests. Has no
+    /// effect otherwise. See `Counts::regularity_limited`.
+    pub max_regularity_tests: Option<NonZeroU64>,
+    /// Interrupt the search this long after the run started; it then ends
+    /// `Outcome::TimedOut`.
+    pub timeout: Option<Duration>,
+    /// How the triangulations are enumerated.
+    pub mode: Mode,
+    /// The SAT solver.
+    pub solver: Solver,
+    /// Where simplex intersections are computed.
+    pub intersection_backend: IntersectionBackend,
+}
+
+/// Incompatible settings, rejected by [`Settings::validate`] before any
+/// computation starts.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum SettingsError {
+    /// `flag_carrier` requires [`Simplices::Unimodular`]: the carrier lemma
+    /// applies to unimodular triangulations.
+    #[error(
+        "carrier filtering requires unimodular simplices; use flag or flag_sat for other simplices"
+    )]
+    CarrierRequiresUnimodular,
+    /// `regular_learn` requires `regular`.
+    #[error("regularity conflict learning requires the regularity filter")]
+    RegularLearnRequiresRegular,
+    /// Kissat is not available on this platform (Windows).
+    #[error("Kissat is unavailable on this platform; use PicoSAT or CaDiCaL")]
+    KissatUnavailable,
+    /// Kissat cannot add clauses after its first solve, so it supports only
+    /// first-target, unfiltered searches in serial or split mode. The text
+    /// names the incompatible setting.
+    #[error(
+        "Kissat is incompatible with {0}: it cannot add clauses after solving; use PicoSAT or CaDiCaL"
+    )]
+    KissatUnsupported(&'static str),
+    /// `Search::on` was given settings whose
+    /// `simplices` differ from those the geometry was built for.
+    #[error("the settings ask for other simplices than the geometry was built for")]
+    SimplicesMismatch,
+}
+
+/// The settings each `with_*` setter replaces.
+macro_rules! setters {
+    ($($(#[$doc:meta])* $setter:ident($field:ident: $ty:ty);)+) => {
+        $(
+            $(#[$doc])*
+            #[must_use]
+            pub const fn $setter(mut self, $field: $ty) -> Self {
+                self.$field = $field;
+                self
+            }
+        )+
+    };
+}
+
+impl Settings {
+    setters! {
+        /// Sets [`Settings::goal`].
+        with_goal(goal: Goal);
+        /// Sets [`Settings::simplices`].
+        with_simplices(simplices: Simplices);
+        /// Sets [`Settings::regular`].
+        with_regular(regular: bool);
+        /// Sets [`Settings::flag`].
+        with_flag(flag: bool);
+        /// Sets [`Settings::regular_learn`].
+        with_regular_learn(regular_learn: bool);
+        /// Sets [`Settings::flag_sat`].
+        with_flag_sat(flag_sat: bool);
+        /// Sets [`Settings::flag_carrier`].
+        with_flag_carrier(flag_carrier: bool);
+        /// Sets [`Settings::break_symmetries`].
+        with_break_symmetries(break_symmetries: bool);
+        /// Sets [`Settings::max_solutions`].
+        with_max_solutions(max_solutions: Option<NonZeroU64>);
+        /// Sets [`Settings::max_regularity_tests`].
+        with_max_regularity_tests(max_regularity_tests: Option<NonZeroU64>);
+        /// Sets [`Settings::timeout`].
+        with_timeout(timeout: Option<Duration>);
+        /// Sets [`Settings::mode`].
+        with_mode(mode: Mode);
+        /// Sets [`Settings::solver`].
+        with_solver(solver: Solver);
+        /// Sets [`Settings::intersection_backend`].
+        with_intersection_backend(intersection_backend: IntersectionBackend);
+    }
+
+    /// Whether every encountered candidate receives an exact flag check
+    /// (`flag` or `flag_carrier`).
+    pub const fn checks_flag(&self) -> bool {
+        self.flag || self.flag_carrier
+    }
+
+    /// Whether a SAT-level flag option (`flag_sat` or `flag_carrier`)
+    /// restricts the candidates to flag triangulations. Counts then do not
+    /// describe the unrestricted set of triangulations.
+    pub const fn restricts_to_flag(&self) -> bool {
+        self.flag_sat || self.flag_carrier
+    }
+
+    /// Checks that the options are compatible with each other and with the
+    /// solver. `Search::run` calls this first.
+    ///
+    /// # Errors
+    ///
+    /// The first incompatibility found, as a [`SettingsError`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use unitrisat::{Settings, SettingsError};
+    /// let settings = Settings::default().with_regular_learn(true);
+    /// assert_eq!(settings.validate(), Err(SettingsError::RegularLearnRequiresRegular));
+    /// ```
+    pub fn validate(&self) -> Result<(), SettingsError> {
+        if self.flag_carrier && self.simplices != Simplices::Unimodular {
+            return Err(SettingsError::CarrierRequiresUnimodular);
+        }
+        if self.regular_learn && !self.regular {
+            return Err(SettingsError::RegularLearnRequiresRegular);
+        }
+        if self.solver == Solver::Kissat {
+            let unsupported = if self.mode == Mode::Incremental {
+                Some(KISSAT_INCREMENTAL)
+            } else if self.regular {
+                Some(KISSAT_REGULAR)
+            } else if self.flag_carrier {
+                Some(KISSAT_CARRIER)
+            } else if self.flag {
+                Some(KISSAT_FLAG)
+            } else if self.goal == Goal::All {
+                Some(KISSAT_ALL)
+            } else {
+                None
+            };
+            if let Some(option) = unsupported {
+                return Err(SettingsError::KissatUnsupported(option));
+            }
+            if cfg!(windows) {
+                return Err(SettingsError::KissatUnavailable);
+            }
+        }
+        Ok(())
+    }
+
+    /// The core enumeration goal.
+    pub(crate) const fn core_goal(&self) -> enumerate::Goal {
+        match self.goal {
+            Goal::First => enumerate::Goal::First,
+            Goal::All => enumerate::Goal::All,
+        }
+    }
+
+    /// The core SAT backend.
+    pub(crate) const fn core_solver(&self) -> Backend {
+        match self.solver {
+            Solver::PicoSat => Backend::PicoSat,
+            Solver::Cadical => Backend::Cadical,
+            Solver::Kissat => Backend::Kissat,
+        }
+    }
+}
+
+impl Simplices {
+    /// The core simplex restriction.
+    pub(crate) const fn to_core(self) -> Restriction {
+        match self {
+            Self::Unimodular => Restriction::Unimodular,
+            Self::Nondegenerate => Restriction::Nondegenerate,
+        }
+    }
+}
+
+/// [`SettingsError::KissatUnsupported`] texts.
+const KISSAT_INCREMENTAL: &str = "incremental mode";
+const KISSAT_REGULAR: &str = "regularity filtering";
+const KISSAT_CARRIER: &str = "carrier filtering";
+const KISSAT_FLAG: &str = "flag filtering";
+const KISSAT_ALL: &str = "enumerating all triangulations";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn round_trips<T: Copy + Eq + fmt::Debug + FromStr<Err = ParseValueError> + fmt::Display>(
+        all: &[T],
+        spellings: &[&str],
+    ) {
+        assert_eq!(all.len(), spellings.len());
+        for (&value, &text) in all.iter().zip(spellings) {
+            assert_eq!(value.to_string(), text);
+            assert_eq!(text.parse::<T>().unwrap(), value);
+        }
+        let error = "nonsense".parse::<T>().unwrap_err();
+        assert!(error.to_string().contains("\"nonsense\""), "{error}");
+    }
+
+    #[test]
+    fn spellings_are_the_checkpoint_vocabulary() {
+        round_trips(Goal::ALL, &["first", "all"]);
+        round_trips(Simplices::ALL, &["unimodular", "nondegenerate"]);
+        round_trips(Solver::ALL, &["picosat", "cadical", "kissat"]);
+        round_trips(Mode::ALL, &["serial", "split", "incremental"]);
+        round_trips(IntersectionBackend::ALL, &["cpu", "gpu"]);
+    }
+
+    #[test]
+    fn setters_assign_exactly_their_field() {
+        let timeout = Some(Duration::from_secs(3));
+        let cap = NonZeroU64::new(7);
+        let settings = Settings::default()
+            .with_goal(Goal::All)
+            .with_simplices(Simplices::Nondegenerate)
+            .with_regular(true)
+            .with_flag(true)
+            .with_regular_learn(true)
+            .with_flag_sat(true)
+            .with_flag_carrier(true)
+            .with_break_symmetries(true)
+            .with_max_solutions(cap)
+            .with_max_regularity_tests(cap)
+            .with_timeout(timeout)
+            .with_mode(Mode::Incremental)
+            .with_solver(Solver::Cadical)
+            .with_intersection_backend(IntersectionBackend::Gpu);
+        let expected = Settings {
+            goal: Goal::All,
+            simplices: Simplices::Nondegenerate,
+            regular: true,
+            flag: true,
+            regular_learn: true,
+            flag_sat: true,
+            flag_carrier: true,
+            break_symmetries: true,
+            max_solutions: cap,
+            max_regularity_tests: cap,
+            timeout,
+            mode: Mode::Incremental,
+            solver: Solver::Cadical,
+            intersection_backend: IntersectionBackend::Gpu,
+        };
+        assert_eq!(settings, expected);
+        assert_eq!(
+            Settings::default(),
+            Settings {
+                goal: Goal::First,
+                simplices: Simplices::Unimodular,
+                regular: false,
+                flag: false,
+                regular_learn: false,
+                flag_sat: false,
+                flag_carrier: false,
+                break_symmetries: false,
+                max_solutions: None,
+                max_regularity_tests: None,
+                timeout: None,
+                mode: Mode::Serial,
+                solver: Solver::PicoSat,
+                intersection_backend: IntersectionBackend::Cpu,
+            }
+        );
+    }
+
+    #[test]
+    fn validation_reports_the_first_incompatibility() {
+        let kissat = Settings::default().with_solver(Solver::Kissat);
+        let cases = [
+            (
+                Settings::default()
+                    .with_flag_carrier(true)
+                    .with_simplices(Simplices::Nondegenerate),
+                Err(SettingsError::CarrierRequiresUnimodular),
+            ),
+            (
+                Settings::default().with_regular_learn(true),
+                Err(SettingsError::RegularLearnRequiresRegular),
+            ),
+            (
+                kissat.with_mode(Mode::Incremental).with_regular(true),
+                Err(SettingsError::KissatUnsupported(KISSAT_INCREMENTAL)),
+            ),
+            (
+                kissat.with_regular(true),
+                Err(SettingsError::KissatUnsupported(KISSAT_REGULAR)),
+            ),
+            (
+                kissat.with_flag_carrier(true).with_flag(true),
+                Err(SettingsError::KissatUnsupported(KISSAT_CARRIER)),
+            ),
+            (
+                kissat.with_flag(true),
+                Err(SettingsError::KissatUnsupported(KISSAT_FLAG)),
+            ),
+            (
+                kissat.with_goal(Goal::All),
+                Err(SettingsError::KissatUnsupported(KISSAT_ALL)),
+            ),
+            (Settings::default(), Ok(())),
+        ];
+        for (settings, expected) in cases {
+            assert_eq!(settings.validate(), expected, "{settings:?}");
+        }
+        let plain = kissat.with_flag_sat(true).with_mode(Mode::Split).validate();
+        if cfg!(windows) {
+            assert_eq!(plain, Err(SettingsError::KissatUnavailable));
+        } else {
+            assert_eq!(plain, Ok(()));
+        }
+    }
+}

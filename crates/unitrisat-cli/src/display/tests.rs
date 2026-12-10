@@ -610,12 +610,10 @@ fn parallel_terminal_resize_and_oversized_frames_do_not_erase_previous_output() 
 
 #[test]
 fn worker_inline_columns_align_with_minimum_frame_widths_and_no_header() {
-    let settings = Settings {
-        regular: true,
-        flag: true,
-        mode: Mode::Incremental,
-        ..Settings::default()
-    };
+    let settings = Settings::default()
+        .with_regular(true)
+        .with_flag(true)
+        .with_mode(Mode::Incremental);
     let first = WorkerSnapshot {
         index: Some(1),
         stage: WorkerStage::Search,
@@ -683,10 +681,7 @@ fn worker_inline_columns_align_with_minimum_frame_widths_and_no_header() {
 
 #[test]
 fn exhausted_flag_sat_search_does_not_claim_no_triangulation_exists() {
-    let settings = Settings {
-        flag_sat: true,
-        ..Settings::default()
-    };
+    let settings = Settings::default().with_flag_sat(true);
     let mut report = Reporter::new(TerminalOutput::parse("final").unwrap(), false, 1, settings);
     let row = Row {
         index: 1,
@@ -776,11 +771,9 @@ fn symmetry_setting_reports_effective_state_with_aligned_values() {
         (true, Goal::First, "active (verified symmetries only)"),
         (true, Goal::All, "disabled (ignored with --all)"),
     ] {
-        let settings = Settings {
-            break_symmetries: enabled,
-            goal,
-            ..Settings::default()
-        };
+        let settings = Settings::default()
+            .with_break_symmetries(enabled)
+            .with_goal(goal);
         let report = Reporter::new(
             TerminalOutput::parse("initial").unwrap(),
             false,
@@ -802,10 +795,7 @@ fn symmetry_setting_reports_effective_state_with_aligned_values() {
 #[test]
 fn carrier_negative_summary_requires_completion_even_when_models_were_rejected() {
     for status in [Status::Ok, Status::Capped, Status::RegLimit] {
-        let settings = Settings {
-            flag_carrier: true,
-            ..Settings::default()
-        };
+        let settings = Settings::default().with_flag_carrier(true);
         let mut report = Reporter::new(TerminalOutput::parse("final").unwrap(), false, 1, settings);
         let row = Row {
             index: 1,

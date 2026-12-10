@@ -3,6 +3,7 @@
 use crate::matrix::{MAX_VALUES, Matrix};
 
 /// Failure to generate a family.
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum FamilyError {
     /// The dimension must be at least 1.

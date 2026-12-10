@@ -24,6 +24,7 @@ pub struct Line {
 }
 
 /// Failure while reading lines.
+#[non_exhaustive]
 #[derive(Debug, thiserror::Error)]
 pub enum LineError {
     /// The line is longer than the line limit.

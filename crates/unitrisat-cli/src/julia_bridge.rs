@@ -10,7 +10,7 @@ use std::{
     path::{Path, PathBuf},
     time::Instant,
 };
-use unitrisat::{Goal, Retain, Simplices, input, matrix::Matrix};
+use unitrisat::{Goal, Matrix, Retain, Simplices, input};
 
 /// Protocol, input, computation or output failure. No partial batch is successful.
 #[derive(Debug, thiserror::Error)]

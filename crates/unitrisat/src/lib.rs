@@ -21,6 +21,7 @@
 //! when CUDA is unavailable.
 
 #![forbid(unsafe_code)]
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![cfg_attr(
     not(test),
     deny(
@@ -46,11 +47,24 @@
 )]
 #![deny(unused_crate_dependencies)]
 
-pub use matrix::Matrix;
-pub use unitrisat_core::*;
+pub use unitrisat_core::matrix::{MAX_VALUES, Matrix, ShapeError};
+
+/// Vertex sets of standard polytope families.
+pub mod families {
+    pub use unitrisat_core::families::*;
+}
+
+/// Reading polytopes from text files, one vertex list per line.
+pub mod input {
+    pub use unitrisat_core::input::*;
+    pub use unitrisat_core::io::LineError;
+}
 
 mod error;
 mod geometry;
+#[cfg(feature = "unstable")]
+#[cfg_attr(docsrs, doc(cfg(feature = "unstable")))]
+pub mod low_level;
 mod search;
 mod settings;
 
@@ -69,6 +83,19 @@ pub use settings::{
 /// # Errors
 ///
 /// As [`Search::run`].
+///
+/// # Examples
+///
+/// ```
+/// use unitrisat::{Goal, Settings, families, triangulate};
+/// let cube = families::hypercube(3)?;
+/// let report = triangulate(&cube, &Settings::default().with_goal(Goal::All))?;
+/// assert_eq!(report.triangulations.len(), 72);
+/// for t in report.retained() {
+///     assert_eq!(t.simplices().len(), 6);
+/// }
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 pub fn triangulate(vertices: &Matrix, settings: &Settings) -> Result<Report, Error> {
     Search::new(vertices, settings).retain(Retain::All).run()
 }

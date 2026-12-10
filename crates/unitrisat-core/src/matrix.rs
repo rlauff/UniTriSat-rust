@@ -1,4 +1,7 @@
 //! Row-major integer matrices: vertex lists and point sets.
+//!
+//! `unitrisat` re-exports [`Matrix`], [`ShapeError`] and [`MAX_VALUES`] as
+//! part of its stable API: any breaking change here breaks `unitrisat` too.
 
 use std::io::{self, Write};
 
@@ -14,6 +17,7 @@ pub struct Matrix {
 
 /// The values do not form a nonempty matrix with `columns` columns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 #[error(
     "{len} values do not form a nonempty matrix with {columns} columns (at most {MAX_VALUES} values)"
 )]

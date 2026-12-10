@@ -216,6 +216,20 @@ impl<'a> Search<'a> {
     /// settings (checked before any computation), otherwise the failure of
     /// a stage; see [`ErrorKind`](crate::ErrorKind). Stopping early is not an
     /// error.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use unitrisat::{ErrorKind, Goal, Matrix, Outcome, Search, Settings};
+    /// let square = Matrix::new(2, vec![0, 0, 1, 0, 0, 1, 1, 1])?;
+    /// let all = Settings::default().with_goal(Goal::All);
+    /// let report = Search::new(&square, &all).run()?;
+    /// assert_eq!((report.outcome, report.counts.triangulations), (Outcome::Complete, 2));
+    /// // Incompatible settings fail before any computation.
+    /// let error = Search::new(&square, &all.with_regular_learn(true)).run().unwrap_err();
+    /// assert_eq!(error.kind(), ErrorKind::Settings);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn run(self) -> Result<Report, Error> {
         self.settings.validate()?;
         if let Input::Geometry(geometry) = self.input

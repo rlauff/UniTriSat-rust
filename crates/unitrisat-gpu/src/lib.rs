@@ -6,6 +6,7 @@
 //! escapes. CPU-only builds do not depend on cudarc or a CUDA installation.
 
 #![cfg_attr(not(feature = "cuda"), forbid(unsafe_code))]
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![cfg_attr(
     not(test),
     deny(

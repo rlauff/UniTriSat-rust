@@ -81,6 +81,19 @@ impl Geometry {
     /// single point, [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported)
     /// if it exceeds the supported sizes or exact arithmetic bounds,
     /// [`ErrorKind::Backend`](crate::ErrorKind::Backend) if cddlib fails.
+    ///
+    /// # Examples
+    ///
+    /// A unit square drawn in the plane `z = 5` of `Z^3`:
+    ///
+    /// ```
+    /// use unitrisat::{Geometry, Matrix, Simplices};
+    /// let square = Matrix::new(3, vec![0, 0, 5, 1, 0, 5, 0, 1, 5, 1, 1, 5])?;
+    /// let geometry = Geometry::new(&square, Simplices::Unimodular)?;
+    /// assert_eq!((geometry.dimension(), geometry.ambient_dimension()), (2, 3));
+    /// assert_eq!(geometry.simplex_count(), 4);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn new(vertices: &Matrix, simplices: Simplices) -> Result<Self, Error> {
         panic::catch_unwind(AssertUnwindSafe(|| {
             Self::build::<false>(vertices, simplices, &mut |_| {})
@@ -391,6 +404,19 @@ impl<'g> Triangulation<'g> {
     ///
     /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported) for more
     /// than 1024 lattice points.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use unitrisat::{Geometry, Simplices, families};
+    /// let geometry = Geometry::new(&families::hypercube(2)?, Simplices::Unimodular)?;
+    /// let diagonal = geometry.simplices().find(|s| s.points() == [0, 1, 3]).unwrap();
+    /// let other = geometry.simplices().find(|s| s.points() == [0, 2, 3]).unwrap();
+    /// let indices = [diagonal.index(), other.index()];
+    /// let t = geometry.triangulation(&indices)?;
+    /// assert!(t.is_flag()?);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn is_flag(&self) -> Result<bool, Error> {
         Ok(self
             .geometry

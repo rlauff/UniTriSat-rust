@@ -133,7 +133,7 @@ pub struct ParseValueError {
 /// [`Settings::default`] (the first unimodular triangulation, serial PicoSAT
 /// search on the CPU) and adjust it with the `with_*` setters or by
 /// assigning fields. Per-run things such as callbacks and stop tokens live
-/// on `Search` instead.
+/// on [`Search`](crate::Search) instead.
 ///
 /// New fields may be added in minor releases, so the struct cannot be built
 /// with a literal outside this crate.
@@ -175,14 +175,14 @@ pub struct Settings {
     /// counts. Ignored with [`Goal::All`].
     pub break_symmetries: bool,
     /// Stop after this many encountered triangulations; the search then
-    /// ends `Outcome::Capped`.
+    /// ends [`Outcome::Capped`](crate::Outcome::Capped).
     pub max_solutions: Option<NonZeroU64>,
     /// With both `regular` and `flag` (or `flag_carrier`): stop testing
     /// regularity on non-flag triangulations after this many tests. Has no
-    /// effect otherwise. See `Counts::regularity_limited`.
+    /// effect otherwise. See [`Counts::regularity_limited`](crate::Counts::regularity_limited).
     pub max_regularity_tests: Option<NonZeroU64>,
     /// Interrupt the search this long after the run started; it then ends
-    /// `Outcome::TimedOut`.
+    /// [`Outcome::TimedOut`](crate::Outcome::TimedOut).
     pub timeout: Option<Duration>,
     /// How the triangulations are enumerated.
     pub mode: Mode,
@@ -216,7 +216,7 @@ pub enum SettingsError {
         "Kissat is incompatible with {0}: it cannot add clauses after solving; use PicoSAT or CaDiCaL"
     )]
     KissatUnsupported(&'static str),
-    /// `Search::on` was given settings whose
+    /// [`Search::on`](crate::Search::on) was given settings whose
     /// `simplices` differ from those the geometry was built for.
     #[error("the settings ask for other simplices than the geometry was built for")]
     SimplicesMismatch,
@@ -282,7 +282,7 @@ impl Settings {
     }
 
     /// Checks that the options are compatible with each other and with the
-    /// solver. `Search::run` calls this first.
+    /// solver. [`Search::run`](crate::Search::run) calls this first.
     ///
     /// # Errors
     ///

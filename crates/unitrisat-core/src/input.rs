@@ -46,6 +46,7 @@ fn record(line: u64, columns: usize, values: Vec<i64>) -> Result<PointRecord, In
 }
 
 /// Failure while reading point records.
+#[non_exhaustive]
 #[derive(Debug, thiserror::Error)]
 pub enum InputError {
     /// The file could not be opened.

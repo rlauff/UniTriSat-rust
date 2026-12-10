@@ -18,3 +18,6 @@ __pycache__/
 
 # Cargo build artifacts
 /target/
+
+# Resume snapshots written by `unitrisat` on Ctrl+C (contain local paths)
+*.resume.json

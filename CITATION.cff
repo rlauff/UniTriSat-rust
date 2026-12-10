@@ -8,7 +8,19 @@ authors:
 - family-names: "Zhang"
   given-names: "Charles"
 title: "UniTriSat"
-version: 1.0.0
-doi: 
-date-released: 2026-03-25
-url: "https://github.com/krhuang/UniTriSat"
+version: 0.1.0
+repository-code: "https://github.com/rlauff/UniTriSat-rust"
+license: GPL-3.0-only
+references:
+- type: software
+  title: "UniTriSat (Julia)"
+  authors:
+  - family-names: "Huang"
+    given-names: "Kyle"
+  - family-names: "Lauff"
+    given-names: "Robert"
+  - family-names: "Zhang"
+    given-names: "Charles"
+  version: 1.0.0
+  date-released: 2026-03-25
+  url: "https://github.com/krhuang/UniTriSat"

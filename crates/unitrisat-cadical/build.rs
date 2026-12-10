@@ -176,6 +176,12 @@ fn fail(what: &str, error: &cc::Error) -> ! {
 }
 
 fn main() {
+    // docs.rs (and `DOCS_RS=1 cargo doc`): rustdoc never links, so skip
+    // compiling the vendored C/C++ sources. Normal builds never set DOCS_RS.
+    println!("cargo::rerun-if-env-changed=DOCS_RS");
+    if std::env::var_os("DOCS_RS").is_some() {
+        return;
+    }
     println!("cargo::rerun-if-changed=vendor/cadical");
     println!("cargo::rerun-if-changed=shim/ucad.cpp");
     // The C++ archive comes first: it calls into kitten (C).

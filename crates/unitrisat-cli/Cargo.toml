@@ -1,12 +1,18 @@
 [package]
 name = "unitrisat-cli"
 default-run = "unitrisat"
-description = "File-based exact polytope triangulation searches"
+description = "Command-line tool for exact, resumable triangulation searches on polytope files"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-publish.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords = ["triangulation", "polytope", "sat", "cli", "lattice"]
+categories = ["command-line-utilities", "mathematics", "science"]
+# Install from git: cargo install --locked --git <repository> unitrisat-cli
+publish = false
 
 [[bin]]
 name = "unitrisat"

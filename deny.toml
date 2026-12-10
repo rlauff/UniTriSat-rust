@@ -10,9 +10,12 @@ ignore = [
 ]
 
 [licenses]
-# GPL-3.0-only workspace. Every listed license is GPL-3.0 compatible.
+# GPL-3.0-only workspace; the FFI crates add the licenses of their vendored
+# solvers (PicoSAT and CaDiCaL: MIT, cddlib: GPL-2.0-or-later). Every listed
+# license is GPL-3.0 compatible.
 allow = [
     "GPL-3.0-only",
+    "GPL-2.0-or-later",
     "GPL-3.0-or-later",
     "LGPL-3.0-or-later",
     "MIT",
@@ -31,7 +34,8 @@ unused-allowed-license = "allow"
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
-# Workspace path dependencies (all crates are publish = false).
+# Path dependencies of the unpublished unitrisat-cli; the published crates
+# give every path dependency a version.
 allow-wildcard-paths = true
 
 [sources]

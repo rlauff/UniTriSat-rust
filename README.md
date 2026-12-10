@@ -4,11 +4,28 @@ Exact triangulation searches for integer lattice polytopes, with optional
 regularity and flagness checks. Use the command-line tool on a text file or
 call `unitrisat::triangulate` from Rust.
 
-## Build
+## Install
 
-Install Rust through rustup, plus a C/C++ compiler, `make`, and libclang
-(on Debian/Ubuntu: `sudo apt install build-essential libclang-dev`). The
-checkout selects Rust 1.97.0 automatically through rustup.
+Requirements: Rust 1.97 or newer (through rustup), a C/C++ compiler, `make`,
+`m4` (GMP is built from bundled source) and libclang (bindgen for Kissat). On
+Debian/Ubuntu: `sudo apt install build-essential m4 libclang-dev`. The first
+build compiles GMP and the vendored SAT solvers, which takes several minutes.
+
+Install the command-line tool (the binary is called `unitrisat`):
+
+```sh
+cargo install --locked --git https://github.com/rlauff/UniTriSat-rust unitrisat-cli
+unitrisat --help
+```
+
+`--locked` builds with the repository's `Cargo.lock`. Add `--bin unitrisat` to
+skip the Julia bridge binary, or `--features cuda` for the GPU build below.
+`cargo install` does not apply the repository's `rust-toolchain.toml`, so the
+active toolchain must be 1.97 or newer.
+
+## Build from source
+
+A checkout selects Rust 1.97.0 automatically through rustup.
 
 ```sh
 git clone https://github.com/rlauff/UniTriSat-rust.git
@@ -123,8 +140,18 @@ GPU execution needs an NVIDIA driver and loadable NVRTC runtime; unavailable
 CUDA or unsupported inputs fall back to exact CPU computation.
 See [GPU setup](crates/unitrisat-gpu/README.md).
 
-For Rust callers, add `unitrisat = { path = "/path/to/UniTriSat-rust/crates/unitrisat" }`
-to `[dependencies]` and call `unitrisat::triangulate(&vertices, &settings)`.
-Generate API documentation with `cargo doc -p unitrisat --no-deps --open`.
+For Rust callers, add the library with
 
-Licensed under [GPL-3.0-only](LICENSE).
+```sh
+cargo add unitrisat
+```
+
+and call `unitrisat::triangulate(&vertices, &settings)`. API documentation is
+on [docs.rs](https://docs.rs/unitrisat), or build it locally with
+`cargo doc -p unitrisat --no-deps --open`. The same build requirements apply
+(compiler, `m4`, libclang).
+
+Licensed under [GPL-3.0-only](LICENSE). The solver crates bundle PicoSAT and
+CaDiCaL (MIT) and cddlib (GPL-2.0-or-later); their license texts ship in each
+crate's `vendor/` directory. See [CHANGELOG.md](CHANGELOG.md) for release notes
+and [CITATION.cff](CITATION.cff) for citing.

@@ -229,6 +229,12 @@ fn run_observed<const PROGRESS: bool, C: Classify>(
     let workers = rayon::current_num_threads().saturating_sub(1).max(1);
     let search = Search::new(options, classify);
     classify.register_stop(&exchange.pause);
+    // Cancellation sets the pause flag; the solver loop checks for it
+    // before resuming, since resuming clears that flag.
+    let _cancel = options
+        .cancel
+        .as_deref()
+        .map(|cancel| cancel.register(&exchange.pause));
     let (kept, generated) = std::thread::scope(|scope| {
         let _close = Close(exchange);
         let generator = std::thread::Builder::new()
@@ -290,6 +296,10 @@ fn solve<const PROGRESS: bool, C: Classify>(
         if search.deadline_passed() {
             break;
         }
+        if search.cancelled() {
+            search.interrupted.store(true, Ordering::SeqCst);
+            break;
+        }
         let previous = progress.clauses_added;
         let inserted = (|| {
             for (i, j) in exchange.take() {
@@ -310,6 +320,12 @@ fn solve<const PROGRESS: bool, C: Classify>(
         inserted?;
         // A failed pair search interrupts the solver and ends the loop here.
         exchange.resume()?;
+        // Resuming cleared the pause flag: a cancellation that raced with it
+        // is seen here, and any later one sets the flag again.
+        if search.cancelled() {
+            search.interrupted.store(true, Ordering::SeqCst);
+            break;
+        }
         #[cfg(test)]
         if let Some(barrier) = synchronize.take() {
             // Tests coordinate an actual producer pause before the first solve.

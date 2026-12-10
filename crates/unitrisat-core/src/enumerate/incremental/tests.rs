@@ -313,7 +313,7 @@ fn a_pair_search_failing_after_the_solver_finished_is_reported() {
         (late, Outcome::TimedOut),
     ];
     for backend in BACKENDS {
-        for (options, outcome) in endings {
+        for (options, outcome) in endings.clone() {
             let options = Options { backend, ..options };
             let context = format!("{backend:?} {outcome:?}");
             // With valid points, each ending is reached as expected.

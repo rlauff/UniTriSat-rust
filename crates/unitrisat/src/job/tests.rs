@@ -704,6 +704,7 @@ fn progress_skipped_regularity_tests_never_count_as_negative() {
                 keep: Keep::None,
                 max_solutions: None,
                 deadline: None,
+                cancel: None,
             };
             let regular = Counted::<_, true>::new(NeverRegular);
             let flag = Counted::<_, true>::new(Flag::new(&lattice.simplices, 4, 8).unwrap());
@@ -791,6 +792,7 @@ fn progress_live_observer_panic_cancels_and_joins_every_mode() {
                     keep: Keep::None,
                     max_solutions: None,
                     deadline: None,
+                    cancel: None,
                 };
                 let classifier = SlowFalse(AtomicU64::new(0));
                 let counted = Counted::<_, true>::new(classifier);
@@ -910,6 +912,7 @@ fn progress_failed_or_panicking_classifier_joins_without_false_rejections() {
                     keep: Keep::None,
                     max_solutions: None,
                     deadline: None,
+                    cancel: None,
                 };
                 let classify = Counted::<_, true>::new(Failure(panics));
                 let mut seen = false;

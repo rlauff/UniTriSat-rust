@@ -364,7 +364,7 @@ fn status(outcome: Outcome, limited: bool) -> Status {
         Outcome::Complete | Outcome::Found if limited => Status::RegLimit,
         Outcome::Complete | Outcome::Found => Status::Ok,
         // A lower bound, never `ok` (REVIEW.md R28).
-        Outcome::Capped | Outcome::TimedOut => Status::Capped,
+        Outcome::Capped | Outcome::TimedOut | Outcome::Cancelled => Status::Capped,
     }
 }
 
@@ -951,6 +951,7 @@ fn pipeline<const TIMED: bool, const PROGRESS: bool, T>(
         max_solutions: settings.max_solutions,
         // An unrepresentable deadline is no deadline.
         deadline: settings.timeout.and_then(|t| start.checked_add(t)),
+        cancel: None,
     };
     let width = lattice.points.columns().saturating_add(1);
     let flag = || Flag::new(&lattice.simplices, width, lattice.points.rows());

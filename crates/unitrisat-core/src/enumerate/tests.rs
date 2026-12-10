@@ -159,6 +159,7 @@ pub(super) fn all(backend: Backend) -> Options {
         keep: Keep::All,
         max_solutions: None,
         deadline: None,
+        cancel: None,
     }
 }
 
@@ -564,18 +565,26 @@ fn regular_learn_rejects_invalid_classifier_conflicts() {
         Classification {
             target: false,
             conflict: Some(vec![]),
+            regular: None,
+            flag: None,
         },
         Classification {
             target: false,
             conflict: Some(vec![1]),
+            regular: None,
+            flag: None,
         },
         Classification {
             target: false,
             conflict: Some(vec![3]),
+            regular: None,
+            flag: None,
         },
         Classification {
             target: true,
             conflict: Some(vec![0]),
+            regular: None,
+            flag: None,
         },
     ] {
         for backend in BACKENDS {
@@ -586,5 +595,88 @@ fn regular_learn_rejects_invalid_classifier_conflicts() {
                 assert!(matches!(actual, Err(EnumerateError::InvalidConflict)));
             }
         }
+    }
+}
+
+/// Cancels its handle at the `at`-th triangulation.
+struct CancelsAt {
+    cancel: Arc<Cancel>,
+    at: usize,
+    calls: AtomicUsize,
+}
+
+impl Classify for CancelsAt {
+    type Error = Infallible;
+
+    fn is_target(&self, _: &[u32]) -> Result<bool, Infallible> {
+        if self.calls.fetch_add(1, Ordering::SeqCst) + 1 == self.at {
+            self.cancel.cancel();
+        }
+        Ok(true)
+    }
+}
+
+#[test]
+fn cancellation_ends_every_mode_with_lower_bounds() {
+    let (_, p, count) = polytopes().swap_remove(2);
+    each_run(|mode, backend, threads| {
+        let context = format!("{mode:?} {backend:?} {threads}");
+        let cancel = Arc::new(Cancel::new());
+        let options = Options {
+            cancel: Some(Arc::clone(&cancel)),
+            ..all(backend)
+        };
+        let classify = CancelsAt {
+            cancel: Arc::clone(&cancel),
+            at: 3,
+            calls: AtomicUsize::new(0),
+        };
+        let result = run(&p, mode, &options, &classify).unwrap();
+        assert_eq!(result.outcome, Outcome::Cancelled, "{context}");
+        assert!(
+            (3..count).contains(&result.found),
+            "{context} {}",
+            result.found
+        );
+        assert_eq!(result.triangulations.len() as u64, result.found);
+        assert!(
+            cancel.lock().is_empty(),
+            "registrations end with the search"
+        );
+        // A handle cancelled before the search stops it before any model.
+        let result = run(&p, mode, &options, &AnyTriangulation).unwrap();
+        assert_eq!(result.outcome, Outcome::Cancelled, "{context}");
+        assert_eq!(result.found, 0, "{context}");
+        // Without cancellation the same options are complete.
+        let fresh = Options {
+            cancel: Some(Arc::new(Cancel::new())),
+            ..all(backend)
+        };
+        let result = run(&p, mode, &fresh, &AnyTriangulation).unwrap();
+        assert_eq!(
+            (result.outcome, result.found),
+            (Outcome::Complete, count),
+            "{context}"
+        );
+    });
+}
+
+#[cfg(not(windows))]
+#[test]
+fn cancellation_stops_kissat_first_searches() {
+    let p = polytope(&hypercube(2).unwrap(), Restriction::Unimodular);
+    let cancel = Arc::new(Cancel::new());
+    cancel.cancel();
+    let options = Options {
+        goal: Goal::First,
+        cancel: Some(cancel),
+        ..all(Backend::Kissat)
+    };
+    for result in [
+        serial(&p.full, &options, &AnyTriangulation),
+        parallel_split(&p.full, p.central.simplices(), &options, &AnyTriangulation),
+    ] {
+        let result = result.unwrap();
+        assert_eq!((result.outcome, result.found), (Outcome::Cancelled, 0));
     }
 }

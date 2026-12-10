@@ -29,7 +29,7 @@
 //! Vertex sets are bitmasks of `W` words, with `W` the smallest of 1, 2, 4,
 //! 8 or 16 that holds the points. Everything is exact.
 
-use crate::enumerate::Classify;
+use crate::enumerate::{Classification, Classify};
 
 /// The largest number of points [`Flag`] supports: 16 words of 64 bits.
 pub const MAX_POINTS: usize = 1024;
@@ -70,6 +70,20 @@ enum Words {
     Sixteen,
 }
 
+impl Words {
+    /// The narrowest width that holds `points` points.
+    fn for_points(points: usize) -> Result<Self, FlagError> {
+        Ok(match points.div_ceil(64) {
+            0..=1 => Self::One,
+            2 => Self::Two,
+            3..=4 => Self::Four,
+            5..=8 => Self::Eight,
+            9..=16 => Self::Sixteen,
+            _ => return Err(FlagError::TooManyPoints(points)),
+        })
+    }
+}
+
 /// The flag test for triangulations made of a fixed list of simplices. As a
 /// [`Classify`] hook, the flag triangulations are the targets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,14 +108,7 @@ impl<'a> Flag<'a> {
                 width,
             });
         }
-        let words = match points.div_ceil(64) {
-            0..=1 => Words::One,
-            2 => Words::Two,
-            3..=4 => Words::Four,
-            5..=8 => Words::Eight,
-            9..=16 => Words::Sixteen,
-            _ => return Err(FlagError::TooManyPoints(points)),
-        };
+        let words = Words::for_points(points)?;
         if let Some(&label) = labels
             .iter()
             .find(|&&l| usize::try_from(l).map_or(true, |l| l >= points))
@@ -113,6 +120,26 @@ impl<'a> Flag<'a> {
             width,
             points,
             words,
+        })
+    }
+
+    /// [`Self::new`] without the scan over every label, for callers that pass
+    /// labels known to lie below `points`, such as the output of
+    /// [`crate::lattice::simplices`] with its number of points. Constant
+    /// time. Invalid labels are not undefined behaviour: later calls then
+    /// fail with an error.
+    pub fn new_trusted(labels: &'a [u32], width: usize, points: usize) -> Result<Self, FlagError> {
+        if width == 0 || !labels.len().is_multiple_of(width) {
+            return Err(FlagError::Shape {
+                labels: labels.len(),
+                width,
+            });
+        }
+        Ok(Self {
+            labels,
+            width,
+            points,
+            words: Words::for_points(points)?,
         })
     }
 
@@ -215,6 +242,14 @@ impl Classify for Flag<'_> {
 
     fn is_target(&self, simplices: &[u32]) -> Result<bool, FlagError> {
         self.is_flag(simplices)
+    }
+
+    fn classify(&self, simplices: &[u32]) -> Result<Classification, FlagError> {
+        let flag = self.is_flag(simplices)?;
+        Ok(Classification {
+            flag: Some(flag),
+            ..Classification::from(flag)
+        })
     }
 }
 

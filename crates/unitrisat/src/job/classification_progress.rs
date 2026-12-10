@@ -350,6 +350,7 @@ mod tests {
                         keep: Keep::None,
                         max_solutions: None,
                         deadline: None,
+                        cancel: None,
                     };
                     let result = formula
                         .search::<true, _>(

@@ -103,6 +103,19 @@ pub struct Regularity<'a> {
 /// coefficients, increasing columns.
 type Row = Vec<(u32, Integer)>;
 
+/// The wall system of one triangulation.
+struct System {
+    /// The LP column of each point, `u32::MAX` for points that are not
+    /// vertices of the triangulation.
+    column: Vec<u32>,
+    /// Number of columns: the vertices of the triangulation.
+    columns: u32,
+    /// The distinct wall inequalities; empty for at most one simplex.
+    rows: Vec<Row>,
+    /// The two simplices of the wall of each row.
+    sources: Vec<[u32; 2]>,
+}
+
 impl<'a> Regularity<'a> {
     /// The test for triangulations made of `simplices` (`d + 1` increasing
     /// zero-based labels of `points` per simplex, as returned by
@@ -150,6 +163,21 @@ impl<'a> Regularity<'a> {
         })
     }
 
+    /// [`Self::new`] without its validation scan over every simplex label and
+    /// face list, for callers that pass the output of
+    /// [`crate::lattice::simplices`] and [`crate::lattice::faces`] for the
+    /// same `points` unchanged. Constant time. Inconsistent input is not
+    /// undefined behaviour: later calls then fail with an error.
+    pub fn new_trusted(points: &'a Matrix, simplices: &'a [u32], faces: &'a Faces) -> Self {
+        Self {
+            points,
+            simplices,
+            faces,
+            d: points.columns(),
+            learn: false,
+        }
+    }
+
     /// Enables exact conflict extraction after a nonregularity result.
     /// Regular candidates use the same single feasibility LP as before.
     /// [`Classify::classify`] returns a per-call certificate-derived conflict;
@@ -194,13 +222,88 @@ impl<'a> Regularity<'a> {
         Ok(self.evaluate(triangulation, false)?.target)
     }
 
+    /// A classification that records only regularity.
+    fn regular(regular: bool) -> Classification {
+        Classification {
+            regular: Some(regular),
+            ..Classification::from(regular)
+        }
+    }
+
     fn evaluate(&self, triangulation: &[u32], learn: bool) -> Result<Classification, RegularError> {
         if triangulation.len() <= 1 {
             for &s in triangulation {
                 self.simplex(s)?;
             }
-            return Ok(true.into());
+            return Ok(Self::regular(true));
         }
+        let System {
+            rows,
+            columns,
+            sources,
+            ..
+        } = self.system(triangulation)?;
+        if rows.is_empty() {
+            return Ok(Self::regular(true));
+        }
+        let target = cone_point(&rows, columns)?.is_some();
+        let conflict = if !target && learn {
+            nonregular_conflict(&rows, columns, &sources, MAX_CERTIFICATE_CELLS)?
+        } else {
+            None
+        };
+        Ok(Classification {
+            target,
+            conflict,
+            regular: Some(target),
+            flag: None,
+        })
+    }
+
+    /// Heights that induce the triangulation `triangulation` (indices into
+    /// the simplices) as the lower hull of its lifted vertices, or `None` if
+    /// it is not regular. Each height is paired with its point label, in
+    /// increasing label order; points that are not vertices of the
+    /// triangulation have none. Runs the same single exact LP as
+    /// [`Self::is_regular`] and returns its verified feasible point.
+    pub fn witness(
+        &self,
+        triangulation: &[u32],
+    ) -> Result<Option<Vec<(u32, Rational)>>, RegularError> {
+        let system = self.system(triangulation)?;
+        let point = if system.rows.is_empty() {
+            // At most one simplex: every height vector induces it.
+            let columns = usize::try_from(system.columns).map_err(|_| RegularError::Internal)?;
+            vec![Rational::new(); columns]
+        } else {
+            match cone_point(&system.rows, system.columns)? {
+                Some(point) => point,
+                None => return Ok(None),
+            }
+        };
+        // The walls are oriented so that `λ_q` has the sign `(-1)^d`: the
+        // cone's points are lower-hull heights in even dimension and
+        // upper-hull heights in odd dimension.
+        let negate = !self.d.is_multiple_of(2);
+        let mut heights = Vec::with_capacity(point.len());
+        for (label, &column) in (0_u32..).zip(&system.column) {
+            if column != u32::MAX {
+                let mut height = usize::try_from(column)
+                    .ok()
+                    .and_then(|c| point.get(c))
+                    .ok_or(RegularError::Internal)?
+                    .clone();
+                if negate {
+                    height.neg_assign();
+                }
+                heights.push((label, height));
+            }
+        }
+        Ok(Some(heights))
+    }
+
+    /// The columns and distinct wall inequalities of `triangulation`.
+    fn system(&self, triangulation: &[u32]) -> Result<System, RegularError> {
         // Columns: the vertices, numbered by first appearance (as Julia's
         // `standardize_input` does).
         let mut column = vec![u32::MAX; self.points.rows()];
@@ -217,6 +320,9 @@ impl<'a> Regularity<'a> {
                     *entry = columns;
                     columns = columns.checked_add(1).ok_or(RegularError::Internal)?;
                 }
+            }
+            if triangulation.len() <= 1 {
+                break;
             }
             let faces = self
                 .faces
@@ -239,21 +345,17 @@ impl<'a> Regularity<'a> {
                 [] => return Err(RegularError::Internal),
             }
         }
-        if walls.is_empty() {
-            return Ok(true.into());
-        }
         // Equal inequalities need only one activating pair. Sorting the pair
         // as a tie-breaker makes its choice deterministic.
         walls.sort_unstable();
         walls.dedup_by(|a, b| a.0 == b.0);
         let (rows, sources): (Vec<Row>, Vec<[u32; 2]>) = walls.into_iter().unzip();
-        let target = cone_is_nonempty(&rows, columns)?;
-        let conflict = if !target && learn {
-            nonregular_conflict(&rows, columns, &sources, MAX_CERTIFICATE_CELLS)?
-        } else {
-            None
-        };
-        Ok(Classification { target, conflict })
+        Ok(System {
+            column,
+            columns,
+            rows,
+            sources,
+        })
     }
 
     /// The normalized wall inequality between `s1 = F + {p}` and
@@ -323,10 +425,10 @@ impl<'a> Regularity<'a> {
     }
 }
 
-/// Whether `{w : row · w >= 1 for every row}` is nonempty, by cddlib's
-/// exact LP with a zero objective. A feasible point is checked against
-/// every row.
-fn cone_is_nonempty(rows: &[Row], columns: u32) -> Result<bool, RegularError> {
+/// A point of `{w : row · w >= 1 for every row}`, or `None` if it is empty,
+/// by cddlib's exact LP with a zero objective. A feasible point is checked
+/// against every row.
+fn cone_point(rows: &[Row], columns: u32) -> Result<Option<Vec<Rational>>, RegularError> {
     let width = usize::try_from(columns)
         .ok()
         .and_then(|c| c.checked_add(1))
@@ -360,9 +462,9 @@ fn cone_is_nonempty(rows: &[Row], columns: u32) -> Result<bool, RegularError> {
                     return Err(RegularError::Certificate);
                 }
             }
-            Ok(true)
+            Ok(Some(solution.point))
         }
-        LpStatus::Inconsistent | LpStatus::StructurallyInconsistent => Ok(false),
+        LpStatus::Inconsistent | LpStatus::StructurallyInconsistent => Ok(None),
         status => Err(RegularError::Status(status)),
     }
 }

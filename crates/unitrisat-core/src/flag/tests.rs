@@ -260,6 +260,7 @@ fn enumerate_with_flag(
         keep,
         max_solutions: None,
         deadline: None,
+        cancel: None,
     };
     let all = enumerate::serial(&cnf, &options(Keep::All), &enumerate::AnyTriangulation).unwrap();
     assert_eq!(all.outcome, Outcome::Complete);
@@ -346,6 +347,7 @@ fn parallel_split_counts_the_same() {
         keep: Keep::None,
         max_solutions: None,
         deadline: None,
+        cancel: None,
     };
     let serial = enumerate::serial(&cnf, &options, &flag).unwrap();
     let pool = rayon::ThreadPoolBuilder::new()

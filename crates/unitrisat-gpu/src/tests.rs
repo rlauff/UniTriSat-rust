@@ -154,6 +154,7 @@ fn real_cuda_incremental_both_solvers() {
             keep: enumerate::Keep::None,
             max_solutions: None,
             deadline: None,
+            cancel: None,
         };
         let calls = std::sync::atomic::AtomicUsize::new(0);
         let result = enumerate::incremental_with_pairs(

@@ -172,9 +172,13 @@ impl<R: Classify, F: Classify<Error = FlagError>> Classify for Quadratic<'_, R, 
             bump(&self.flags);
             bump(&self.tests);
         } else if self.flag_only || !self.claim_undecided_test() {
-            return Ok(false.into());
+            // The regularity test is skipped: regularity stays unknown.
+            return Ok(Classification {
+                flag: Some(false),
+                ..Classification::from(false)
+            });
         }
-        let mut regular = self
+        let regular = self
             .regular
             .classify(simplices)
             .map_err(QuadraticError::Regular)?;
@@ -184,8 +188,12 @@ impl<R: Classify, F: Classify<Error = FlagError>> Classify for Quadratic<'_, R, 
                 bump(&self.quadratics);
             }
         }
-        regular.target &= flag;
-        Ok(regular)
+        Ok(Classification {
+            target: regular.target && flag,
+            conflict: regular.conflict,
+            regular: Some(regular.target),
+            flag: Some(flag),
+        })
     }
 }
 

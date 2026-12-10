@@ -75,6 +75,7 @@ fn options(backend: Backend, keep: Keep) -> Options {
         keep,
         max_solutions: None,
         deadline: None,
+        cancel: None,
     }
 }
 

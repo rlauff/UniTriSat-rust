@@ -418,3 +418,85 @@ fn flag_sat_validates_labels_and_handles_sparse_and_unsorted_vertices() {
     );
     assert!(sparse.is_empty(), "one facet always gives a flag complex");
 }
+
+#[test]
+fn symmetry_lex_constraints_preserve_geometric_orbit_representatives() {
+    for vertices in [hypercube(2).unwrap(), hypercube(3).unwrap()] {
+        for restriction in [Restriction::Unimodular, Restriction::Nondegenerate] {
+            let p = Pipeline::new(&vertices, restriction);
+            let symmetries =
+                crate::symmetry::detect(&p.points, &p.labels, p.points.columns() + 1).unwrap();
+            assert!(!symmetries.is_empty());
+            for base in [p.formula().unwrap(), p.reduced().unwrap()] {
+                for flag in [false, true] {
+                    let base = if flag {
+                        with_flag(
+                            base.clone(),
+                            &p.labels,
+                            p.points.columns() + 1,
+                            p.points.rows(),
+                        )
+                        .unwrap()
+                    } else {
+                        base.clone()
+                    };
+                    let original = primary_models(&base);
+                    let reduced = with_symmetries(base, &symmetries).unwrap();
+                    let actual = primary_models(&reduced);
+                    let expected: BTreeSet<_> = original
+                        .iter()
+                        .filter(|model| {
+                            symmetries.comparisons.iter().all(|pairs| {
+                                let a: Vec<_> =
+                                    pairs.iter().map(|&(a, _)| model.contains(&a)).collect();
+                                let b: Vec<_> =
+                                    pairs.iter().map(|&(_, b)| model.contains(&b)).collect();
+                                a <= b
+                            })
+                        })
+                        .cloned()
+                        .collect();
+                    assert_eq!(actual, expected);
+                    assert!(!actual.is_empty());
+                    assert!(actual.len() < original.len());
+                    // Every full transformation maps models to models, even
+                    // for the generic-point reduced formula and flag clauses.
+                    for model in &original {
+                        for pairs in &symmetries.comparisons {
+                            let mut image: Vec<_> = model
+                                .iter()
+                                .map(|&simplex| {
+                                    pairs
+                                        .iter()
+                                        .find(|&&(a, _)| a == simplex)
+                                        .map_or(simplex, |&(_, b)| b)
+                                })
+                                .collect();
+                            image.sort_unstable();
+                            assert!(original.contains(&image));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn primary_models(cnf: &Cnf) -> BTreeSet<Vec<u32>> {
+    let mut solver = Solver::new(Backend::PicoSat, cnf.variables() as usize).unwrap();
+    for clause in cnf.iter() {
+        solver.add_clause(clause).unwrap();
+    }
+    let mut found = BTreeSet::new();
+    let mut model = Vec::new();
+    while solver.solve(&[], &Control::default()).unwrap() == Status::Sat {
+        solver
+            .model_prefix(cnf.simplex_variables(), &mut model)
+            .unwrap();
+        solver.block(&model).unwrap();
+        // Solver models use one-based variable IDs; geometric simplex IDs
+        // and symmetry actions are zero-based. Block before converting.
+        assert!(found.insert(model.iter().map(|&variable| variable - 1).collect()));
+    }
+    found
+}

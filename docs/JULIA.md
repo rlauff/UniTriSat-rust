@@ -50,7 +50,9 @@ the exact returned simplex coordinates.
 
 Rust always performs exact full-dimensional projection. `validate` was unused
 by the old public implementation; input and arithmetic checks remain active.
-`flag_SAT=true` is retired, and `use_normaliz=true` emits a deprecation warning
+`flag_SAT=true` (which requires `flag_triangulation=true`, as in the original
+package) adds Rust's SAT flag encoding, so the search visits only flag
+triangulations; see [FLAG_SAT.md](FLAG_SAT.md). `use_normaliz=true` emits a deprecation warning
 and uses Rust; the Rust lattice pipeline uses exact cdd arithmetic. Stage allocation
 counts are unavailable (`alloc_bytes == -1`), not zero. Run time includes bridge
 and plotting overhead; individual stage timings measure the Rust worker.

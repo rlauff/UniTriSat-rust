@@ -30,12 +30,16 @@
 //! solver has finished are not needed: every model of the reduced formula
 //! is a triangulation.
 //!
-//! Flow control follows Julia: at most 1,000,000 clauses wait (workers
-//! block beyond that), a pause needs 500,000 waiting clauses or the end of
-//! the pair search, the solver's minimum slice starts at 0.5 s and grows by
-//! half per pause up to 10 s, and after 20,000,000 added clauses the pair
-//! search stops and the solver runs on what it has. Julia's chunking of rows
-//! into channel messages is not needed: rows go into one shared buffer.
+//! Flow control keeps at most 1,000,000 pairs in the shared waiting buffer;
+//! workers block when it fills, including partway through a row. The pause
+//! threshold starts at 500,000 waiting clauses and doubles, saturating at
+//! `usize::MAX`, after each actual solver interruption. A full buffer or the
+//! end of the pair search also makes a nonempty batch due, so a threshold
+//! larger than the buffer cannot stall the producers. Each pause still waits
+//! for the solver's minimum slice: initially 0.5 s, doubling per actual
+//! interruption up to 10 s. SAT returns and ordinary drains do not raise either
+//! bar. There is no lifetime limit on clauses added: all pairs are considered
+//! unless the solver search ends first.
 
 use super::{Classify, EnumResult, EnumerateError, Enumeration, Options, Search};
 use crate::cnf::Cnf;
@@ -53,26 +57,21 @@ use std::{
 /// Flow-control settings of [`Exchange`].
 #[derive(Clone, Copy, Debug)]
 struct Tuning {
-    /// Waiting clauses that justify pausing the solver (Julia's
-    /// `SOLVER_UPDATE_THRESHOLD`).
+    /// Initial waiting clauses that justify pausing the solver.
     pause_threshold: usize,
     /// Waiting clauses beyond which workers block (Julia's
     /// `BUFFER_HARD_CAP`).
     buffer_cap: usize,
-    /// Clauses added in all, after which the pair search stops (Julia's
-    /// `MAX_INJECTED_CLAUSES`).
-    max_injected: usize,
     /// First minimum time between two pauses.
     slice_initial: Duration,
     /// Longest minimum time between two pauses.
     slice_max: Duration,
 }
 
-/// Julia's settings.
+/// Initial thresholds and fixed resource bounds.
 const TUNING: Tuning = Tuning {
     pause_threshold: 500_000,
     buffer_cap: 1_000_000,
-    max_injected: 20_000_000,
     slice_initial: Duration::from_millis(500),
     slice_max: Duration::from_secs(10),
 };
@@ -366,8 +365,7 @@ enum Generation {
 struct Pending {
     /// Intersecting pairs waiting to be added.
     pairs: Vec<(u32, u32)>,
-    /// No more pairs are wanted: the search is over, or the clause budget
-    /// is spent.
+    /// No more pairs are wanted: the solver search is over.
     closed: bool,
     generation: Generation,
     /// The solver is running.
@@ -376,7 +374,10 @@ struct Pending {
     resumed: Instant,
     /// The solver's current minimum time between pauses.
     slice: Duration,
+    /// Waiting clauses that justify the next pause.
+    pause_threshold: usize,
     /// Pairs taken for the solver so far.
+    #[cfg(test)]
     injected: usize,
     /// Pauses so far.
     #[cfg(test)]
@@ -400,7 +401,8 @@ struct Exchange<'a> {
 }
 
 impl Exchange<'_> {
-    fn new(tuning: Tuning) -> Self {
+    fn new(mut tuning: Tuning) -> Self {
+        tuning.buffer_cap = tuning.buffer_cap.max(1);
         Self {
             source: &intersect::stream_pairs,
             tuning,
@@ -411,6 +413,8 @@ impl Exchange<'_> {
                 solving: false,
                 resumed: Instant::now(),
                 slice: tuning.slice_initial,
+                pause_threshold: tuning.pause_threshold,
+                #[cfg(test)]
                 injected: 0,
                 #[cfg(test)]
                 pauses: 0,
@@ -452,7 +456,8 @@ impl Exchange<'_> {
     /// how long until the slice is over, if that is what a pause waits for.
     fn request_pause(&self, pending: &Pending) -> Option<Duration> {
         let finished = !matches!(pending.generation, Generation::Running);
-        let due = pending.pairs.len() >= self.tuning.pause_threshold
+        let due = pending.pairs.len() >= pending.pause_threshold
+            || pending.pairs.len() >= self.tuning.buffer_cap
             || (finished && !pending.pairs.is_empty());
         if !due || !pending.solving {
             // The solver loop adds the waiting pairs before it resumes.
@@ -508,34 +513,36 @@ impl Exchange<'_> {
         result
     }
 
-    /// Adds one row of pairs; blocks while too many are waiting. Returns
-    /// whether more pairs are wanted.
-    fn offer(&self, row: &[(u32, u32)]) -> bool {
+    /// Adds one row in chunks that fit the bounded shared buffer. Blocks
+    /// while it is full, preserving the remaining row until room is available.
+    /// Returns whether more pairs are wanted.
+    fn offer(&self, mut row: &[(u32, u32)]) -> bool {
         let mut pending = self.lock();
-        if pending.closed {
-            return false;
-        }
-        pending.pairs.extend_from_slice(row);
         loop {
+            if pending.closed {
+                return false;
+            }
+            let room = self.tuning.buffer_cap.saturating_sub(pending.pairs.len());
+            let (chunk, remaining) = row.split_at_checked(room).unwrap_or((row, &[]));
+            pending.pairs.extend_from_slice(chunk);
+            row = remaining;
             let limit = self.request_pause(&pending);
-            if pending.closed || pending.pairs.len() < self.tuning.buffer_cap {
-                return !pending.closed;
+            if row.is_empty() && pending.pairs.len() < self.tuning.buffer_cap {
+                return true;
             }
             pending = self.wait(pending, limit);
         }
     }
 
-    /// The waiting pairs, within the clause budget. Spending the budget
-    /// closes the pair search.
+    /// Takes every waiting pair. Only ending the solver search closes the
+    /// exchange; repeated batches never exhaust a lifetime clause budget.
     fn take(&self) -> Vec<(u32, u32)> {
         let mut pending = self.lock();
-        let mut pairs = std::mem::take(&mut pending.pairs);
-        let room = self.tuning.max_injected.saturating_sub(pending.injected);
-        if pairs.len() >= room {
-            pairs.truncate(room);
-            pending.closed = true;
+        let pairs = std::mem::take(&mut pending.pairs);
+        #[cfg(test)]
+        {
+            pending.injected = pending.injected.saturating_add(pairs.len());
         }
-        pending.injected = pending.injected.saturating_add(pairs.len());
         self.changed.notify_all();
         pairs
     }
@@ -561,9 +568,8 @@ impl Exchange<'_> {
         let mut pending = self.lock();
         pending.solving = false;
         if paused {
-            let longer = pending.slice.saturating_mul(3).checked_div(2);
-            let max = self.tuning.slice_max;
-            pending.slice = longer.unwrap_or(max).min(max);
+            pending.pause_threshold = pending.pause_threshold.saturating_mul(2);
+            pending.slice = pending.slice.saturating_mul(2).min(self.tuning.slice_max);
             #[cfg(test)]
             {
                 pending.pauses = pending.pauses.saturating_add(1);

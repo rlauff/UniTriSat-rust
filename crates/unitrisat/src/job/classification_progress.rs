@@ -327,7 +327,15 @@ mod tests {
         let lattice =
             Lattice::new::<false>(&vertices, Restriction::Unimodular, false, &mut |_| {}).unwrap();
         for mode in [Mode::Serial, Mode::Split, Mode::Incremental] {
-            let formula = Formula::new(&lattice, mode, IntersectionBackend::Cpu, false).unwrap();
+            let formula = Formula::new(
+                &lattice,
+                mode,
+                IntersectionBackend::Cpu,
+                false,
+                false,
+                false,
+            )
+            .unwrap();
             for backend in [Backend::PicoSat, Backend::Cadical] {
                 for _ in 0..3 {
                     let classify = Counted::<_, true>::new(NativeRegular {

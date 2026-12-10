@@ -46,3 +46,4 @@ pub mod output;
 pub mod quadratic;
 pub mod regular;
 pub mod solve;
+pub mod symmetry;

@@ -35,6 +35,8 @@ fn direct_help_lists_flags_and_no_commands_or_dataset_paths() {
         "--regular-learn",
         "--flag",
         "--flag-sat",
+        "--flag-carrier",
+        "--break-symmetries",
         "--all",
         "--checkpoint",
         "--terminal-output",
@@ -465,6 +467,7 @@ fn snapshot_inherits_settings_and_explicit_defaults_clear_saved_values() {
         "--regular-learn",
         "--flag",
         "--flag-sat",
+        "--break-symmetries",
         "--solver=cadical",
         "--mode=incremental",
         "--backend=gpu",
@@ -502,6 +505,7 @@ fn snapshot_inherits_settings_and_explicit_defaults_clear_saved_values() {
         "--regular-learn=false",
         "--flag-triangulation=false",
         "--flag-sat=false",
+        "--break-symmetries=false",
         "--solver=picosat",
         "--mode=serial",
         "--intersection-backend=cpu",
@@ -1244,4 +1248,304 @@ fn resumed_runs_append_printed_triangulations_and_old_snapshots_load() {
     let (result, _, _) = run(&input, &["--out", input.to_str().unwrap()]);
     assert!(result.is_err());
     assert_eq!(fs::read_to_string(&input).unwrap(), TRIANGLE.repeat(2));
+}
+
+#[test]
+fn symmetry_breaking_parses_and_warns_even_with_quiet_output() {
+    assert!(!parse(&["input"]).unwrap().search.break_symmetries);
+    assert!(
+        parse(&["input", "--break-symmetries"])
+            .unwrap()
+            .search
+            .break_symmetries
+    );
+    assert!(
+        !parse(&["input", "--break-symmetries=false"])
+            .unwrap()
+            .search
+            .break_symmetries
+    );
+    let tree = tempfile::tempdir().unwrap();
+    let input = tree.path().join("points");
+    fs::write(&input, "[[0,0],[1,0],[1,1],[0,1]]\n").unwrap();
+    let (first, _, warning) = run(&input, &["--break-symmetries", "--terminal-output=none"]);
+    assert_eq!(first.unwrap().triangulatable, 1);
+    assert!(
+        warning.contains("preserves requested existence conclusions"),
+        "{warning}"
+    );
+    assert!(warning.contains("observed lower bounds"), "{warning}");
+    assert!(warning.contains("not exact orbit counts"), "{warning}");
+    let (all, out, warning) = run(
+        &input,
+        &[
+            "--break-symmetries",
+            "--all",
+            "--terminal-output=none",
+            "--output-format=tsv",
+        ],
+    );
+    assert_eq!(all.unwrap().triangulatable, 1);
+    assert_eq!(out.lines().find_map(Row::parse).unwrap().triangulations, 2);
+    assert!(warning.contains("ignored with --all"), "{warning}");
+    assert!(!warning.contains("observed lower bounds"), "{warning}");
+}
+
+#[test]
+fn resumed_symmetry_override_preserves_the_query_and_completed_rows() {
+    let tree = tempfile::tempdir().unwrap();
+    let input = tree.path().join("points");
+    let checkpoint = tree.path().join("snapshot");
+    fs::write(&input, TRIANGLE.repeat(2)).unwrap();
+    let session = Session::open(
+        Some(&input),
+        None,
+        Some(&checkpoint),
+        Some(Settings::default()),
+    )
+    .unwrap();
+    let old = Row {
+        index: 1,
+        status: Status::Ok,
+        triangulations: 1,
+        regular: 0,
+        flag: 0,
+        quadratic: 0,
+        seconds: 0.125,
+    };
+    session.begin(1).unwrap();
+    session.finish(old).unwrap();
+    session.save().unwrap();
+    let changed = parse(&[checkpoint.to_str().unwrap(), "--break-symmetries"]).unwrap();
+    let resumed =
+        Session::open_positional(&checkpoint, None, |s, r| changed.resolve(s, r)).unwrap();
+    assert!(resumed.settings().break_symmetries);
+    assert_eq!(resumed.completed(1).unwrap(), Some(old));
+    assert!(
+        !resumed
+            .warnings()
+            .iter()
+            .any(|w| w.contains("mixes different requests"))
+    );
+    resumed.save().unwrap();
+    let inherited = parse(&[checkpoint.to_str().unwrap()]).unwrap();
+    let restored =
+        Session::open_positional(&checkpoint, None, |s, r| inherited.resolve(s, r)).unwrap();
+    assert!(restored.settings().break_symmetries);
+    let disabled = parse(&[checkpoint.to_str().unwrap(), "--break-symmetries=false"]).unwrap();
+    let restored =
+        Session::open_positional(&checkpoint, None, |s, r| disabled.resolve(s, r)).unwrap();
+    assert!(!restored.settings().break_symmetries);
+    assert_eq!(restored.completed(1).unwrap(), Some(old));
+    assert!(
+        !restored
+            .warnings()
+            .iter()
+            .any(|w| w.contains("mixes different requests"))
+    );
+}
+
+#[test]
+fn flag_carrier_parsing_requires_supported_solver_and_unimodular_simplices() {
+    assert!(!parse(&["input"]).unwrap().search.flag_carrier);
+    let parsed = parse(&["input", "--flag-carrier"]).unwrap();
+    assert!(parsed.search.flag_carrier);
+    assert!(!parsed.search.flag);
+    assert!(
+        parsed
+            .search
+            .settings(Mode::Serial, Solver::Picosat)
+            .checks_flag()
+    );
+    assert!(
+        !parse(&["input", "--flag-carrier=false"])
+            .unwrap()
+            .search
+            .flag_carrier
+    );
+    assert!(
+        parse(&[
+            "input",
+            "--flag-carrier",
+            "--flag-sat",
+            "--regular",
+            "--all"
+        ])
+        .is_ok()
+    );
+    assert!(parse(&["input", "--flag-carrier", "--simplices=nondegenerate"]).is_err());
+    assert!(parse(&["input", "--flag-carrier", "--solver=kissat"]).is_err());
+    assert!(
+        parse(&[
+            "input",
+            "--flag-carrier",
+            "--regular",
+            "--max-regularity-tests=1"
+        ])
+        .is_ok()
+    );
+    assert!(parse(&["input", "--flag-carrier", "--max-regularity-tests=1"]).is_err());
+}
+
+#[test]
+fn flag_carrier_outputs_measured_flag_counts_in_every_mode() {
+    let tree = tempfile::tempdir().unwrap();
+    let input = tree.path().join("square");
+    fs::write(&input, "[[0,0],[1,0],[1,1],[0,1]]\n").unwrap();
+    for mode in ["--mode=serial", "--mode=split", "--mode=incremental"] {
+        for regular in ["--regular=false", "--regular"] {
+            let (result, out, err) = run(
+                &input,
+                &[
+                    "--flag-carrier",
+                    "--all",
+                    regular,
+                    mode,
+                    "--terminal-output=initial,final",
+                ],
+            );
+            let result = result.unwrap();
+            assert_eq!(result.flag, 1);
+            assert_eq!(result.quadratic, u64::from(regular == "--regular"));
+            assert!(err.is_empty(), "{err}");
+            assert!(out.contains("carrier SAT + exact check"));
+            assert_eq!(summary_value(&out, "Triangulatable:"), None);
+            assert_eq!(summary_value(&out, "Regularly Triangulatable:"), None);
+            assert_eq!(summary_value(&out, "Flag Triangulatable:"), Some("1"));
+            assert_eq!(
+                summary_value(&out, "Average targets found/input:"),
+                Some("2.00 (observed)")
+            );
+            let (_, tsv, err) = run(
+                &input,
+                &[
+                    "--flag-carrier",
+                    "--all",
+                    regular,
+                    mode,
+                    "--output-format=tsv",
+                    "--terminal-output=none",
+                ],
+            );
+            assert!(err.is_empty(), "{err}");
+            assert!(!tsv.contains("n_triangulations"));
+            assert!(!tsv.contains("n_regular"));
+            let columns = tsv.lines().nth(1).unwrap().split('\t').collect::<Vec<_>>();
+            assert_eq!(columns[2], "2");
+            assert_eq!(columns.len(), if regular == "--regular" { 5 } else { 4 });
+            if regular == "--regular" {
+                assert_eq!(columns[3], "2");
+            }
+        }
+    }
+}
+
+#[test]
+fn flag_carrier_rejected_models_prove_only_no_flag_target() {
+    let tree = tempfile::tempdir().unwrap();
+    let input = tree.path().join("nonflag");
+    // Its unimodular star has a missing four-vertex face, beyond levels 2/3.
+    fs::write(&input, "[[0,0,0],[1,0,0],[0,1,0],[0,0,1],[-1,-1,-1]]\n").unwrap();
+    for parallel in ["--parallel=0", "--parallel=2"] {
+        let (_, out, err) = run(
+            &input,
+            &[
+                "--flag-carrier",
+                "--regular",
+                "--all",
+                "--max-regularity-tests=1",
+                parallel,
+                "--terminal-output=running,final",
+            ],
+        );
+        assert!(err.is_empty(), "{err}");
+        assert_eq!(
+            summary_value(&out, "No unimodular flag triangulation:"),
+            Some("1")
+        );
+        assert_eq!(summary_value(&out, "No unimodular triangulation:"), None);
+        assert_eq!(summary_value(&out, "Unknown / incomplete:"), None);
+        assert_eq!(summary_value(&out, "Flag Triangulatable:"), Some("0"));
+        assert_eq!(summary_value(&out, "Quadratic Triangulatable:"), Some("0"));
+        assert!(!out.contains("reglimit"));
+        if parallel == "--parallel=0" {
+            assert_eq!(summary_value(&out, "Non-flag triangulations:"), Some("1"));
+        } else {
+            assert!(out.contains("NF=1"), "{out}");
+        }
+    }
+}
+
+#[test]
+fn resumed_flag_carrier_inherits_overrides_and_marks_changed_request() {
+    let tree = tempfile::tempdir().unwrap();
+    let input = tree.path().join("points");
+    let checkpoint = tree.path().join("snapshot");
+    fs::write(&input, TRIANGLE.repeat(2)).unwrap();
+    let session = Session::open(
+        Some(&input),
+        None,
+        Some(&checkpoint),
+        Some(Settings::default()),
+    )
+    .unwrap();
+    let old = Row {
+        index: 1,
+        status: Status::Ok,
+        triangulations: 1,
+        regular: 0,
+        flag: 0,
+        quadratic: 0,
+        seconds: 0.125,
+    };
+    session.begin(1).unwrap();
+    session.finish(old).unwrap();
+    session.save().unwrap();
+    let changed = parse(&[checkpoint.to_str().unwrap(), "--flag-carrier"]).unwrap();
+    let resumed =
+        Session::open_positional(&checkpoint, None, |s, r| changed.resolve(s, r)).unwrap();
+    assert!(resumed.settings().flag_carrier);
+    assert_eq!(resumed.completed(1).unwrap(), Some(old));
+    assert!(
+        resumed
+            .warnings()
+            .iter()
+            .any(|w| w.contains("--flag-carrier") && w.contains("almost never"))
+    );
+    assert!(
+        resumed
+            .warnings()
+            .iter()
+            .any(|w| w.contains("mixes different requests"))
+    );
+    resumed.save().unwrap();
+    let inherited = parse(&[checkpoint.to_str().unwrap()]).unwrap();
+    let restored =
+        Session::open_positional(&checkpoint, None, |s, r| inherited.resolve(s, r)).unwrap();
+    assert!(restored.settings().flag_carrier);
+    let (_, output, warning) = run(
+        &checkpoint,
+        &["--output-format=tsv", "--terminal-output=none"],
+    );
+    assert!(
+        output
+            .lines()
+            .any(|line| line.starts_with("1\thistorical\t?\t")),
+        "{output}"
+    );
+    assert!(warning.contains("mixes different requests"));
+    let disabled = parse(&[checkpoint.to_str().unwrap(), "--flag-carrier=false"]).unwrap();
+    let restored =
+        Session::open_positional(&checkpoint, None, |s, r| disabled.resolve(s, r)).unwrap();
+    assert!(!restored.settings().flag_carrier);
+    assert!(
+        !restored
+            .warnings()
+            .iter()
+            .any(|w| w.contains("mixes different requests"))
+    );
+    for incompatible in ["--simplices=nondegenerate", "--solver=kissat"] {
+        let changed = parse(&[checkpoint.to_str().unwrap(), incompatible]).unwrap();
+        assert!(Session::open_positional(&checkpoint, None, |s, r| changed.resolve(s, r)).is_err());
+    }
 }

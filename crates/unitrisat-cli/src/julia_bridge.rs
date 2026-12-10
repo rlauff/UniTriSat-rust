@@ -95,6 +95,10 @@ struct RequestSettings {
     unimodular: bool,
     regular: bool,
     flag: bool,
+    /// Julia's `flag_SAT`: encode flagness in SAT. Optional so that requests
+    /// from adapters predating this field remain valid protocol-1 requests.
+    #[serde(default)]
+    flag_sat: bool,
     find_all: bool,
     keep: Retention,
     solver: Solver,
@@ -142,6 +146,11 @@ fn cap(text: Option<&str>) -> Result<Option<NonZeroU64>, BridgeError> {
 
 impl RequestSettings {
     fn settings(&self) -> Result<(Settings, Keep), BridgeError> {
+        if self.flag_sat && !self.flag {
+            // The original Julia implementation adds the SAT flag clauses only
+            // alongside its per-triangulation flag check.
+            return Err(invalid("flag_SAT=true requires flag_triangulation=true"));
+        }
         Ok((
             Settings {
                 intersection_backend: match self.backend {
@@ -171,7 +180,9 @@ impl RequestSettings {
                 regular: self.regular,
                 regular_learn: false,
                 flag: self.flag,
-                flag_sat: false,
+                flag_sat: self.flag_sat,
+                flag_carrier: false,
+                break_symmetries: false,
                 max_solutions: cap(self.max_solutions.as_deref())?,
                 max_regularity_tests: cap(self.max_regularity_tests.as_deref())?,
                 timeout: None,
@@ -378,6 +389,42 @@ mod tests {
 
     fn request() -> serde_json::Value {
         json!({"protocol":1,"threads":1,"input":{"kind":"matrices","matrices":[[["0","0"],["1","0"],["0","1"]]]},"settings":{"backend":"cpu","unimodular":true,"regular":false,"flag":false,"find_all":true,"keep":"all","solver":"picosat","mode":"serial","max_solutions":null,"max_regularity_tests":null}})
+    }
+
+    #[test]
+    fn flag_sat_restricts_the_search_to_flag_triangulations() {
+        let cube = json!([[
+            ["0", "0", "0"],
+            ["1", "0", "0"],
+            ["0", "1", "0"],
+            ["1", "1", "0"],
+            ["0", "0", "1"],
+            ["1", "0", "1"],
+            ["0", "1", "1"],
+            ["1", "1", "1"]
+        ]]);
+        let counts = |flag_sat: Option<bool>| {
+            let mut value = request();
+            value["input"]["matrices"] = cube.clone();
+            value["settings"]["flag"] = json!(true);
+            value["settings"]["keep"] = json!("none");
+            if let Some(flag_sat) = flag_sat {
+                value["settings"]["flag_sat"] = json!(flag_sat);
+            }
+            let response = execute(serde_json::from_value(value).unwrap()).unwrap();
+            let counts = &response.results[0].counts;
+            (counts.triangulations.clone(), counts.flag.clone())
+        };
+        // Requests without the optional field keep the per-triangulation check.
+        assert_eq!(counts(None), ("72".into(), "64".into()));
+        assert_eq!(counts(Some(false)), counts(None));
+        assert_eq!(counts(Some(true)), ("64".into(), "64".into()));
+        let mut value = request();
+        value["settings"]["flag_sat"] = json!(true);
+        let error = execute(serde_json::from_value(value).unwrap())
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("flag_triangulation"));
     }
 
     #[test]

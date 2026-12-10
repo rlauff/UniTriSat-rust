@@ -246,3 +246,48 @@ fn regular_learn_never_reuses_a_conflict_for_skipped_or_successful_tests() {
     assert_eq!(skipped, false.into());
     assert_eq!(regular.0.calls(), 2);
 }
+
+#[test]
+fn flag_only_rejects_nonflags_without_lp_cap_or_conflict_learning() {
+    struct Learning(Stub);
+    impl Classify for Learning {
+        type Error = StubError;
+        fn is_target(&self, simplices: &[u32]) -> Result<bool, StubError> {
+            self.0.is_target(simplices)
+        }
+        fn classify(&self, simplices: &[u32]) -> Result<Classification, StubError> {
+            let target = self.is_target(simplices)?;
+            Ok(Classification {
+                target,
+                conflict: (!target).then(|| simplices.to_vec()),
+            })
+        }
+    }
+    let regular = Learning(Stub::new(Some(&[FLAG_C])));
+    let q = Quadratic::new(flag(), &regular, NonZeroU64::new(1)).with_flag_only(true);
+    for nonflag in [NOT_FLAG_A, NOT_FLAG_B, NOT_FLAG_C] {
+        assert_eq!(q.classify(nonflag).unwrap(), false.into());
+    }
+    assert_eq!(regular.0.calls(), 0);
+    assert_eq!(q.counts(), Counts::default());
+    let nonregular = q.classify(FLAG_A).unwrap();
+    assert!(!nonregular.target);
+    assert_eq!(nonregular.conflict, Some(FLAG_A.to_vec()));
+    // Rejection after a learned conflict must not leak that conflict or
+    // consume an LP cap, even once the cap is reached.
+    assert_eq!(q.classify(NOT_FLAG_B).unwrap(), false.into());
+    assert!(!q.counts().limited);
+    assert_eq!(regular.0.calls(), 1);
+    assert!(q.classify(FLAG_C).unwrap().target);
+    assert_eq!(
+        q.counts(),
+        Counts {
+            flag: 2,
+            regular: 1,
+            quadratic: 1,
+            tests: 2,
+            limited: false
+        }
+    );
+    assert_eq!(regular.0.calls(), 2);
+}

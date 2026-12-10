@@ -768,3 +768,76 @@ fn worker_stage_transitions_keep_following_columns_fixed_across_frames() {
         }
     }
 }
+
+#[test]
+fn symmetry_setting_reports_effective_state_with_aligned_values() {
+    for (enabled, goal, expected) in [
+        (false, Goal::First, "disabled"),
+        (true, Goal::First, "active (verified symmetries only)"),
+        (true, Goal::All, "disabled (ignored with --all)"),
+    ] {
+        let settings = Settings {
+            break_symmetries: enabled,
+            goal,
+            ..Settings::default()
+        };
+        let report = Reporter::new(
+            TerminalOutput::parse("initial").unwrap(),
+            false,
+            1,
+            settings,
+        );
+        let mut output = Vec::new();
+        report.initial(&mut output).unwrap();
+        let output = String::from_utf8(output).unwrap();
+        let line = output
+            .lines()
+            .find(|line| line.starts_with("Breaking symmetries:"))
+            .unwrap();
+        assert_eq!(&line[37..], expected);
+        assert_eq!(line[..37].trim_end(), "Breaking symmetries:");
+    }
+}
+
+#[test]
+fn carrier_negative_summary_requires_completion_even_when_models_were_rejected() {
+    for status in [Status::Ok, Status::Capped, Status::RegLimit] {
+        let settings = Settings {
+            flag_carrier: true,
+            ..Settings::default()
+        };
+        let mut report = Reporter::new(TerminalOutput::parse("final").unwrap(), false, 1, settings);
+        let row = Row {
+            index: 1,
+            status,
+            triangulations: 3,
+            regular: 0,
+            flag: 0,
+            quadratic: 0,
+            seconds: 0.0,
+        };
+        report.row(&row);
+        let mut tally = Tally {
+            polytopes: 1,
+            ..Tally::default()
+        };
+        tally.add(&row);
+        let mut out = Vec::new();
+        report.finish(&tally, &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert_eq!(
+            frame_value(&text, "No unimodular flag triangulation:"),
+            Some(if status == Status::Ok { "1" } else { "0" })
+        );
+        assert_eq!(
+            frame_value(&text, "Unknown / incomplete:"),
+            if status == Status::Ok {
+                None
+            } else {
+                Some("1")
+            }
+        );
+        assert_eq!(frame_value(&text, "No unimodular triangulation:"), None);
+        assert_eq!(frame_value(&text, "Triangulatable:"), None);
+    }
+}

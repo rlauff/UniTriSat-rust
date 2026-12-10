@@ -57,6 +57,10 @@ struct SavedSettings {
     flag: bool,
     #[serde(default)]
     flag_sat: bool,
+    #[serde(default)]
+    flag_carrier: bool,
+    #[serde(default)]
+    break_symmetries: bool,
     max_solutions: Option<NonZeroU64>,
     max_regularity_tests: Option<NonZeroU64>,
     timeout: Option<Duration>,
@@ -92,6 +96,8 @@ impl From<Settings> for SavedSettings {
             regular_learn: s.regular_learn,
             flag: s.flag,
             flag_sat: s.flag_sat,
+            flag_carrier: s.flag_carrier,
+            break_symmetries: s.break_symmetries,
             max_solutions: s.max_solutions,
             max_regularity_tests: s.max_regularity_tests,
             timeout: s.timeout,
@@ -130,6 +136,8 @@ impl SavedSettings {
             regular_learn: self.regular_learn,
             flag: self.flag,
             flag_sat: self.flag_sat,
+            flag_carrier: self.flag_carrier,
+            break_symmetries: self.break_symmetries,
             max_solutions: self.max_solutions,
             max_regularity_tests: self.max_regularity_tests,
             timeout: self.timeout,
@@ -200,12 +208,15 @@ impl From<SavedTimings> for crate::job::StageTimes {
     }
 }
 fn same_query(a: Settings, b: Settings) -> bool {
+    // Symmetry breaking changes execution and observed candidate counts, but
+    // preserves the requested existence result. It is not a different query.
     a.restriction == b.restriction
         && a.goal == b.goal
         && a.regular == b.regular
         && a.regular_learn == b.regular_learn
         && a.flag == b.flag
         && a.flag_sat == b.flag_sat
+        && a.flag_carrier == b.flag_carrier
         && a.max_solutions == b.max_solutions
         && a.max_regularity_tests == b.max_regularity_tests
         && a.timeout == b.timeout
@@ -678,10 +689,21 @@ impl Session {
                 .map_or_else(RuntimeOptions::default, |s| s.runtime.clone()),
         )?;
         settings.validate()?;
-        if settings.max_regularity_tests.is_some() && !(settings.regular && settings.flag) {
-            return Err(ResumeError::Invalid("--max-regularity-tests requires both regular and flag filtering in the resolved settings".into()));
+        if settings.max_regularity_tests.is_some() && !(settings.regular && settings.checks_flag())
+        {
+            return Err(ResumeError::Invalid("--max-regularity-tests requires --regular and either --flag or --flag-carrier in the resolved settings".into()));
         }
         let mut warnings = Vec::new();
+        if settings.break_symmetries {
+            if settings.goal == Goal::All {
+                warnings.push(
+                    "--break-symmetries is ignored with --all: full enumeration is preserved"
+                        .into(),
+                );
+            } else {
+                warnings.push("--break-symmetries preserves requested existence conclusions; candidate and non-target classification counts are observed lower bounds, not exact orbit counts".into());
+            }
+        }
         if settings.regular_learn {
             warnings.push("--regular-learn skips nonregular triangulations: triangulation and flag counts are observed lower bounds; only requested regular/quadratic target counts remain exact after a complete search".into());
         }
@@ -693,6 +715,11 @@ impl Session {
                 ("--regular", previous.regular, settings.regular),
                 ("--flag", previous.flag, settings.flag),
                 ("--flag-sat", previous.flag_sat, settings.flag_sat),
+                (
+                    "--flag-carrier",
+                    previous.flag_carrier,
+                    settings.flag_carrier,
+                ),
             ] {
                 if !old && new {
                     warnings.push(format!("enabling {name} on a resumed run is almost never what you want: completed results are kept and were not checked under this new request"));

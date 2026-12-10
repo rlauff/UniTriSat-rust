@@ -239,9 +239,29 @@ impl Reporter {
             ),
             (
                 "Looking for flag triangulations:",
-                (s.flag || s.flag_sat).to_string(),
+                (s.checks_flag() || s.restricts_to_flag()).to_string(),
             ),
             ("Encoding flagness in SAT:", s.flag_sat.to_string()),
+            (
+                "Flag carrier filtering:",
+                if s.flag_carrier {
+                    "carrier SAT + exact check"
+                } else {
+                    "disabled"
+                }
+                .into(),
+            ),
+            (
+                "Breaking symmetries:",
+                if !s.break_symmetries {
+                    "disabled"
+                } else if s.goal == Goal::All {
+                    "disabled (ignored with --all)"
+                } else {
+                    "active (verified symmetries only)"
+                }
+                .into(),
+            ),
         ] {
             let _ = writeln!(text, "{label:<37}{value}");
         }
@@ -307,7 +327,7 @@ impl Reporter {
                 // The final classification snapshot precedes this event. Do
                 // not lose a short job's rejection counts when the next job
                 // resets its per-polytope state inside the redraw interval.
-                entering_search = self.settings.regular || self.settings.flag;
+                entering_search = self.settings.regular || self.settings.checks_flag();
                 self.add_timings(timings);
             }
         }
@@ -315,12 +335,17 @@ impl Reporter {
     }
 
     pub(crate) fn row(&mut self, row: &Row) {
-        if row.status == Status::Ok && row.triangulations == 0 {
+        let no_requested_triangulation = if self.settings.restricts_to_flag() {
+            row.flag == 0
+        } else {
+            row.triangulations == 0
+        };
+        if row.status == Status::Ok && no_requested_triangulation {
             self.no_triangulation = self.no_triangulation.saturating_add(1);
         }
         let targets = match (
             self.settings.regular,
-            self.settings.flag || self.settings.flag_sat,
+            self.settings.checks_flag() || self.settings.restricts_to_flag(),
         ) {
             (true, true) => row.quadratic,
             (true, false) => row.regular,
@@ -360,14 +385,14 @@ impl Reporter {
 
     fn counts(&self, text: &mut String) {
         let t = self.tally;
-        let negative_label = match (self.settings.flag_sat, self.settings.restriction) {
+        let negative_label = match (self.settings.restricts_to_flag(), self.settings.restriction) {
             (true, Restriction::Unimodular) => "No unimodular flag triangulation:",
             (true, Restriction::Nondegenerate) => "No flag triangulation:",
             (false, Restriction::Unimodular) => "No unimodular triangulation:",
             (false, Restriction::Nondegenerate) => "Non-Triangulatable:",
         };
         let width = negative_label.len().saturating_add(1).max(30);
-        if !self.settings.flag_sat {
+        if !self.settings.restricts_to_flag() {
             let _ = writeln!(
                 text,
                 "{:<width$}{}",
@@ -375,7 +400,7 @@ impl Reporter {
                 self.number(t.triangulatable, true)
             );
         }
-        if self.settings.regular && !self.settings.flag_sat {
+        if self.settings.regular && !self.settings.restricts_to_flag() {
             let _ = writeln!(
                 text,
                 "{:<width$}{}",
@@ -383,7 +408,7 @@ impl Reporter {
                 self.number(t.regular, true)
             );
         }
-        if self.settings.flag || self.settings.flag_sat {
+        if self.settings.checks_flag() || self.settings.restricts_to_flag() {
             let _ = writeln!(
                 text,
                 "{:<width$}{}",
@@ -391,7 +416,9 @@ impl Reporter {
                 self.number(t.flag, true)
             );
         }
-        if self.settings.regular && (self.settings.flag || self.settings.flag_sat) {
+        if self.settings.regular
+            && (self.settings.checks_flag() || self.settings.restricts_to_flag())
+        {
             let _ = writeln!(
                 text,
                 "{:<width$}{}",
@@ -408,7 +435,7 @@ impl Reporter {
         if t.historical > 0 {
             let _ = writeln!(text, "{:<width$}{}", "Other-request results:", t.historical);
         }
-        let known = if self.settings.flag_sat {
+        let known = if self.settings.restricts_to_flag() {
             t.flag
         } else {
             t.triangulatable
@@ -489,7 +516,7 @@ impl Reporter {
                     c.non_regular,
                 ),
                 (
-                    self.settings.flag,
+                    self.settings.checks_flag(),
                     "Non-flag triangulations:",
                     "Flagness pending/untested:",
                     c.flag,
@@ -688,7 +715,7 @@ fn worker_rows(workers: &[WorkerSnapshot], count: usize, total: u64, settings: S
             .iter()
             .filter_map(|w| w.classification)
             .any(|c| pending(c, true) > 0);
-    let fp = settings.flag
+    let fp = settings.checks_flag()
         && workers
             .iter()
             .filter_map(|w| w.classification)
@@ -746,7 +773,7 @@ fn worker_rows(workers: &[WorkerSnapshot], count: usize, total: u64, settings: S
                 state.classification.map(|c| c.non_regular),
             ),
             (
-                settings.flag && has_class,
+                settings.checks_flag() && has_class,
                 "NF=",
                 state.classification.map(|c| c.non_flag),
             ),
@@ -927,7 +954,7 @@ impl ParallelReporter {
         ));
         text.push('\n');
         if report.settings.regular
-            || report.settings.flag
+            || report.settings.checks_flag()
             || report.settings.mode == Mode::Incremental
         {
             text.push_str(

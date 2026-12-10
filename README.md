@@ -57,6 +57,8 @@ progress, counts, elapsed time and an estimated time remaining.
 | `--regular` | Require regularity, checked with exact linear programming. |
 | `--flag` | Check each candidate and reject non-flag triangulations. |
 | `--flag-sat` | Encode flagness directly in SAT. With `--regular`, search for quadratic (regular and flag) triangulations. |
+| `--flag-carrier` | Add level-2/3 carrier SAT constraints and check every candidate for flagness exactly; unimodular only. See [carrier filtering](docs/FLAG_CARRIER.md). |
+| `--break-symmetries` | Prune symmetric candidates in first-target searches (ignored with `--all`); existence results are preserved, other counts become lower bounds. See [symmetry breaking](docs/SYMMETRY.md). |
 | `--regular-learn` | With `--regular`, learn clauses from nonregular candidates; optional and not always faster. |
 | `--mode=serial\|split\|incremental` | Solve the full formula, split one polytope's search, or add intersection clauses while solving. |
 | `--solver=picosat\|cadical\|kissat` | Choose the SAT solver. |
@@ -69,14 +71,15 @@ progress, counts, elapsed time and an estimated time remaining.
 | `--out=FILE` | Write the `--print-triangulations` lines to FILE instead of standard output; implies `--print-triangulations`. |
 
 Kissat supports first-solution serial/split searches, including `--flag-sat`,
-but rejects `--all`, `--mode=incremental`, `--regular`,
-and `--flag`. Combining `--flag` and `--flag-sat` runs both checks and warns
-that the extra check is redundant.
+but rejects `--all`, `--mode=incremental`, `--regular`, `--flag` and
+`--flag-carrier`. Combining `--flag` and `--flag-sat` runs both checks and
+warns that the extra check is redundant.
 
-With `--flag-sat`, results show flag counts and, when requested, quadratic
-counts; they do not establish general triangulability counts. With
-`--regular-learn`, encountered triangulation/flag counts can be lower bounds
-even after completion. See `--help` for all options and limits.
+With `--flag-sat` or `--flag-carrier`, results show flag counts and, when
+requested, quadratic counts; they do not establish general triangulability
+counts. With `--regular-learn` or `--break-symmetries`, encountered
+triangulation/flag counts can be lower bounds even after completion. See
+`--help` for all options and limits.
 
 `--print-triangulations` writes one line per completed polytope, in
 completion order:

@@ -30,11 +30,16 @@ applied its cap per worker. Without flag filtering every encountered solution
 is tested for regularity; a regularity limit is reported only when a required
 test was actually skipped. Exact regularity witnesses are checked.
 
+`--break-symmetries` preserves requested existence conclusions in first-target
+searches, while candidate and non-target counts are observed lower bounds,
+not orbit counts. It is ignored with `--all`; changing it on resume retains the
+same mathematical request. See [symmetry breaking](SYMMETRY.md).
+
 The file-based CLI has no dataset, chunk or table commands. Plain TSV rows
 remain available with `--output-format=tsv`. Human output includes stage and
 aggregate progress; incomplete searches are labeled separately from proven
 negative results, which explicitly name the unimodular restriction when used.
-With `--flag-sat`, generic triangulation and standalone regular counts are
+With `--flag-sat` or `--flag-carrier`, generic triangulation and standalone regular counts are
 omitted from human output and CLI TSV; TSV contains only flag counts and,
 when requested, quadratic counts. Other CLI requests retain the canonical
 count columns. Stage allocation sizes are not measured or fabricated.
@@ -66,7 +71,8 @@ Kissat 4.0.4 is available through the existing `rustsat-kissat` binding for
 first-solution searches without classification filters. Serial and split modes
 are supported, as are independent parallel jobs and CPU/GPU intersections.
 The static `--flag-sat` encoding is compatible with Kissat first-solution searches.
-Incremental mode, full enumeration, regularity filtering and `--flag` postfiltering
+Incremental mode, full enumeration, regularity filtering and `--flag` or
+`--flag-carrier` postfiltering
 are rejected before computation. Saved settings and direct Rust library calls
 use the same compatibility checks. No solver is silently substituted.
 
@@ -83,7 +89,9 @@ The optional package in `bindings/julia/` retains `triangulate`, aggregate/resul
 returned simplex matrices, solver/mode options and first/all/none retention.
 See [JULIA.md](JULIA.md) for usage and [BRIDGE.md](BRIDGE.md) for the protocol.
 
-- `flag_SAT=true` is retired; use per-triangulation `flag_triangulation=true`.
+- `flag_SAT=true` maps to Rust's `--flag-sat` encoding. As in the original
+  package it requires `flag_triangulation=true`, whose per-triangulation check
+  still runs; general triangulation counts then cover flag triangulations only.
 - `use_normaliz=true` warns and uses Rust's exact lattice implementation.
 - Input validation and exact projection always run. The historical unused
   `validate` option does not disable them.
@@ -124,7 +132,7 @@ part of the completed exact migration.
 | `parallel_split_solving=true` | Split unless incremental selected; false gives serial. Preserve Julia defaults independently from CLI defaults. |
 | `incremental_solving=false` | Existing incremental pipeline when true, including actual GPU streamed intersection when GPU requested and available. |
 | `intersection_backend="cpu"` | Existing CPU/GPU selector and documented exact fallback. |
-| `flag_SAT=false` | Reject true: the original Julia implementation already throws "flag_SAT is not implemented". Do not reinterpret as a postfilter. |
+| `flag_SAT=false` | True selects `Settings.flag_sat` (SAT flag clauses) in addition to the flag check, matching the original package; true without `flag_triangulation=true` is rejected, as there. Sent as the optional bridge field `flag_sat`. |
 | `validate=false` | This is already an unused configuration field in the old public implementation; accepting it does not promise an extra validator. |
 | `check_full_dimensionality=false` | Rust always performs exact projection; this accepted migration difference is documented in the adapter. |
 | `use_normaliz=false` | Rust uses its exact cdd pipeline. Per explicit user decision, true emits a deprecation warning and uses that same Rust engine; it does not load Normaliz. |

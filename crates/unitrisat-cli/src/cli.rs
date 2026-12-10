@@ -98,10 +98,12 @@ impl Cli {
             settings.validate().map_err(|error| {
                 clap::Error::raw(clap::error::ErrorKind::ArgumentConflict, error)
             })?;
-            if settings.max_regularity_tests.is_some() && !(settings.regular && settings.flag) {
+            if settings.max_regularity_tests.is_some()
+                && !(settings.regular && settings.checks_flag())
+            {
                 return Err(clap::Error::raw(
                     clap::error::ErrorKind::ArgumentConflict,
-                    "--max-regularity-tests requires --regular and --flag",
+                    "--max-regularity-tests requires --regular and either --flag or --flag-carrier",
                 ));
             }
         }
@@ -145,6 +147,8 @@ impl Cli {
         override_field!("regular_learn", regular_learn);
         override_field!("flag", flag);
         override_field!("flag_sat", flag_sat);
+        override_field!("flag_carrier", flag_carrier);
+        override_field!("break_symmetries", break_symmetries);
         override_field!("max_solutions", max_solutions);
         override_field!("max_regularity_tests", max_regularity_tests);
         override_field!("timeout", timeout);
@@ -226,6 +230,14 @@ pub struct SearchArgs {
     /// Encode flagness in SAT; --flag additionally checks every returned triangulation.
     #[arg(long, action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true", default_value_t = false, require_equals = true)]
     pub flag_sat: bool,
+    /// Add level-2/3 carrier SAT constraints and automatically check exact flagness;
+    /// requires unimodular simplices and PicoSAT or CaDiCaL.
+    #[arg(long, action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true", default_value_t = false, require_equals = true)]
+    pub flag_carrier: bool,
+    /// Break verified geometric symmetries for first-target searches; ignored
+    /// with --all. Candidate classification counts become observed lower bounds.
+    #[arg(long, action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true", default_value_t = false, require_equals = true)]
+    pub break_symmetries: bool,
     /// Solving mode [default: serial].
     #[arg(long, value_enum)]
     pub mode: Option<Mode>,
@@ -239,9 +251,10 @@ pub struct SearchArgs {
     /// row is then "capped" and its counts are lower bounds.
     #[arg(long, value_name = "N", default_value_t = 0)]
     pub max_solutions: u64,
-    /// With --regular --flag: stop testing regularity on non-flag
+    /// With --regular --flag (or --flag-carrier): stop testing regularity on non-flag
     /// triangulations after N tests, 0 for no limit; the row is then
     /// "reglimit" if no regular triangulation was seen.
+    /// Carrier filtering already skips those non-flag regularity tests.
     #[arg(long, value_name = "N", default_value_t = 0)]
     pub max_regularity_tests: u64,
     /// Interrupt a polytope's search after this many seconds; the row is
@@ -271,6 +284,8 @@ impl SearchArgs {
             regular_learn: self.regular_learn,
             flag: self.flag,
             flag_sat: self.flag_sat,
+            flag_carrier: self.flag_carrier,
+            break_symmetries: self.break_symmetries,
             max_solutions: NonZeroU64::new(self.max_solutions),
             max_regularity_tests: NonZeroU64::new(self.max_regularity_tests),
             timeout: self.timeout.filter(|t| !t.is_zero()),
@@ -430,7 +445,7 @@ fn execute_run<O: Write, E: Write>(
         source,
     };
     if cli.output_format == OutputFormat::Tsv {
-        let header = match (settings.flag_sat, settings.regular) {
+        let header = match (settings.restricts_to_flag(), settings.regular) {
             (true, true) => "# idx\tstatus\tn_flag\tn_quadratic\tseconds",
             (true, false) => "# idx\tstatus\tn_flag\tseconds",
             (false, _) => TSV_HEADER,
@@ -612,7 +627,7 @@ fn execute_run<O: Write, E: Write>(
 
 /// CLI result projection; canonical library/checkpoint rows retain their schema.
 pub(crate) fn write_result<W: Write>(row: &Row, settings: Settings, out: &mut W) -> io::Result<()> {
-    if !settings.flag_sat {
+    if !settings.restricts_to_flag() {
         return row.write(out);
     }
     write!(out, "{}\t{}\t", row.index, row.status.as_str())?;
@@ -641,7 +656,7 @@ pub(crate) fn write_restored_result<W: Write>(
         return write_result(row, settings, out);
     }
     write!(out, "{}\thistorical\t", row.index)?;
-    let columns = if settings.flag_sat {
+    let columns = if settings.restricts_to_flag() {
         if settings.regular { 2 } else { 1 }
     } else {
         4

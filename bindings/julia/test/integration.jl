@@ -36,6 +36,17 @@
                 @test length(only(capped.triangulation_results).solution_simplices) == 1
             end
         end
+        # flag_SAT restricts the SAT search to flag triangulations; the
+        # per-triangulation check selected by flag_triangulation still runs.
+        unit_cube = reduce(vcat, [reshape([x, y, z], 1, 3) for x in 0:1 for y in 0:1 for z in 0:1])
+        for regular in (false, true), flag_SAT in (false, true)
+            result = triangulate(unit_cube; find_all=true, regular=regular,
+                flag_triangulation=true, flag_SAT=flag_SAT, solver="cadical",
+                return_triangulations="none", terminal_output="")
+            @test result.total_number_of_triangulations_found == (flag_SAT ? 64 : 72)
+            @test result.total_number_of_flag_triangulations_found == 64
+            @test result.total_number_of_quadratic_triangulations_found == (regular ? 64 : 0)
+        end
         if get(ENV, "UNITRISAT_ADAPTER_GPU", "0") == "1"
             cube = reduce(vcat, [reshape([x, y, z], 1, 3) for x in 0:1 for y in 0:1 for z in 0:1])
             cpu = triangulate(cube; solver="cadical", incremental_solving=true,

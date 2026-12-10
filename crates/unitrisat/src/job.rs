@@ -41,6 +41,7 @@ use unitrisat_core::{
     quadratic::{Quadratic, QuadraticError},
     regular::{RegularError, Regularity},
     solve::Backend,
+    symmetry::{self, SymmetryError},
 };
 
 /// The header line of a TSV result file.
@@ -95,6 +96,14 @@ pub struct Settings {
     /// which still runs the classifier when requested. Counts and caps then
     /// refer to the flag-restricted search domain.
     pub flag_sat: bool,
+    /// Add level-two and level-three carrier SAT constraints for unimodular
+    /// triangulations and independently check flagness on every candidate.
+    pub flag_carrier: bool,
+    /// Reduce symmetry-equivalent candidates in first-target searches.
+    /// Verified affine lattice symmetries preserve existence of the requested
+    /// type; encountered counts are lower bounds, not symmetry-orbit counts.
+    /// Ignored for `Goal::All` so full enumeration remains unchanged.
+    pub break_symmetries: bool,
     /// The solution cap of D1 (`--max-solutions`).
     pub max_solutions: Option<NonZeroU64>,
     /// The regularity-test cap of D1 (`--max-regularity-tests`); it only
@@ -108,6 +117,11 @@ pub struct Settings {
 /// Incompatible computation options, rejected before geometry or search starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum SettingsError {
+    /// The carrier lemma applies to unimodular triangulations.
+    #[error(
+        "--flag-carrier requires --simplices=unimodular; use --flag or --flag-sat for other restrictions"
+    )]
+    CarrierRequiresUnimodular,
     /// Conflict learning requires the regularity classifier.
     #[error("--regular-learn requires --regular")]
     RegularLearnRequiresRegular,
@@ -123,9 +137,23 @@ pub enum SettingsError {
 }
 
 impl Settings {
+    /// Whether each encountered candidate receives an exact flag check.
+    pub const fn checks_flag(&self) -> bool {
+        self.flag || self.flag_carrier
+    }
+
+    /// Whether either SAT-based flag option restricts the candidate search
+    /// domain. Counts then do not describe the unfiltered domain.
+    pub const fn restricts_to_flag(&self) -> bool {
+        self.flag_sat || self.flag_carrier
+    }
+
     /// Validate solver compatibility before opening input or starting any jobs.
     /// Kissat supports first, unfiltered searches in serial and split modes.
     pub fn validate(&self) -> Result<(), SettingsError> {
+        if self.flag_carrier && self.restriction != Restriction::Unimodular {
+            return Err(SettingsError::CarrierRequiresUnimodular);
+        }
         if self.regular_learn && !self.regular {
             return Err(SettingsError::RegularLearnRequiresRegular);
         }
@@ -134,6 +162,8 @@ impl Settings {
                 Some("incremental mode (--mode incremental)")
             } else if self.regular {
                 Some("regularity filtering (--regular)")
+            } else if self.flag_carrier {
+                Some("carrier filtering (--flag-carrier)")
             } else if self.flag {
                 Some("flag filtering (--flag)")
             } else if self.goal == Goal::All {
@@ -163,6 +193,8 @@ impl Default for Settings {
             regular_learn: false,
             flag: false,
             flag_sat: false,
+            flag_carrier: false,
+            break_symmetries: false,
             max_solutions: None,
             max_regularity_tests: None,
             timeout: None,
@@ -175,7 +207,9 @@ impl Default for Settings {
 pub enum Status {
     /// The requested search completed. With regularity conflict learning,
     /// regular targets are exact but visited-candidate counts can omit
-    /// nonregular triangulations pruned by learned clauses.
+    /// nonregular triangulations pruned by learned clauses. First-target
+    /// searches report encountered counts, which may omit symmetry-equivalent
+    /// candidates even when the requested target is proved absent.
     Ok,
     /// The search was cut short by the solution cap or the timeout: the
     /// counts are lower bounds.
@@ -222,7 +256,7 @@ pub struct Row {
     pub triangulations: u64,
     /// Regular triangulations seen (0 without the regular filter).
     pub regular: u64,
-    /// Flag triangulations seen (0 unless `flag` or `flag_sat` is enabled).
+    /// Flag triangulations seen (0 unless a flag option is enabled).
     pub flag: u64,
     /// Regular flag triangulations seen (requires regularity and either flag option).
     pub quadratic: u64,
@@ -334,6 +368,9 @@ pub enum JobError {
     /// The formula could not be built.
     #[error("formula: {0}")]
     Cnf(#[from] CnfError),
+    /// Symmetry detection received inconsistent geometric data.
+    #[error("symmetry: {0}")]
+    Symmetry(#[from] SymmetryError),
     /// The central simplices could not be computed.
     #[error("central simplices: {0}")]
     Central(#[from] CentralError),
@@ -589,16 +626,42 @@ impl Formula {
         mode: Mode,
         backend: IntersectionBackend,
         flag_sat: bool,
+        flag_carrier: bool,
+        break_symmetries: bool,
     ) -> Result<Self, JobError> {
         let central = || lattice::central(&lattice.points, &lattice.simplices, &lattice.faces);
+        let symmetries = break_symmetries
+            .then(|| {
+                symmetry::detect(
+                    &lattice.points,
+                    &lattice.simplices,
+                    lattice.points.columns().saturating_add(1),
+                )
+            })
+            .transpose()?;
         let constrain = |cnf| {
-            if flag_sat {
+            let cnf = if flag_sat {
                 cnf::with_flag(
                     cnf,
                     &lattice.simplices,
                     lattice.points.columns().saturating_add(1),
                     lattice.points.rows(),
                 )
+            } else {
+                Ok(cnf)
+            }?;
+            let cnf = if flag_carrier {
+                cnf::with_flag_carriers(
+                    cnf,
+                    &lattice.simplices,
+                    lattice.points.columns().saturating_add(1),
+                    &lattice.points,
+                )?
+            } else {
+                cnf
+            };
+            if let Some(symmetries) = &symmetries {
+                cnf::with_symmetries(cnf, symmetries)
             } else {
                 Ok(cnf)
             }
@@ -1022,6 +1085,8 @@ fn pipeline<const TIMED: bool, const PROGRESS: bool, T>(
         settings.mode,
         settings.intersection_backend,
         settings.flag_sat,
+        settings.flag_carrier,
+        settings.break_symmetries && settings.goal == Goal::First,
     )?;
     if let Some(clock) = stage {
         timings.formula = clock.elapsed().as_secs_f64();
@@ -1044,7 +1109,7 @@ fn pipeline<const TIMED: bool, const PROGRESS: bool, T>(
         Regularity::new(&lattice.points, &lattice.simplices, &lattice.faces)
             .map(|regular| regular.with_learning(settings.regular_learn))
     };
-    let (found, mut counts) = match (settings.regular, settings.flag) {
+    let (found, mut counts) = match (settings.regular, settings.checks_flag()) {
         (false, false) => {
             let found = formula.search_streamed::<PROGRESS, _>(
                 &lattice,
@@ -1103,7 +1168,8 @@ fn pipeline<const TIMED: bool, const PROGRESS: bool, T>(
         (true, true) => {
             let regular = classification_progress::Counted::<_, PROGRESS>::new(regularity()?);
             let flag = classification_progress::Counted::<_, PROGRESS>::new(flag()?);
-            let quadratic = Quadratic::new(flag, &regular, settings.max_regularity_tests);
+            let quadratic = Quadratic::new(flag, &regular, settings.max_regularity_tests)
+                .with_flag_only(settings.flag_carrier);
             let found = formula.search_streamed::<PROGRESS, _>(
                 &lattice,
                 &options,
@@ -1126,7 +1192,7 @@ fn pipeline<const TIMED: bool, const PROGRESS: bool, T>(
             (found, counts)
         }
     };
-    if settings.flag_sat && !settings.flag {
+    if settings.flag_sat && !settings.checks_flag() {
         counts.flag = counts.triangulations;
         if settings.regular {
             counts.quadratic = counts.regular;

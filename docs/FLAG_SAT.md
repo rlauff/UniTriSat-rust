@@ -12,6 +12,11 @@ incremental mode still apply. Boolean resume settings are restored unless
 explicitly overridden, for example `--flag-sat=false`. Enabling it on resume
 keeps completed results and warns about the changed request.
 
+For the separate level-2/3 carrier pruning option, see
+[carrier filtering](FLAG_CARRIER.md). `--flag-carrier` always includes an exact
+flag check because its SAT constraints alone are not sufficient. Both options
+can be combined; `--flag-sat` retains its existing complete flag encoding.
+
 ## Encoding and correctness
 
 Let the candidate simplices have width `w = d + 1`. Their selected subsets

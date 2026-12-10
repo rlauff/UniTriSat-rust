@@ -10,7 +10,8 @@ No shell is involved. A nonzero exit or missing/invalid response is a failure;
 stderr contains diagnostics. The Julia adapter never treats a failed child as
 an empty search. A batch succeeds only when every requested job succeeded.
 
-Request (all fields required, unknown fields rejected):
+Request (all fields required except `settings.flag_sat`, unknown fields
+rejected):
 
 ```json
 {
@@ -37,6 +38,9 @@ The file uses the existing Rust input parser. Matrices contain vertex rows and
 may have different dimensions across a batch. An empty matrix batch succeeds
 with no results; individual matrices must be nonempty and rectangular.
 
+`flag_sat` is an optional boolean, default `false`: `true` adds the SAT flag
+encoding of `--flag-sat` and requires `"flag": true`. Adapters send it only when
+true, so requests without `flag_SAT` stay valid for older bridge executables.
 `backend` is `cpu|gpu`, `solver` is `picosat|cadical`, `mode` is
 `serial|split|incremental`, and `keep` is `none|first|all`. `keep` retains target
 triangulations, independently of whether `find_all` asks for exhaustive search.

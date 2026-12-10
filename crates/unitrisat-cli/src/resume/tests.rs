@@ -35,6 +35,8 @@ fn completed_rows_restored_interrupted_job_restarts() {
         regular_learn: true,
         flag: true,
         flag_sat: true,
+        flag_carrier: false,
+        break_symmetries: true,
         max_solutions: NonZeroU64::new(15),
         max_regularity_tests: NonZeroU64::new(4),
         timeout: Some(Duration::new(60, 123)),
@@ -868,4 +870,111 @@ fn snapshots_without_regular_learning_field_disable_learning() {
     fs::write(&checkpoint, serde_json::to_vec(&value).unwrap()).unwrap();
     let restored = Session::open(None, Some(&checkpoint), None, None).unwrap();
     assert_eq!(restored.settings(), Settings::default());
+}
+
+#[test]
+fn snapshots_without_symmetry_field_disable_symmetry_breaking() {
+    let (_dir, input, checkpoint) = fixture();
+    let session = Session::open(
+        Some(&input),
+        None,
+        Some(&checkpoint),
+        Some(Settings::default()),
+    )
+    .unwrap();
+    session.save().unwrap();
+    let mut value: serde_json::Value =
+        serde_json::from_slice(&fs::read(&checkpoint).unwrap()).unwrap();
+    value["settings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("break_symmetries");
+    for settings in value["settings_history"].as_array_mut().unwrap() {
+        settings.as_object_mut().unwrap().remove("break_symmetries");
+    }
+    fs::write(&checkpoint, serde_json::to_vec(&value).unwrap()).unwrap();
+    let restored = Session::open(None, Some(&checkpoint), None, None).unwrap();
+    assert_eq!(restored.settings(), Settings::default());
+}
+
+#[test]
+fn snapshots_without_carrier_field_disable_carrier_filtering() {
+    let (_dir, input, checkpoint) = fixture();
+    let session = Session::open(
+        Some(&input),
+        None,
+        Some(&checkpoint),
+        Some(Settings::default()),
+    )
+    .unwrap();
+    session.save().unwrap();
+    let mut value: serde_json::Value =
+        serde_json::from_slice(&fs::read(&checkpoint).unwrap()).unwrap();
+    value["settings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("flag_carrier");
+    for settings in value["settings_history"].as_array_mut().unwrap() {
+        settings.as_object_mut().unwrap().remove("flag_carrier");
+    }
+    fs::write(&checkpoint, serde_json::to_vec(&value).unwrap()).unwrap();
+    let restored = Session::open(None, Some(&checkpoint), None, None).unwrap();
+    assert_eq!(restored.settings(), Settings::default());
+}
+
+#[test]
+fn snapshots_written_with_carrier_and_symmetry_fields_load() {
+    // The settings and runtime layout written by the binary that first
+    // shipped `--flag-carrier` and `--break-symmetries`.
+    let (_dir, input, checkpoint) = fixture();
+    let session = Session::open(
+        Some(&input),
+        None,
+        Some(&checkpoint),
+        Some(Settings::default()),
+    )
+    .unwrap();
+    session.save().unwrap();
+    let mut value: serde_json::Value =
+        serde_json::from_slice(&fs::read(&checkpoint).unwrap()).unwrap();
+    let saved = serde_json::json!({
+        "backend": "cpu",
+        "simplices": "unimodular",
+        "mode": "incremental",
+        "solver": "picosat",
+        "all": false,
+        "regular": true,
+        "regular_learn": false,
+        "flag": false,
+        "flag_sat": false,
+        "flag_carrier": true,
+        "break_symmetries": true,
+        "max_solutions": null,
+        "max_regularity_tests": null,
+        "timeout": null
+    });
+    value["settings"] = saved.clone();
+    value["settings_history"] = serde_json::json!([saved]);
+    value["runtime"] = serde_json::json!({
+        "parallel": null,
+        "terminal_output": {
+            "initial": true,
+            "running": true,
+            "table": true,
+            "final_summary": true
+        },
+        "output_format": "human"
+    });
+    fs::write(&checkpoint, serde_json::to_vec(&value).unwrap()).unwrap();
+    let restored = Session::open(None, Some(&checkpoint), None, None).unwrap();
+    assert_eq!(
+        restored.settings(),
+        Settings {
+            mode: Mode::Incremental,
+            regular: true,
+            flag_carrier: true,
+            break_symmetries: true,
+            ..Settings::default()
+        }
+    );
 }

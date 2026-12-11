@@ -98,12 +98,15 @@ impl Printer {
             }
         }
         let file = if resume {
+            // Not in append mode: Windows refuses to shorten such a file.
             let mut file = OpenOptions::new()
                 .read(true)
-                .append(true)
+                .write(true)
                 .create(true)
+                .truncate(false)
                 .open(path)?;
             drop_torn_line(&mut file)?;
+            file.seek(SeekFrom::End(0))?;
             file
         } else {
             File::create(path)?

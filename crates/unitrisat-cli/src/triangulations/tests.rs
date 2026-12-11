@@ -43,7 +43,7 @@ fn protected_files_are_refused_before_they_exist() {
     drop(Printer::open(&tree.path().join("out.jsonl"), false, &[&checkpoint]).unwrap());
     assert_eq!(
         lexical_absolute(Path::new("/a/./b/../c")).unwrap(),
-        Path::new("/a/c")
+        std::path::absolute("/a/c").unwrap()
     );
 }
 

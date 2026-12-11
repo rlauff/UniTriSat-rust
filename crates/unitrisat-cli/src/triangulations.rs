@@ -17,7 +17,7 @@ use crate::{
     job::{Status, Target},
 };
 use std::{
-    fs::{File, OpenOptions},
+    fs::{self, File, OpenOptions},
     io::{self, BufWriter, Read as _, Seek as _, SeekFrom, Write},
     mem,
     path::{Component, Path, PathBuf},
@@ -40,6 +40,20 @@ fn lexical_absolute(path: &Path) -> io::Result<PathBuf> {
         }
     }
     Ok(normal)
+}
+
+/// `path` as [`lexical_absolute`], with its parent directory resolved
+/// through symbolic links if it exists (macOS's `/var` is a link to
+/// `/private/var`, for one), so that two names of a file that does not
+/// exist yet compare equal.
+fn comparable(path: &Path) -> io::Result<PathBuf> {
+    let name = lexical_absolute(path)?;
+    if let (Some(parent), Some(file)) = (name.parent(), name.file_name())
+        && let Ok(parent) = fs::canonicalize(parent)
+    {
+        return Ok(parent.join(file));
+    }
+    Ok(name)
 }
 
 /// Collected bytes kept in memory before spilling to a temporary file.
@@ -69,9 +83,9 @@ impl Printer {
         let protected_message = "--out must not be the input, snapshot or checkpoint file";
         // By name first: the checkpoint, for one, exists only after an
         // interrupt, and would then replace the lines written so far.
-        let name = lexical_absolute(path)?;
+        let name = comparable(path)?;
         for other in protected {
-            if lexical_absolute(other)? == name {
+            if comparable(other)? == name {
                 return Err(invalid(protected_message));
             }
         }

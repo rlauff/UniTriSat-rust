@@ -84,3 +84,19 @@ fn lines_list_points_and_collected_triangulations() {
     file.read_to_end(&mut bytes).unwrap();
     assert_eq!(bytes.len(), 4 * chunk.len());
 }
+
+#[cfg(unix)]
+#[test]
+fn protected_files_are_refused_through_a_linked_directory() {
+    // As on macOS, where the temporary directory `/var/...` is a link to
+    // `/private/var/...` and the checkpoint arrives resolved.
+    let tree = tempfile::tempdir().unwrap();
+    let real = tree.path().join("real");
+    fs::create_dir(&real).unwrap();
+    let link = tree.path().join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let checkpoint = real.join("F.txt.resume.json");
+    assert!(Printer::open(&link.join("F.txt.resume.json"), false, &[&checkpoint]).is_err());
+    assert!(!checkpoint.exists());
+    drop(Printer::open(&link.join("out.jsonl"), false, &[&checkpoint]).unwrap());
+}

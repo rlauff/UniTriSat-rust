@@ -68,7 +68,12 @@ jobs:
       - name: Build
         run: cargo build --workspace --all-targets --locked
       - name: Tests
-        run: cargo test --workspace --locked
+        run: |
+          set -o pipefail
+          cargo test --workspace --locked --no-fail-fast 2>&1 | tee test.log
+      - name: Report failing tests
+        if: failure()
+        run: awk -f .github/scripts/annotate-test-failures.awk test.log
 
   windows-gnu:
     name: Windows (MinGW) build and tests
@@ -100,7 +105,12 @@ jobs:
       - name: Build
         run: cargo build --workspace --all-targets --locked
       - name: Tests
-        run: cargo test --workspace --locked
+        run: |
+          set -o pipefail
+          cargo test --workspace --locked --no-fail-fast 2>&1 | tee test.log
+      - name: Report failing tests
+        if: failure()
+        run: awk -f .github/scripts/annotate-test-failures.awk test.log
 
   package:
     name: cargo package (library crates)

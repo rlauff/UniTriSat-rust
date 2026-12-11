@@ -34,6 +34,10 @@ pub enum ProjectionError {
     /// A projected coordinate does not fit `i64`.
     #[error("a projected coordinate does not fit a 64-bit integer")]
     Overflow,
+    /// The projected vertices are not the image of the vertices under an
+    /// affine lattice map ([`Embedding::new`]).
+    #[error("the projected vertices do not correspond to the input vertices")]
+    Mismatch,
 }
 
 /// Row-major big-integer matrix used during elimination.
@@ -174,6 +178,112 @@ pub fn project_to_full_dimension(vertices: &Matrix) -> Result<Option<Matrix>, Pr
     Matrix::new(rank, values)
         .map(Some)
         .map_err(|_| ProjectionError::Overflow)
+}
+
+/// The inverse of [`project_to_full_dimension`] on the lattice points of the
+/// affine hull: the integral affine map `y -> origin + B y` that takes the
+/// projected coordinates back to the input coordinates.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Embedding {
+    /// The first input vertex, the image of the projected origin.
+    origin: Vec<Integer>,
+    /// `B`, row-major: one row per input coordinate, one column per
+    /// projected coordinate.
+    basis: Vec<Integer>,
+    /// Number of projected coordinates.
+    rank: usize,
+}
+
+impl Embedding {
+    /// The embedding that maps `projected`, the result of
+    /// [`project_to_full_dimension`] for `vertices`, back onto `vertices`.
+    ///
+    /// The projected coordinates are columns of a row Hermite normal form
+    /// `H = U M`, so the pivot columns `P` give an upper triangular `H[:, P]`
+    /// and `B = M[:, P] H[:, P]^-1` is the integral matrix of the first
+    /// columns of `U^-1`. The result is checked on every vertex;
+    /// [`ProjectionError::Mismatch`] if `projected` is not such a projection.
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "rug integers cannot overflow; every divisor is a nonzero pivot"
+    )]
+    pub fn new(vertices: &Matrix, projected: &Matrix) -> Result<Self, ProjectionError> {
+        let mismatch = || ProjectionError::Mismatch;
+        let (ambient, rank) = (vertices.columns(), projected.columns());
+        if vertices.rows() != projected.rows() {
+            return Err(mismatch());
+        }
+        let input: Vec<&[i64]> = vertices.iter_rows().collect();
+        let image: Vec<&[i64]> = projected.iter_rows().collect();
+        let origin: Vec<Integer> = input
+            .first()
+            .ok_or_else(mismatch)?
+            .iter()
+            .map(|&x| Integer::from(x))
+            .collect();
+        let at = |row: &[i64], k: usize| row.get(k).copied().ok_or_else(mismatch);
+        let mut basis = vec![Integer::new(); ambient.checked_mul(rank).ok_or_else(mismatch)?];
+        for b in 0..rank {
+            // The pivot of projected coordinate b: its first nonzero vertex.
+            let pivot = image
+                .iter()
+                .position(|row| row.get(b).is_some_and(|&x| x != 0))
+                .ok_or_else(mismatch)?;
+            let (source, target) = (
+                input.get(pivot).ok_or_else(mismatch)?,
+                image.get(pivot).ok_or_else(mismatch)?,
+            );
+            let diagonal = Integer::from(at(target, b)?);
+            for j in 0..ambient {
+                // Column b of B H[:, P] = M[:, P]; earlier columns are known.
+                let mut rest =
+                    Integer::from(at(source, j)?) - origin.get(j).ok_or_else(mismatch)?;
+                for a in 0..b {
+                    let known = basis.get(j * rank + a).ok_or_else(mismatch)?;
+                    rest -= Integer::from(known * at(target, a)?);
+                }
+                if !rest.is_divisible(&diagonal) {
+                    return Err(mismatch());
+                }
+                *basis.get_mut(j * rank + b).ok_or_else(mismatch)? = rest.div_exact(&diagonal);
+            }
+        }
+        let embedding = Self {
+            origin,
+            basis,
+            rank,
+        };
+        if embedding.apply(projected)? != *vertices {
+            return Err(mismatch());
+        }
+        Ok(embedding)
+    }
+
+    /// The input coordinates of `points`, given in projected coordinates.
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "rug integers cannot overflow"
+    )]
+    pub fn apply(&self, points: &Matrix) -> Result<Matrix, ProjectionError> {
+        if points.columns() != self.rank {
+            return Err(ProjectionError::Mismatch);
+        }
+        let mut values = Vec::with_capacity(points.rows().saturating_mul(self.origin.len()));
+        for point in points.iter_rows() {
+            for (j, origin) in self.origin.iter().enumerate() {
+                let mut x = origin.clone();
+                for (k, &y) in point.iter().enumerate() {
+                    let entry = self
+                        .basis
+                        .get(j * self.rank + k)
+                        .ok_or(ProjectionError::Mismatch)?;
+                    x += Integer::from(entry * y);
+                }
+                values.push(x.to_i64().ok_or(ProjectionError::Overflow)?);
+            }
+        }
+        Matrix::new(self.origin.len(), values).map_err(|_| ProjectionError::Overflow)
+    }
 }
 
 #[cfg(test)]

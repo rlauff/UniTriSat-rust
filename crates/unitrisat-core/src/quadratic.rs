@@ -15,7 +15,7 @@
 //! exact LP, runs only where its answer can still matter:
 //! - on every flag triangulation (it decides quadraticity);
 //! - on the others only while no regular triangulation has been seen and
-//!   fewer than the regularity-test cap of tests (D1) have run; tests on
+//!   fewer than the regularity-test cap of tests have run; tests on
 //!   flag triangulations count towards the cap.
 //!
 //! Without learned conflicts, [`Counts::flag`] and [`Counts::quadratic`] are
@@ -76,6 +76,7 @@ pub struct Quadratic<'a, R, F = Flag<'a>> {
     flag: F,
     regular: &'a R,
     max_tests: Option<NonZeroU64>,
+    flag_only: bool,
     flags: AtomicU64,
     regulars: AtomicU64,
     quadratics: AtomicU64,
@@ -85,19 +86,29 @@ pub struct Quadratic<'a, R, F = Flag<'a>> {
 
 impl<'a, R: Classify, F: Classify<Error = FlagError>> Quadratic<'a, R, F> {
     /// The combination of `flag` and the regularity check `regular`, with
-    /// at most `max_tests` regularity tests (D1's regularity-test cap) while
+    /// at most `max_tests` regularity tests (the regularity-test cap) while
     /// "has a regular triangulation" is undecided.
     pub fn new(flag: F, regular: &'a R, max_tests: Option<NonZeroU64>) -> Self {
         Self {
             flag,
             regular,
             max_tests,
+            flag_only: false,
             flags: AtomicU64::new(0),
             regulars: AtomicU64::new(0),
             quadratics: AtomicU64::new(0),
             tests: AtomicU64::new(0),
             skipped: AtomicBool::new(false),
         }
+    }
+
+    /// Restrict regularity tests and counts to flag triangulations. Nonflag
+    /// candidates are rejected without consuming the regularity-test cap or
+    /// making the result limited. In this mode regular and quadratic counts
+    /// coincide. The default retains Julia's broader regularity search.
+    pub fn with_flag_only(mut self, flag_only: bool) -> Self {
+        self.flag_only = flag_only;
+        self
     }
 
     /// The flag classifier, which may carry optional observation state.
@@ -160,10 +171,14 @@ impl<R: Classify, F: Classify<Error = FlagError>> Classify for Quadratic<'_, R, 
         if flag {
             bump(&self.flags);
             bump(&self.tests);
-        } else if !self.claim_undecided_test() {
-            return Ok(false.into());
+        } else if self.flag_only || !self.claim_undecided_test() {
+            // The regularity test is skipped: regularity stays unknown.
+            return Ok(Classification {
+                flag: Some(false),
+                ..Classification::from(false)
+            });
         }
-        let mut regular = self
+        let regular = self
             .regular
             .classify(simplices)
             .map_err(QuadraticError::Regular)?;
@@ -173,8 +188,12 @@ impl<R: Classify, F: Classify<Error = FlagError>> Classify for Quadratic<'_, R, 
                 bump(&self.quadratics);
             }
         }
-        regular.target &= flag;
-        Ok(regular)
+        Ok(Classification {
+            target: regular.target && flag,
+            conflict: regular.conflict,
+            regular: Some(regular.target),
+            flag: Some(flag),
+        })
     }
 }
 

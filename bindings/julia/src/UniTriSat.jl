@@ -63,7 +63,10 @@ function _triangulate(input;
         isnothing(option) || throw(ArgumentError("Kissat is incompatible with $option: it cannot add clauses after solving; use PicoSAT or CaDiCaL"))
         Sys.iswindows() && throw(ArgumentError("Kissat is unavailable on Windows; use PicoSAT or CaDiCaL"))
     end
-    flag_SAT && throw(ArgumentError("flag_SAT is retired; use flag_triangulation=true"))
+    # As in the original package, flag_SAT adds SAT flag clauses on top of the
+    # per-triangulation check selected by flag_triangulation.
+    flag_SAT && !flag_triangulation &&
+        throw(ArgumentError("flag_SAT=true requires flag_triangulation=true"))
     if use_normaliz
         @warn "use_normaliz is deprecated; UniTriSat now uses the exact Rust lattice engine"
     end
@@ -76,11 +79,15 @@ function _triangulate(input;
         solver = "cadical"
     end
     mode = incremental_solving ? "incremental" : parallel_split_solving ? "split" : "serial"
-    request = (protocol=1, input=input, threads=Threads.nthreads(), settings=(
+    settings = (
         backend=intersection_backend, unimodular=unimodular, regular=regular,
         flag=flag_triangulation, find_all=find_all, keep=return_triangulations, solver=solver, mode=mode,
         max_solutions=_environment_limit("UNITRISAT_MAX_SOLUTIONS"),
-        max_regularity_tests=_environment_limit("UNITRISAT_MAX_REGULARITY_TESTS")))
+        max_regularity_tests=_environment_limit("UNITRISAT_MAX_REGULARITY_TESTS"))
+    # The optional protocol field is sent only when set, so requests without
+    # flag_SAT stay valid for bridge executables that predate it.
+    flag_SAT && (settings = merge(settings, (flag_sat=true,)))
+    request = (protocol=1, input=input, threads=Threads.nthreads(), settings=settings)
     started = time_ns()
     results = _run_requests(request, plot)
     count_fields = (:number_of_triangulations_found, :number_of_regular_triangulations_found,
@@ -129,13 +136,19 @@ end
 # or the result of the primary search, including return_triangulations="none".
 function _plot_results(request, primary; invoke=_invoke, render=_plot_triangulation)
     isempty(primary) && return nothing
-    settings = merge(request.settings, (regular=false, flag=false, find_all=false, keep="first"))
+    unfiltered = Base.structdiff(request.settings, NamedTuple{(:flag_sat,)})
+    settings = merge(unfiltered, (regular=false, flag=false, find_all=false, keep="first"))
     plotting = invoke(merge(request, (settings=settings,)))
     length(plotting) == length(primary) || error("Rust plotting search returned a different number of polytopes")
     # Both ordered responses refer to exactly the same ordered batch input.
-    # Validate the whole batch before displaying any view.
+    # Validate the whole batch before displaying any view. With flag_sat the
+    # primary search counts only flag triangulations, so a polytope without
+    # one may still have a triangulation to plot; only the converse is checked.
+    restricted = get(request.settings, :flag_sat, false) === true
     for (original, result) in zip(primary, plotting)
-        (original.number_of_triangulations_found > 0) == (result.number_of_triangulations_found > 0) ||
+        primary_found = original.number_of_triangulations_found > 0
+        plotting_found = result.number_of_triangulations_found > 0
+        (restricted ? (!primary_found || plotting_found) : primary_found == plotting_found) ||
             error("Rust plotting search disagrees with the primary triangulation existence result")
         if result.number_of_triangulations_found > 0
             length(result.solution_simplices) == 1 || error("Rust plotting search did not retain its first triangulation")

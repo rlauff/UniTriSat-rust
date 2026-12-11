@@ -1,5 +1,5 @@
 use super::*;
-use crate::cli::{Cli, Solver};
+use crate::cli::{Cli, ModeArg, Solver};
 
 #[test]
 fn section_selection_is_exact_and_composable() {
@@ -14,7 +14,7 @@ fn section_selection_is_exact_and_composable() {
 #[test]
 fn progress_is_coalesced_but_final_update_is_forced() {
     let cli = Cli::try_parse_input_from(["unitrisat", "input"]).unwrap();
-    let settings = cli.search.settings(Mode::Serial, Solver::Picosat);
+    let settings = cli.search.settings(ModeArg::Serial, Solver::Picosat);
     let mut report = Reporter::new(
         TerminalOutput::parse("running").unwrap(),
         false,
@@ -53,7 +53,7 @@ fn progress_is_coalesced_but_final_update_is_forced() {
 #[test]
 fn incremental_counters_flush_changed_values_and_reset_for_each_polytope() {
     let cli = Cli::try_parse_input_from(["unitrisat", "input", "--mode", "incremental"]).unwrap();
-    let settings = cli.search.settings(Mode::Serial, Solver::Picosat);
+    let settings = cli.search.settings(ModeArg::Serial, Solver::Picosat);
     let mut report = Reporter::new(
         TerminalOutput::parse("running").unwrap(),
         false,
@@ -134,7 +134,7 @@ fn incremental_counters_are_not_shown_in_other_modes_or_without_running_output()
         ("incremental", "final"),
     ] {
         let cli = Cli::try_parse_input_from(["unitrisat", "input", "--mode", mode]).unwrap();
-        let settings = cli.search.settings(Mode::Serial, Solver::Picosat);
+        let settings = cli.search.settings(ModeArg::Serial, Solver::Picosat);
         let mut report =
             Reporter::new(TerminalOutput::parse(sections).unwrap(), false, 1, settings);
         let mut out = Vec::new();
@@ -167,7 +167,7 @@ fn frame_value<'a>(frame: &'a str, label: &str) -> Option<&'a str> {
 #[test]
 fn classification_rejections_are_throttled_exact_and_final_snapshot_is_visible() {
     let cli = Cli::try_parse_input_from(["unitrisat", "input", "--regular", "--flag"]).unwrap();
-    let settings = cli.search.settings(Mode::Serial, Solver::Picosat);
+    let settings = cli.search.settings(ModeArg::Serial, Solver::Picosat);
     let mut report = Reporter::new(
         TerminalOutput::parse("running").unwrap(),
         false,
@@ -237,7 +237,7 @@ fn live_rejection_snapshots_obey_filter_and_running_section_selection() {
                 .chain(filters.iter().copied()),
         )
         .unwrap();
-        let settings = cli.search.settings(Mode::Serial, Solver::Picosat);
+        let settings = cli.search.settings(ModeArg::Serial, Solver::Picosat);
         let mut report = Reporter::new(TerminalOutput::parse(section).unwrap(), false, 1, settings);
         let mut out = Vec::new();
         report.begin(1, &mut out).unwrap();
@@ -291,7 +291,7 @@ fn replayed_rows_do_not_fabricate_unavailable_live_counters() {
         "incremental",
     ])
     .unwrap();
-    let settings = cli.search.settings(Mode::Serial, Solver::Picosat);
+    let settings = cli.search.settings(ModeArg::Serial, Solver::Picosat);
     let mut report = Reporter::new(TerminalOutput::parse("all").unwrap(), false, 1, settings);
     let mut out = Vec::new();
     report.begin(1, &mut out).unwrap();
@@ -336,7 +336,7 @@ fn parallel_report(args: &[&str], sections: &str, terminal: bool) -> ParallelRep
         TerminalOutput::parse(sections).unwrap(),
         terminal,
         3,
-        cli.search.settings(Mode::Serial, Solver::Picosat),
+        cli.search.settings(ModeArg::Serial, Solver::Picosat),
         3,
     )
 }
@@ -610,12 +610,10 @@ fn parallel_terminal_resize_and_oversized_frames_do_not_erase_previous_output() 
 
 #[test]
 fn worker_inline_columns_align_with_minimum_frame_widths_and_no_header() {
-    let settings = Settings {
-        regular: true,
-        flag: true,
-        mode: Mode::Incremental,
-        ..Settings::default()
-    };
+    let settings = Settings::default()
+        .with_regular(true)
+        .with_flag(true)
+        .with_mode(Mode::Incremental);
     let first = WorkerSnapshot {
         index: Some(1),
         stage: WorkerStage::Search,
@@ -683,10 +681,7 @@ fn worker_inline_columns_align_with_minimum_frame_widths_and_no_header() {
 
 #[test]
 fn exhausted_flag_sat_search_does_not_claim_no_triangulation_exists() {
-    let settings = Settings {
-        flag_sat: true,
-        ..Settings::default()
-    };
+    let settings = Settings::default().with_flag_sat(true);
     let mut report = Reporter::new(TerminalOutput::parse("final").unwrap(), false, 1, settings);
     let row = Row {
         index: 1,
@@ -720,7 +715,7 @@ fn exhausted_flag_sat_search_does_not_claim_no_triangulation_exists() {
 #[test]
 fn eta_places_low_confidence_immediately_after_the_time() {
     let cli = Cli::try_parse_input_from(["unitrisat", "input"]).unwrap();
-    let settings = cli.search.settings(Mode::Serial, Solver::Picosat);
+    let settings = cli.search.settings(ModeArg::Serial, Solver::Picosat);
     let mut report = Reporter::new(
         TerminalOutput::parse("running").unwrap(),
         false,
@@ -766,5 +761,73 @@ fn worker_stage_transitions_keep_following_columns_fixed_across_frames() {
                 "{stage:?}: {frame}"
             );
         }
+    }
+}
+
+#[test]
+fn symmetry_setting_reports_effective_state_with_aligned_values() {
+    for (enabled, goal, expected) in [
+        (false, Goal::First, "disabled"),
+        (true, Goal::First, "active (verified symmetries only)"),
+        (true, Goal::All, "disabled (ignored with --all)"),
+    ] {
+        let settings = Settings::default()
+            .with_break_symmetries(enabled)
+            .with_goal(goal);
+        let report = Reporter::new(
+            TerminalOutput::parse("initial").unwrap(),
+            false,
+            1,
+            settings,
+        );
+        let mut output = Vec::new();
+        report.initial(&mut output).unwrap();
+        let output = String::from_utf8(output).unwrap();
+        let line = output
+            .lines()
+            .find(|line| line.starts_with("Breaking symmetries:"))
+            .unwrap();
+        assert_eq!(&line[37..], expected);
+        assert_eq!(line[..37].trim_end(), "Breaking symmetries:");
+    }
+}
+
+#[test]
+fn carrier_negative_summary_requires_completion_even_when_models_were_rejected() {
+    for status in [Status::Ok, Status::Capped, Status::RegLimit] {
+        let settings = Settings::default().with_flag_carrier(true);
+        let mut report = Reporter::new(TerminalOutput::parse("final").unwrap(), false, 1, settings);
+        let row = Row {
+            index: 1,
+            status,
+            triangulations: 3,
+            regular: 0,
+            flag: 0,
+            quadratic: 0,
+            seconds: 0.0,
+        };
+        report.row(&row);
+        let mut tally = Tally {
+            polytopes: 1,
+            ..Tally::default()
+        };
+        tally.add(&row);
+        let mut out = Vec::new();
+        report.finish(&tally, &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert_eq!(
+            frame_value(&text, "No unimodular flag triangulation:"),
+            Some(if status == Status::Ok { "1" } else { "0" })
+        );
+        assert_eq!(
+            frame_value(&text, "Unknown / incomplete:"),
+            if status == Status::Ok {
+                None
+            } else {
+                Some("1")
+            }
+        );
+        assert_eq!(frame_value(&text, "No unimodular triangulation:"), None);
+        assert_eq!(frame_value(&text, "Triangulatable:"), None);
     }
 }

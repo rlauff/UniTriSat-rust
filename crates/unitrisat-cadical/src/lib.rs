@@ -1,13 +1,19 @@
 //! Safe FFI over the vendored, patched CaDiCaL 2.2.1.
 //!
 //! [`Solver`] owns one native instance and enforces CaDiCaL's state machine
-//! in Rust (REVIEW.md R9): clauses are submitted whole, assumptions only for
+//! in Rust: clauses are submitted whole, assumptions only for
 //! the next solve, and the model can be read only after a satisfiable solve.
 //! An invalid call returns an error instead of reaching C++, where CaDiCaL's
 //! `REQUIRE` checks would abort the process. Solving can be interrupted
 //! through [`Control`]: a shared stop flag and an optional deadline, polled
 //! by CaDiCaL's terminator. The solver supports incremental use: clauses may
 //! be added between solves.
+//!
+//! # Linking
+//!
+//! CaDiCaL's C++ symbols (namespace `CaDiCaL`) are linked statically and
+//! exported without a prefix, so a binary that uses this crate cannot also link
+//! another copy of CaDiCaL.
 
 #![cfg_attr(
     not(test),

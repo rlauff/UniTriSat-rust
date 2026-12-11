@@ -21,7 +21,7 @@
 //! All modes take the same [`Options`]:
 //! - [`Goal`]: stop at the first target triangulation, or enumerate all;
 //! - [`Keep`]: which target triangulations to return;
-//! - the solution cap and the deadline of D1.
+//! - an optional solution cap and an optional deadline.
 //!
 //! A [`Classify`] hook decides which triangulations are targets; this is
 //! where per-triangulation checks such as regularity plug in. With
@@ -40,7 +40,7 @@
 //! indices, and [`Keep::All`] returns them sorted, so every mode, backend
 //! and thread count returns the same list for a complete search. Which
 //! triangulation is found first may differ between modes and runs, as in
-//! Julia (REVIEW.md R6).
+//! Julia.
 
 use crate::cnf::Cnf;
 use crate::intersect::IntersectError;
@@ -50,7 +50,7 @@ use std::{
     convert::Infallible,
     num::NonZeroU64,
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Instant,
@@ -84,7 +84,7 @@ pub enum Keep {
 }
 
 /// Settings shared by all modes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct Options {
     /// The SAT solver.
     pub backend: Backend,
@@ -92,12 +92,101 @@ pub struct Options {
     pub goal: Goal,
     /// Which target triangulations to return.
     pub keep: Keep,
-    /// Stop after this many triangulations (D1's solution cap); the search
+    /// Stop after this many triangulations (the solution cap); the search
     /// is then [`Outcome::Capped`].
     pub max_solutions: Option<NonZeroU64>,
-    /// Stop when this instant has passed (D1's per-job timeout); the search
+    /// Stop when this instant has passed (the timeout); the search
     /// is then [`Outcome::TimedOut`].
     pub deadline: Option<Instant>,
+    /// External cancellation; a cancelled search is
+    /// [`Outcome::Cancelled`].
+    pub cancel: Option<Arc<Cancel>>,
+}
+
+/// External cancellation of searches, shareable between threads.
+///
+/// [`Cancel::cancel`] interrupts every solver of every search that has this
+/// handle in its [`Options::cancel`], now or later. Searches register their
+/// solver interruption flags while they run and remove them when they end,
+/// so one handle may serve many consecutive or concurrent searches.
+#[derive(Debug, Default)]
+pub struct Cancel {
+    requested: AtomicBool,
+    stops: Mutex<Vec<Arc<AtomicBool>>>,
+    /// Cancelling the parent cancels this handle too.
+    parent: Option<Arc<Cancel>>,
+}
+
+impl Cancel {
+    /// A handle that has not been cancelled.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A handle that is also cancelled whenever `parent` is, while cancelling
+    /// it leaves `parent` alone.
+    pub fn linked(parent: Arc<Cancel>) -> Self {
+        Self {
+            parent: Some(parent),
+            ..Self::default()
+        }
+    }
+
+    /// Requests cancellation and interrupts every registered solver.
+    pub fn cancel(&self) {
+        self.requested.store(true, Ordering::SeqCst);
+        for stop in self.lock().iter() {
+            stop.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Whether [`Cancel::cancel`] has been called on this handle or a
+    /// parent.
+    pub fn is_cancelled(&self) -> bool {
+        self.requested.load(Ordering::SeqCst)
+            || self.parent.as_deref().is_some_and(Cancel::is_cancelled)
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<Arc<AtomicBool>>> {
+        self.stops.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Registers a solver interruption flag until the returned guard drops.
+    /// The flag is set at once if cancellation was already requested.
+    fn register<'a>(&'a self, stop: &Arc<AtomicBool>) -> Registration<'a> {
+        let mut stops = self.lock();
+        stops.push(Arc::clone(stop));
+        if self.is_cancelled() {
+            stop.store(true, Ordering::SeqCst);
+        }
+        drop(stops);
+        Registration {
+            cancel: self,
+            stop: Arc::clone(stop),
+            parent: self
+                .parent
+                .as_deref()
+                .map(|parent| Box::new(parent.register(stop))),
+        }
+    }
+}
+
+/// Removes a registered flag from its [`Cancel`] (and its parents) when
+/// dropped.
+struct Registration<'a> {
+    cancel: &'a Cancel,
+    stop: Arc<AtomicBool>,
+    #[allow(dead_code, reason = "unregisters from the parent when dropped")]
+    parent: Option<Box<Registration<'a>>>,
+}
+
+impl Drop for Registration<'_> {
+    fn drop(&mut self) {
+        let mut stops = self.cancel.lock();
+        if let Some(position) = stops.iter().position(|s| Arc::ptr_eq(s, &self.stop)) {
+            stops.swap_remove(position);
+        }
+    }
 }
 
 /// How a search ended.
@@ -115,6 +204,8 @@ pub enum Outcome {
     Capped,
     /// The deadline passed: the counts are lower bounds.
     TimedOut,
+    /// [`Options::cancel`] was cancelled: the counts are lower bounds.
+    Cancelled,
 }
 
 /// The result of a search.
@@ -132,7 +223,8 @@ pub struct Enumeration {
     pub triangulations: Vec<Vec<u32>>,
 }
 
-/// One classification result, optionally with a certified rejection conflict.
+/// One classification result, optionally with a certified rejection conflict
+/// and the individual facts the classifier established.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Classification {
     /// Whether this triangulation is a target.
@@ -142,13 +234,20 @@ pub struct Classification {
     /// may exclude every triangulation containing this subset. The classifier
     /// must prove this stronger condition, not merely reject the current model.
     pub conflict: Option<Vec<u32>>,
+    /// Whether the triangulation is regular, if the classifier tested it.
+    pub regular: Option<bool>,
+    /// Whether the triangulation is flag, if the classifier tested it.
+    pub flag: Option<bool>,
 }
 
+/// A target decision without conflict or individual facts.
 impl From<bool> for Classification {
     fn from(target: bool) -> Self {
         Self {
             target,
             conflict: None,
+            regular: None,
+            flag: None,
         }
     }
 }
@@ -300,7 +399,7 @@ struct Search<'a, C: Classify> {
     options: &'a Options,
     classify: &'a C,
     /// Interrupts every solver of this search. It is set only together with
-    /// one of `target_found`, `capped` or `failed`.
+    /// one of `target_found`, `capped` or `failed`, or by `Options::cancel`.
     stop: Arc<AtomicBool>,
     /// Triangulations counted, at most the cap.
     found: AtomicU64,
@@ -311,15 +410,22 @@ struct Search<'a, C: Classify> {
     timed_out: AtomicBool,
     /// Some solver was interrupted by `stop`.
     interrupted: AtomicBool,
+    /// Keeps `stop` registered with [`Options::cancel`].
+    _cancel: Option<Registration<'a>>,
 }
 
 impl<'a, C: Classify> Search<'a, C> {
     fn new(options: &'a Options, classify: &'a C) -> Self {
         let stop = Arc::default();
         classify.register_stop(&stop);
+        let cancel = options
+            .cancel
+            .as_deref()
+            .map(|cancel| cancel.register(&stop));
         Self {
             options,
             classify,
+            _cancel: cancel,
             stop,
             found: AtomicU64::new(0),
             targets: AtomicU64::new(0),
@@ -335,6 +441,14 @@ impl<'a, C: Classify> Search<'a, C> {
     fn end(&self, reason: &AtomicBool) {
         reason.store(true, Ordering::SeqCst);
         self.stop.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether external cancellation was requested.
+    fn cancelled(&self) -> bool {
+        self.options
+            .cancel
+            .as_deref()
+            .is_some_and(Cancel::is_cancelled)
     }
 
     /// Whether the deadline has passed; if so, records it.
@@ -455,6 +569,10 @@ impl<'a, C: Classify> Search<'a, C> {
             if self.deadline_passed() {
                 break;
             }
+            if self.cancelled() {
+                self.interrupted.store(true, Ordering::SeqCst);
+                break;
+            }
             match solver.solve(&[], &control)? {
                 Status::Sat => {
                     solver.model_prefix(cnf.simplex_variables(), &mut model)?;
@@ -492,6 +610,8 @@ impl<'a, C: Classify> Search<'a, C> {
             Outcome::Capped
         } else if flag(&self.timed_out) {
             Outcome::TimedOut
+        } else if self.cancelled() && flag(&self.interrupted) {
+            Outcome::Cancelled
         } else if flag(&self.interrupted) || flag(&self.failed) {
             // A solver stopped without a reason: the search is incomplete.
             return Err(EnumerateError::Internal);

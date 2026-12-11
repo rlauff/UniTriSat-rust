@@ -1,61 +1,56 @@
 {
- "schema": "unitrisat lean CaDiCaL provenance v2",
+ "schema": "unitrisat-cadical vendor provenance v3",
+ "note": "Paths are relative to the crate root. upstream_path names the file inside the upstream source archive. SHA256SUMS in this directory lists the hashes of the shipped files.",
  "upstream": {
   "project": "CaDiCaL",
+  "repository": "https://github.com/arminbiere/cadical",
   "release": "2.2.1",
   "commit": "4198d817d0dcde5b1240eefbff70b555b7df2af9",
-  "archive": "Opus/responses/task-0032/submission/cadical-4198d817d0dcde5b1240eefbff70b555b7df2af9.tar.gz",
-  "archive_sha256": "a6f173de529a6b13a10aeae225304bea198641e5256b16f696dbe98c59d3d56d",
-  "extraction_record": "rust/target/native-source-acquired-20261014/EXTRACTION.json",
-  "extraction_record_sha256": "d74d42658015986d614ae16c794b4ed271e28bf96446b2eafce60cecf8935ee1"
+  "archive": "cadical-4198d817d0dcde5b1240eefbff70b555b7df2af9.tar.gz",
+  "archive_sha256": "a6f173de529a6b13a10aeae225304bea198641e5256b16f696dbe98c59d3d56d"
  },
- "approval": {
-  "path": "docs/rust-migration/blocks/B17-cadical/contract-20261014/LEAD_API_APPROVAL.json",
-  "sha256": "7c6466a8c0777cc8322cd1e0717e167c891f9183f4fa102729c1ada39a595155"
- },
- "reviewed_inputs": {
-  "CONTRACT_DRAFT.md": "a2cdc9a6af58a37813072538977d224fbb7e5fe09db41f06f9e2d7e57cee3e03",
-  "BUILD_AND_BLOCKERS_DRAFT.md": "21ccb4e4a264e1f0a0c554221963451cbfbb55c780759fbb51f03bcd6380dfa3",
-  "BUILD_INPUTS_DRAFT.json": "1459947c0339b6e384d5c638d46119a64c92cf6a7f7ced9c0dfa91cc8381497c",
-  "SOURCE_DELTA.json": "30b914fc4d532af96b1580809e85e1763a3d35bf23ebfbc5f6cdb15c1f94ead0",
-  "cadical-unitrisat-boundary.patch": "4588ff1adbc5a7e66239a1001deb41d0c21a21b6e1c36f06dae8ce7356420be0",
-  "STATIC_PATCH_CHECK.json": "03a374e8d2f8d1daf8635f0c8e868667dc1f7c97581477b04f76d65057eaa1b2"
- },
- "patch": {
-  "path": "vendor/patches/cadical-unitrisat-boundary.patch",
-  "sha256": "4588ff1adbc5a7e66239a1001deb41d0c21a21b6e1c36f06dae8ce7356420be0",
-  "application": "GNU patch -p1 --fuzz=0 --no-backup-if-mismatch --batch -d vendor/cadical; exit 0; all 10 hunks applied at their stated lines (no offset/fuzz messages); no .orig/.rej",
-  "files": {
-   "src/internal.cpp": {
-    "original_sha256": "2d12a8bad62535cd8fc1c9ba3e440a61db8fe67f8396363690e44d3052362404",
-    "original_copy_sha256": "2d12a8bad62535cd8fc1c9ba3e440a61db8fe67f8396363690e44d3052362404",
-    "patched_sha256": "1cfdfd438335f95854fa1933d2c12d3f09ecb81e86d219c2e208ce56a14afa9e",
-    "expected_patched_sha256": "1cfdfd438335f95854fa1933d2c12d3f09ecb81e86d219c2e208ce56a14afa9e",
-    "match": true
-   },
-   "src/compact.cpp": {
-    "original_sha256": "367a307660740c49edce695bab29b6ba00a1b3628f9fc618223e9d96fbb3f77f",
-    "original_copy_sha256": "367a307660740c49edce695bab29b6ba00a1b3628f9fc618223e9d96fbb3f77f",
-    "patched_sha256": "068d639c956c11524afc3ca701e30303d91bf5609fcdd62f6a316d47c0abc246",
-    "expected_patched_sha256": "068d639c956c11524afc3ca701e30303d91bf5609fcdd62f6a316d47c0abc246",
-    "match": true
-   },
-   "src/options.cpp": {
-    "original_sha256": "cedba3073aa6fe83bbf3044fb86a6f042fc329cdbe48afc76c14042994b0d591",
-    "original_copy_sha256": "cedba3073aa6fe83bbf3044fb86a6f042fc329cdbe48afc76c14042994b0d591",
-    "patched_sha256": "c781a287e45cc1960be3ee01446d8b70bf01492ba9666fae6df93269771a577f",
-    "expected_patched_sha256": "c781a287e45cc1960be3ee01446d8b70bf01492ba9666fae6df93269771a577f",
-    "match": true
-   },
-   "src/solver.cpp": {
-    "original_sha256": "5c69320029787b6f8eaf9c02fb788a8eca13d0ad73f6a709ce8ac3ae4798fa2f",
-    "original_copy_sha256": "5c69320029787b6f8eaf9c02fb788a8eca13d0ad73f6a709ce8ac3ae4798fa2f",
-    "patched_sha256": "9dee92b96a31937f5e123f7ff8de27cebe598495972d81f50fa8270f4858f212",
-    "expected_patched_sha256": "9dee92b96a31937f5e123f7ff8de27cebe598495972d81f50fa8270f4858f212",
-    "match": true
+ "patches": [
+  {
+   "path": "vendor/patches/cadical-unitrisat-boundary.patch",
+   "sha256": "4588ff1adbc5a7e66239a1001deb41d0c21a21b6e1c36f06dae8ce7356420be0",
+   "summary": "Make two process-wide scratch pointers thread_local (src/internal.cpp, src/compact.cpp) and compile out the reading of CADICAL_* environment variables when UNITRISAT_NO_ENVIRONMENT is defined (src/options.cpp, src/solver.cpp), so that several solver instances can run in parallel threads without data races and without depending on the environment.",
+   "application": "Apply first, to the upstream tree: patch -p1 --fuzz=0 --batch --no-backup-if-mismatch -d vendor/cadical < vendor/patches/cadical-unitrisat-boundary.patch",
+   "files": {
+    "src/internal.cpp": {
+     "before_sha256": "2d12a8bad62535cd8fc1c9ba3e440a61db8fe67f8396363690e44d3052362404",
+     "patched_sha256": "1cfdfd438335f95854fa1933d2c12d3f09ecb81e86d219c2e208ce56a14afa9e"
+    },
+    "src/compact.cpp": {
+     "before_sha256": "367a307660740c49edce695bab29b6ba00a1b3628f9fc618223e9d96fbb3f77f",
+     "patched_sha256": "068d639c956c11524afc3ca701e30303d91bf5609fcdd62f6a316d47c0abc246"
+    },
+    "src/options.cpp": {
+     "before_sha256": "cedba3073aa6fe83bbf3044fb86a6f042fc329cdbe48afc76c14042994b0d591",
+     "patched_sha256": "c781a287e45cc1960be3ee01446d8b70bf01492ba9666fae6df93269771a577f"
+    },
+    "src/solver.cpp": {
+     "before_sha256": "5c69320029787b6f8eaf9c02fb788a8eca13d0ad73f6a709ce8ac3ae4798fa2f",
+     "patched_sha256": "9dee92b96a31937f5e123f7ff8de27cebe598495972d81f50fa8270f4858f212"
+    }
+   }
+  },
+  {
+   "path": "vendor/patches/0002-immutable-options.patch",
+   "sha256": "4993d20f9061a77da5f0f7b825afe81b8ef0d7240e60fbbdbc5aaab811cae896",
+   "summary": "Remove racing constructor writes to Options::table. Immutable metadata is constant-initialized because reportdefault is constexpr 0; standalone frontends that change that value are intentionally absent from this library-only vendor tree. All option values, limits, order, and instance storage mapping are unchanged.",
+   "application": "Apply second, after cadical-unitrisat-boundary.patch, with the same options. Reversing both patches restores every shipped source to its upstream SHA-256.",
+   "files": {
+    "src/options.cpp": {
+     "before_sha256": "c781a287e45cc1960be3ee01446d8b70bf01492ba9666fae6df93269771a577f",
+     "patched_sha256": "d235bcf731d8ea86a4c5795b662c313db04f480deec8ed765d0823ec07e21922"
+    },
+    "src/options.hpp": {
+     "before_sha256": "86671609613d4e4cd8ceb74866f2dd5909d2b6dc556aaa1b64a75bd3e1f1e426",
+     "patched_sha256": "bf6695bce0d26e25944ac1eeb7018e53c91ce6f624e9666956f0bc28c83b27fb"
+    }
    }
   }
- },
+ ],
  "counts": {
   "vendored_files": 159,
   "cpp_translation_units": 89,
@@ -63,7 +58,7 @@
   "headers": 66,
   "byte_exact_upstream": 154,
   "patched": 5,
-  "omitted_historical_files": 2
+  "omitted_upstream_files": 2
  },
  "files": [
   {
@@ -1343,14 +1338,13 @@
    "state": "byte_exact_upstream"
   }
  ],
- "historical_records_notice": "The upstream, approval and reviewed_inputs paths identify read-only historical migration records, now under /home/robert/Code/UniTriSat-migration-archive-2026-10-14/. They are not files shipped in this crate. Original-copy hashes in patch refer to historical inputs. The patch object describes the first patch intermediate state; additional_patches apply in order; files describes the final shipped tree.",
- "omitted_historical_files": [
+ "omitted_upstream_files": [
   {
    "path": "vendor/cadical/configure",
    "upstream_path": "cadical-4198d817d0dcde5b1240eefbff70b555b7df2af9/configure",
    "upstream_sha256": "cc739cbdd19ed29ec7314aa81c412b925c1fe6a5c158d22f75b29190cbcc741a",
    "vendor_sha256": "cc739cbdd19ed29ec7314aa81c412b925c1fe6a5c158d22f75b29190cbcc741a",
-   "role": "build_reference_not_executed",
+   "role": "build_script_not_shipped",
    "state": "byte_exact_upstream"
   },
   {
@@ -1358,26 +1352,8 @@
    "upstream_path": "cadical-4198d817d0dcde5b1240eefbff70b555b7df2af9/makefile.in",
    "upstream_sha256": "3e40c540a2600d2859dee6c0ac175c28737c2d6715fded68e609f4814ef2f418",
    "vendor_sha256": "3e40c540a2600d2859dee6c0ac175c28737c2d6715fded68e609f4814ef2f418",
-   "role": "build_reference_not_executed",
+   "role": "build_script_not_shipped",
    "state": "byte_exact_upstream"
-  }
- ],
- "additional_patches": [
-  {
-   "path": "vendor/patches/0002-immutable-options.patch",
-   "sha256": "4993d20f9061a77da5f0f7b825afe81b8ef0d7240e60fbbdbc5aaab811cae896",
-   "reason": "Remove racing constructor writes to Options::table. Immutable metadata is constant-initialized because reportdefault is constexpr 0; standalone frontends that change that value are intentionally absent from this library-only vendor tree. All option values, limits, order, and instance storage mapping are unchanged.",
-   "application": "Apply after cadical-unitrisat-boundary.patch with GNU patch -p1 --fuzz=0 --batch --no-backup-if-mismatch. Reverse both patches verifies every retained source against its upstream SHA-256; forward reapplication reproduces every retained source byte-for-byte, with no fuzz/offsets.",
-   "files": {
-    "src/options.cpp": {
-     "before_sha256": "c781a287e45cc1960be3ee01446d8b70bf01492ba9666fae6df93269771a577f",
-     "patched_sha256": "d235bcf731d8ea86a4c5795b662c313db04f480deec8ed765d0823ec07e21922"
-    },
-    "src/options.hpp": {
-     "before_sha256": "86671609613d4e4cd8ceb74866f2dd5909d2b6dc556aaa1b64a75bd3e1f1e426",
-     "patched_sha256": "bf6695bce0d26e25944ac1eeb7018e53c91ce6f624e9666956f0bc28c83b27fb"
-    }
-   }
   }
  ]
 }

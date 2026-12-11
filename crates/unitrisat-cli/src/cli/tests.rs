@@ -35,6 +35,8 @@ fn direct_help_lists_flags_and_no_commands_or_dataset_paths() {
         "--regular-learn",
         "--flag",
         "--flag-sat",
+        "--flag-carrier",
+        "--break-symmetries",
         "--all",
         "--checkpoint",
         "--terminal-output",
@@ -175,10 +177,10 @@ fn direct_flags_work_before_or_after_filename_and_aliases_are_typed() {
         "input.txt",
     ])
     .unwrap();
-    let s = first.search.settings(Mode::Serial, Solver::Picosat);
+    let s = first.search.settings(ModeArg::Serial, Solver::Picosat);
     assert_eq!(s.intersection_backend, IntersectionBackend::Gpu);
     assert_eq!(s.mode, Mode::Incremental);
-    assert_eq!(s.backend, Backend::Cadical);
+    assert_eq!(s.solver, unitrisat::Solver::Cadical);
     assert_eq!(s.goal, Goal::All);
     assert!(s.regular && s.flag);
     let second = parse(&[
@@ -396,8 +398,8 @@ fn kissat_valid_options_and_default_solver_are_preserved() {
             ])
             .unwrap();
             assert_eq!(
-                cli.search.settings(Mode::Serial, Solver::Picosat).backend,
-                Backend::Kissat
+                cli.search.settings(ModeArg::Serial, Solver::Picosat).solver,
+                unitrisat::Solver::Kissat
             );
         }
     }
@@ -405,9 +407,9 @@ fn kissat_valid_options_and_default_solver_are_preserved() {
         parse(&["input"])
             .unwrap()
             .search
-            .settings(Mode::Serial, Solver::Picosat)
-            .backend,
-        Backend::PicoSat
+            .settings(ModeArg::Serial, Solver::Picosat)
+            .solver,
+        unitrisat::Solver::PicoSat
     );
 }
 
@@ -465,6 +467,7 @@ fn snapshot_inherits_settings_and_explicit_defaults_clear_saved_values() {
         "--regular-learn",
         "--flag",
         "--flag-sat",
+        "--break-symmetries",
         "--solver=cadical",
         "--mode=incremental",
         "--backend=gpu",
@@ -502,6 +505,7 @@ fn snapshot_inherits_settings_and_explicit_defaults_clear_saved_values() {
         "--regular-learn=false",
         "--flag-triangulation=false",
         "--flag-sat=false",
+        "--break-symmetries=false",
         "--solver=picosat",
         "--mode=serial",
         "--intersection-backend=cpu",
@@ -741,10 +745,7 @@ fn resumed_learning_overrides_inherit_regular_and_preserve_completed_rows() {
     let input = tree.path().join("points");
     let checkpoint = tree.path().join("snapshot");
     fs::write(&input, TRIANGLE.repeat(2)).unwrap();
-    let settings = Settings {
-        regular: true,
-        ..Settings::default()
-    };
+    let settings = Settings::default().with_regular(true);
     let session = Session::open(Some(&input), None, Some(&checkpoint), Some(settings)).unwrap();
     let old = Row {
         index: 1,
@@ -843,11 +844,7 @@ fn resumed_quadratic_output_projects_canonical_completed_and_fresh_rows() {
     let input = tree.path().join("points");
     let checkpoint = tree.path().join("saved");
     fs::write(&input, TRIANGLE.repeat(2)).unwrap();
-    let settings = Settings {
-        regular: true,
-        flag_sat: true,
-        ..Settings::default()
-    };
+    let settings = Settings::default().with_regular(true).with_flag_sat(true);
     let session = Session::open(Some(&input), None, Some(&checkpoint), Some(settings)).unwrap();
     let row = Row {
         index: 1,
@@ -883,11 +880,7 @@ fn projected_skipped_rows_keep_status_counts_and_seconds() {
     let mut out = Vec::new();
     write_result(
         &row,
-        Settings {
-            regular: true,
-            flag_sat: true,
-            ..Settings::default()
-        },
+        Settings::default().with_regular(true).with_flag_sat(true),
         &mut out,
     )
     .unwrap();
@@ -969,11 +962,9 @@ fn different_request_results_are_retained_without_current_query_claims() {
             let input = tree.path().join("points");
             let checkpoint = tree.path().join("checkpoint");
             fs::write(&input, TRIANGLE).unwrap();
-            let settings = Settings {
-                flag_sat: old_flag_sat,
-                goal: Goal::All,
-                ..Settings::default()
-            };
+            let settings = Settings::default()
+                .with_flag_sat(old_flag_sat)
+                .with_goal(Goal::All);
             let session =
                 Session::open(Some(&input), None, Some(&checkpoint), Some(settings)).unwrap();
             let old = Row {
@@ -1068,4 +1059,507 @@ fn capped_target_average_is_explicitly_observed() {
         Some("1.00 (observed)")
     );
     assert!(!out.contains("Average Target Solutions/Poly:"));
+}
+
+/// The JSON lines of `text`, sorted by index.
+fn json_lines(text: &str) -> Vec<serde_json::Value> {
+    let mut lines: Vec<serde_json::Value> = text
+        .lines()
+        .filter(|line| line.starts_with('{'))
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    lines.sort_by_key(|line| line["index"].as_u64().unwrap());
+    lines
+}
+
+#[test]
+fn out_implies_print_triangulations_and_both_are_listed() {
+    let help = Cli::command().render_long_help().to_string();
+    assert!(help.contains("--print-triangulations") && help.contains("--out"));
+    assert!(!parse(&["input"]).unwrap().print_triangulations);
+    assert!(
+        parse(&["input", "--print-triangulations"])
+            .unwrap()
+            .print_triangulations
+    );
+    let implied = parse(&["input", "--out", "file"]).unwrap();
+    assert!(implied.print_triangulations);
+    assert_eq!(implied.out, Some(PathBuf::from("file")));
+    assert!(parse(&["input", "--out=file", "--print-triangulations=false"]).is_err());
+}
+
+#[test]
+fn printed_triangulations_match_the_counts_in_every_driver() {
+    let tree = tempfile::tempdir().unwrap();
+    let input = tree.path().join("points");
+    // A square, the same square sheared into Z^3, and a polygon without
+    // regular-flag restrictions.
+    fs::write(
+        &input,
+        "[[0,0],[1,0],[0,1],[1,1]]\n[[2,0,5],[3,0,5],[2,1,6],[3,1,6]]\n[[0,0],[2,0],[0,2]]\n",
+    )
+    .unwrap();
+    let out = tree.path().join("triangulations.jsonl");
+    for filters in [
+        &["--all"][..],
+        &["--all", "--regular", "--flag"],
+        &[],
+        &["--flag-sat", "--all"],
+    ] {
+        let mut previous = None;
+        for driver in [
+            &["--parallel=0"][..],
+            &["--parallel=2"],
+            &["--parallel=2", "--terminal-output=none"],
+        ] {
+            let mut args = vec!["--output-format=tsv", "--out", out.to_str().unwrap()];
+            args.extend_from_slice(filters);
+            args.extend_from_slice(driver);
+            let (result, rows, _) = run(&input, &args);
+            assert_eq!(result.unwrap().polytopes, 3);
+            // Standard output keeps only the TSV rows.
+            assert!(!rows.contains('{'), "{rows}");
+            let lines = json_lines(&fs::read_to_string(&out).unwrap());
+            assert_eq!(lines.len(), 3);
+            let mut rows: Vec<Row> = rows.lines().filter_map(Row::parse).collect();
+            rows.sort_by_key(|row| row.index);
+            for (line, row) in lines.iter().zip(rows) {
+                assert_eq!(line["index"].as_u64(), Some(row.index));
+                assert_eq!(line["status"].as_str(), Some(row.status.as_str()));
+                let counted = if filters.contains(&"--flag") {
+                    row.quadratic
+                } else {
+                    row.triangulations
+                };
+                let triangulations = line["triangulations"].as_array().unwrap();
+                assert_eq!(
+                    triangulations.len() as u64,
+                    counted,
+                    "{filters:?} {driver:?}"
+                );
+                let points = line["points"].as_array().unwrap();
+                for simplex in triangulations.iter().flat_map(|t| t.as_array().unwrap()) {
+                    assert!(
+                        simplex
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .all(|p| p.as_u64().unwrap() < points.len() as u64)
+                    );
+                }
+            }
+            // The embedded square is reported in its input coordinates.
+            assert_eq!(
+                lines[1]["points"],
+                serde_json::json!([[2, 0, 5], [3, 0, 5], [2, 1, 6], [3, 1, 6]])
+            );
+            if filters.contains(&"--all") {
+                let mut sets: Vec<String> = lines
+                    .iter()
+                    .map(|l| l["triangulations"].to_string())
+                    .collect();
+                sets.sort();
+                if let Some(previous) = &previous {
+                    assert_eq!(previous, &sets);
+                }
+                previous = Some(sets);
+            }
+        }
+    }
+    // Without --out the lines go to standard output after the rows.
+    let (result, stdout, _) = run(&input, &["--print-triangulations", "--output-format=tsv"]);
+    result.unwrap();
+    assert_eq!(json_lines(&stdout).len(), 3);
+    let (_, stdout, _) = run(&input, &["--output-format=tsv"]);
+    assert!(!stdout.contains('{'));
+}
+
+#[test]
+fn resumed_runs_append_printed_triangulations_and_old_snapshots_load() {
+    let tree = tempfile::tempdir().unwrap();
+    let input = tree.path().join("points");
+    let checkpoint = tree.path().join("saved.data");
+    let out = tree.path().join("triangulations.jsonl");
+    fs::write(&input, TRIANGLE.repeat(2)).unwrap();
+    let initial = parse(&[
+        input.to_str().unwrap(),
+        "--out",
+        out.to_str().unwrap(),
+        "--terminal-output=none",
+    ])
+    .unwrap();
+    let session =
+        Session::open_positional(&input, Some(&checkpoint), |s, r| initial.resolve(s, r)).unwrap();
+    assert!(!session.resumed());
+    session.begin(1).unwrap();
+    let first = crate::job::run(
+        1,
+        &unitrisat::Matrix::new(2, vec![0, 0, 1, 0, 0, 1]).unwrap(),
+        &session.settings(),
+    )
+    .unwrap();
+    session.finish(first).unwrap();
+    session.save().unwrap();
+    drop(session);
+    // The first session's line, followed by a line torn by an interruption.
+    fs::write(&out, "{\"index\":1}\n{\"index\":2,\"sta").unwrap();
+    // The checkpoint alone restores the destination and appends to it.
+    let (result, stdout, _) = run(&checkpoint, &[]);
+    assert_eq!(result.unwrap().polytopes, 2);
+    assert!(!stdout.contains('{'));
+    let text = fs::read_to_string(&out).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 2, "{text}");
+    assert_eq!(lines[0], "{\"index\":1}");
+    assert_eq!(json_lines(lines[1])[0]["index"], 2);
+    // A snapshot written before the options existed still loads, printing
+    // nothing.
+    let mut saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&checkpoint).unwrap()).unwrap();
+    let runtime = saved["runtime"].as_object_mut().unwrap();
+    assert!(
+        runtime
+            .remove("print_triangulations")
+            .unwrap()
+            .as_bool()
+            .unwrap()
+    );
+    assert!(runtime.remove("out").unwrap().is_string());
+    fs::write(&checkpoint, saved.to_string()).unwrap();
+    let old = parse(&[checkpoint.to_str().unwrap()]).unwrap();
+    let restored = Session::open_positional(&checkpoint, None, |s, r| old.resolve(s, r)).unwrap();
+    assert!(restored.resumed());
+    let runtime = restored.runtime().unwrap();
+    assert!(!runtime.print_triangulations && runtime.out.is_none());
+    // The output must not overwrite the input or the checkpoint.
+    let (result, _, _) = run(&input, &["--out", input.to_str().unwrap()]);
+    assert!(result.is_err());
+    assert_eq!(fs::read_to_string(&input).unwrap(), TRIANGLE.repeat(2));
+}
+
+#[test]
+fn out_cannot_name_a_checkpoint_that_does_not_exist_yet() {
+    let tree = tempfile::tempdir().unwrap();
+    let input = tree.path().join("F.txt");
+    fs::write(&input, TRIANGLE).unwrap();
+    // The default checkpoint, written only if the run is interrupted.
+    let default = tree.path().join("F.txt.resume.json");
+    let (result, out, _) = run(&input, &["--out", default.to_str().unwrap()]);
+    let error = result.expect_err("--out on the future checkpoint is refused");
+    assert!(error.to_string().contains("--out must not be"), "{error}");
+    assert!(out.is_empty() && !default.exists());
+    // An explicit checkpoint, under another spelling of the same name.
+    let checkpoint = tree.path().join("ck.json");
+    let same = tree.path().join(".").join("ck.json");
+    let (result, _, _) = run(
+        &input,
+        &[
+            "--checkpoint",
+            checkpoint.to_str().unwrap(),
+            "--out",
+            same.to_str().unwrap(),
+        ],
+    );
+    assert!(result.is_err());
+    assert!(!checkpoint.exists());
+}
+
+#[test]
+fn symmetry_breaking_parses_and_warns_even_with_quiet_output() {
+    assert!(!parse(&["input"]).unwrap().search.break_symmetries);
+    assert!(
+        parse(&["input", "--break-symmetries"])
+            .unwrap()
+            .search
+            .break_symmetries
+    );
+    assert!(
+        !parse(&["input", "--break-symmetries=false"])
+            .unwrap()
+            .search
+            .break_symmetries
+    );
+    let tree = tempfile::tempdir().unwrap();
+    let input = tree.path().join("points");
+    fs::write(&input, "[[0,0],[1,0],[1,1],[0,1]]\n").unwrap();
+    let (first, _, warning) = run(&input, &["--break-symmetries", "--terminal-output=none"]);
+    assert_eq!(first.unwrap().triangulatable, 1);
+    assert!(
+        warning.contains("preserves requested existence conclusions"),
+        "{warning}"
+    );
+    assert!(warning.contains("observed lower bounds"), "{warning}");
+    assert!(warning.contains("not exact orbit counts"), "{warning}");
+    let (all, out, warning) = run(
+        &input,
+        &[
+            "--break-symmetries",
+            "--all",
+            "--terminal-output=none",
+            "--output-format=tsv",
+        ],
+    );
+    assert_eq!(all.unwrap().triangulatable, 1);
+    assert_eq!(out.lines().find_map(Row::parse).unwrap().triangulations, 2);
+    assert!(warning.contains("ignored with --all"), "{warning}");
+    assert!(!warning.contains("observed lower bounds"), "{warning}");
+}
+
+#[test]
+fn resumed_symmetry_override_preserves_the_query_and_completed_rows() {
+    let tree = tempfile::tempdir().unwrap();
+    let input = tree.path().join("points");
+    let checkpoint = tree.path().join("snapshot");
+    fs::write(&input, TRIANGLE.repeat(2)).unwrap();
+    let session = Session::open(
+        Some(&input),
+        None,
+        Some(&checkpoint),
+        Some(Settings::default()),
+    )
+    .unwrap();
+    let old = Row {
+        index: 1,
+        status: Status::Ok,
+        triangulations: 1,
+        regular: 0,
+        flag: 0,
+        quadratic: 0,
+        seconds: 0.125,
+    };
+    session.begin(1).unwrap();
+    session.finish(old).unwrap();
+    session.save().unwrap();
+    let changed = parse(&[checkpoint.to_str().unwrap(), "--break-symmetries"]).unwrap();
+    let resumed =
+        Session::open_positional(&checkpoint, None, |s, r| changed.resolve(s, r)).unwrap();
+    assert!(resumed.settings().break_symmetries);
+    assert_eq!(resumed.completed(1).unwrap(), Some(old));
+    assert!(
+        !resumed
+            .warnings()
+            .iter()
+            .any(|w| w.contains("mixes different requests"))
+    );
+    resumed.save().unwrap();
+    let inherited = parse(&[checkpoint.to_str().unwrap()]).unwrap();
+    let restored =
+        Session::open_positional(&checkpoint, None, |s, r| inherited.resolve(s, r)).unwrap();
+    assert!(restored.settings().break_symmetries);
+    let disabled = parse(&[checkpoint.to_str().unwrap(), "--break-symmetries=false"]).unwrap();
+    let restored =
+        Session::open_positional(&checkpoint, None, |s, r| disabled.resolve(s, r)).unwrap();
+    assert!(!restored.settings().break_symmetries);
+    assert_eq!(restored.completed(1).unwrap(), Some(old));
+    assert!(
+        !restored
+            .warnings()
+            .iter()
+            .any(|w| w.contains("mixes different requests"))
+    );
+}
+
+#[test]
+fn flag_carrier_parsing_requires_supported_solver_and_unimodular_simplices() {
+    assert!(!parse(&["input"]).unwrap().search.flag_carrier);
+    let parsed = parse(&["input", "--flag-carrier"]).unwrap();
+    assert!(parsed.search.flag_carrier);
+    assert!(!parsed.search.flag);
+    assert!(
+        parsed
+            .search
+            .settings(ModeArg::Serial, Solver::Picosat)
+            .checks_flag()
+    );
+    assert!(
+        !parse(&["input", "--flag-carrier=false"])
+            .unwrap()
+            .search
+            .flag_carrier
+    );
+    assert!(
+        parse(&[
+            "input",
+            "--flag-carrier",
+            "--flag-sat",
+            "--regular",
+            "--all"
+        ])
+        .is_ok()
+    );
+    assert!(parse(&["input", "--flag-carrier", "--simplices=nondegenerate"]).is_err());
+    assert!(parse(&["input", "--flag-carrier", "--solver=kissat"]).is_err());
+    assert!(
+        parse(&[
+            "input",
+            "--flag-carrier",
+            "--regular",
+            "--max-regularity-tests=1"
+        ])
+        .is_ok()
+    );
+    assert!(parse(&["input", "--flag-carrier", "--max-regularity-tests=1"]).is_err());
+}
+
+#[test]
+fn flag_carrier_outputs_measured_flag_counts_in_every_mode() {
+    let tree = tempfile::tempdir().unwrap();
+    let input = tree.path().join("square");
+    fs::write(&input, "[[0,0],[1,0],[1,1],[0,1]]\n").unwrap();
+    for mode in ["--mode=serial", "--mode=split", "--mode=incremental"] {
+        for regular in ["--regular=false", "--regular"] {
+            let (result, out, err) = run(
+                &input,
+                &[
+                    "--flag-carrier",
+                    "--all",
+                    regular,
+                    mode,
+                    "--terminal-output=initial,final",
+                ],
+            );
+            let result = result.unwrap();
+            assert_eq!(result.flag, 1);
+            assert_eq!(result.quadratic, u64::from(regular == "--regular"));
+            assert!(err.is_empty(), "{err}");
+            assert!(out.contains("carrier SAT + exact check"));
+            assert_eq!(summary_value(&out, "Triangulatable:"), None);
+            assert_eq!(summary_value(&out, "Regularly Triangulatable:"), None);
+            assert_eq!(summary_value(&out, "Flag Triangulatable:"), Some("1"));
+            assert_eq!(
+                summary_value(&out, "Average targets found/input:"),
+                Some("2.00 (observed)")
+            );
+            let (_, tsv, err) = run(
+                &input,
+                &[
+                    "--flag-carrier",
+                    "--all",
+                    regular,
+                    mode,
+                    "--output-format=tsv",
+                    "--terminal-output=none",
+                ],
+            );
+            assert!(err.is_empty(), "{err}");
+            assert!(!tsv.contains("n_triangulations"));
+            assert!(!tsv.contains("n_regular"));
+            let columns = tsv.lines().nth(1).unwrap().split('\t').collect::<Vec<_>>();
+            assert_eq!(columns[2], "2");
+            assert_eq!(columns.len(), if regular == "--regular" { 5 } else { 4 });
+            if regular == "--regular" {
+                assert_eq!(columns[3], "2");
+            }
+        }
+    }
+}
+
+#[test]
+fn flag_carrier_rejected_models_prove_only_no_flag_target() {
+    let tree = tempfile::tempdir().unwrap();
+    let input = tree.path().join("nonflag");
+    // Its unimodular star has a missing four-vertex face, beyond levels 2/3.
+    fs::write(&input, "[[0,0,0],[1,0,0],[0,1,0],[0,0,1],[-1,-1,-1]]\n").unwrap();
+    for parallel in ["--parallel=0", "--parallel=2"] {
+        let (_, out, err) = run(
+            &input,
+            &[
+                "--flag-carrier",
+                "--regular",
+                "--all",
+                "--max-regularity-tests=1",
+                parallel,
+                "--terminal-output=running,final",
+            ],
+        );
+        assert!(err.is_empty(), "{err}");
+        assert_eq!(
+            summary_value(&out, "No unimodular flag triangulation:"),
+            Some("1")
+        );
+        assert_eq!(summary_value(&out, "No unimodular triangulation:"), None);
+        assert_eq!(summary_value(&out, "Unknown / incomplete:"), None);
+        assert_eq!(summary_value(&out, "Flag Triangulatable:"), Some("0"));
+        assert_eq!(summary_value(&out, "Quadratic Triangulatable:"), Some("0"));
+        assert!(!out.contains("reglimit"));
+        if parallel == "--parallel=0" {
+            assert_eq!(summary_value(&out, "Non-flag triangulations:"), Some("1"));
+        } else {
+            assert!(out.contains("NF=1"), "{out}");
+        }
+    }
+}
+
+#[test]
+fn resumed_flag_carrier_inherits_overrides_and_marks_changed_request() {
+    let tree = tempfile::tempdir().unwrap();
+    let input = tree.path().join("points");
+    let checkpoint = tree.path().join("snapshot");
+    fs::write(&input, TRIANGLE.repeat(2)).unwrap();
+    let session = Session::open(
+        Some(&input),
+        None,
+        Some(&checkpoint),
+        Some(Settings::default()),
+    )
+    .unwrap();
+    let old = Row {
+        index: 1,
+        status: Status::Ok,
+        triangulations: 1,
+        regular: 0,
+        flag: 0,
+        quadratic: 0,
+        seconds: 0.125,
+    };
+    session.begin(1).unwrap();
+    session.finish(old).unwrap();
+    session.save().unwrap();
+    let changed = parse(&[checkpoint.to_str().unwrap(), "--flag-carrier"]).unwrap();
+    let resumed =
+        Session::open_positional(&checkpoint, None, |s, r| changed.resolve(s, r)).unwrap();
+    assert!(resumed.settings().flag_carrier);
+    assert_eq!(resumed.completed(1).unwrap(), Some(old));
+    assert!(
+        resumed
+            .warnings()
+            .iter()
+            .any(|w| w.contains("--flag-carrier") && w.contains("almost never"))
+    );
+    assert!(
+        resumed
+            .warnings()
+            .iter()
+            .any(|w| w.contains("mixes different requests"))
+    );
+    resumed.save().unwrap();
+    let inherited = parse(&[checkpoint.to_str().unwrap()]).unwrap();
+    let restored =
+        Session::open_positional(&checkpoint, None, |s, r| inherited.resolve(s, r)).unwrap();
+    assert!(restored.settings().flag_carrier);
+    let (_, output, warning) = run(
+        &checkpoint,
+        &["--output-format=tsv", "--terminal-output=none"],
+    );
+    assert!(
+        output
+            .lines()
+            .any(|line| line.starts_with("1\thistorical\t?\t")),
+        "{output}"
+    );
+    assert!(warning.contains("mixes different requests"));
+    let disabled = parse(&[checkpoint.to_str().unwrap(), "--flag-carrier=false"]).unwrap();
+    let restored =
+        Session::open_positional(&checkpoint, None, |s, r| disabled.resolve(s, r)).unwrap();
+    assert!(!restored.settings().flag_carrier);
+    assert!(
+        !restored
+            .warnings()
+            .iter()
+            .any(|w| w.contains("mixes different requests"))
+    );
+    for incompatible in ["--simplices=nondegenerate", "--solver=kissat"] {
+        let changed = parse(&[checkpoint.to_str().unwrap(), incompatible]).unwrap();
+        assert!(Session::open_positional(&checkpoint, None, |s, r| changed.resolve(s, r)).is_err());
+    }
 }

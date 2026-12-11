@@ -37,8 +37,7 @@ fn brute_force(vertices: &Matrix, facets: &[Facet]) -> Vec<i64> {
     }
 }
 
-/// Julia's `points.tsv` for P0.3 baseline cases
-/// (`outs/lean-baseline/t1/<job>/<case>/`): vertices and lattice points in
+/// Julia's `points.tsv` for its baseline cases: vertices and lattice points in
 /// Julia's order, both row-major.
 #[allow(clippy::type_complexity, reason = "test fixtures")]
 const JULIA: &[(&str, usize, &[i64], &[i64])] = &[

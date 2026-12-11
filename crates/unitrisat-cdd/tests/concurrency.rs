@@ -1,4 +1,4 @@
-//! cddlib used from many threads at once, without a lock (task P1.9).
+//! cddlib used from many threads at once, without a lock.
 //!
 //! This file is its own test process, so the first cddlib calls below race
 //! on the one-time initialization of cddlib's global constants.

@@ -1,0 +1,121 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+The crates of this workspace are released together under one version.
+
+## [0.1.0] - Unreleased
+
+First release on crates.io: `unitrisat` (library), its implementation crates
+`unitrisat-core`, `unitrisat-gpu`, `unitrisat-picosat`, `unitrisat-cadical`
+and `unitrisat-cdd`, and the command-line tool `unitrisat-cli` (installed from
+git; binary `unitrisat`). This is a Rust port of the Julia package
+[UniTriSat](https://github.com/krhuang/UniTriSat).
+
+### Added
+
+- Exact SAT-based search for unimodular triangulations of lattice polytopes in
+  dimensions 2–10, or for triangulations into any full-dimensional simplices
+  (`--simplices=nondegenerate`). First solution by default; `--all`
+  enumerates all triangulations of the requested type.
+- Exact checks for regularity (`--regular`, exact linear programming with
+  cddlib and GMP rationals) and flagness (`--flag`); quadratic (regular and
+  flag) triangulations by combining them.
+- SAT encoding of flagness (`--flag-sat`) and exact regularity conflict
+  learning (`--regular-learn`), both opt-in.
+- Carrier constraints with exact flag checking (`--flag-carrier`) and
+  optional symmetry breaking for first-solution searches
+  (`--break-symmetries`).
+- SAT solvers PicoSAT (default), CaDiCaL and Kissat (first-solution searches,
+  not on Windows); serial, split and incremental solving modes.
+- Exact bounded-integer intersection kernels (`i64`, widening to `i128`), and
+  an optional CUDA backend (`--features cuda`, `--backend=gpu`) with automatic
+  exact CPU fallback.
+- Command-line tool for text files of polytopes: parallel processing of
+  several polytopes (`--parallel`), per-polytope limits (`--max-solutions`,
+  `--timeout`, `--max-regularity-tests`) reported as lower bounds, live
+  progress with an estimated time remaining, and TSV output.
+- `--print-triangulations` and `--out=FILE`: the found triangulations as one
+  JSON line per polytope, in the input coordinates.
+- Ctrl+C checkpoints to `.resume.json` snapshots; resuming keeps completed
+  polytopes and lets flags override the saved settings.
+- Rust library `unitrisat` with a stable search API:
+  - `Search` runs one search, from vertices (`Search::new`) or on a
+    precomputed `Geometry` (`Search::on`), and returns a `Report` with an
+    `Outcome` (complete, found, capped, timed out, stopped), `Counts` and
+    stage timings. `triangulate` is the shorthand that retains every target.
+  - Only what is asked for is computed or kept: `Search::retain` keeps no,
+    the first or all targets; `for_each_target` and `for_each_candidate`
+    stream triangulations to a callback without storing them, and a
+    callback's `ControlFlow::Break` ends the search.
+  - A visited `Candidate` carries what the search established (target,
+    regular, flag); `Triangulation::is_regular`, `is_flag` and
+    `regularity_witness` (exact integer `Heights`) compute the rest lazily,
+    for one triangulation at a time.
+  - `Geometry` computes the lattice points, candidate simplices and hull
+    facets (`Geometry::facets`) without solving, and can be shared by
+    several searches.
+  - `StopToken` stops searches from any thread; it and `Settings::timeout`
+    are checked between the stages that build the formula, during the
+    intersection computation and while solving. `Search::progress` receives
+    `Progress` events and live counts.
+  - `Settings` with `with_*` setters and vocabulary enums (`Goal`,
+    `Simplices`, `Solver`, `Mode`, `IntersectionBackend`, and `Outcome`) that
+    parse from and print as stable lowercase names; `Settings::validate`
+    rejects incompatible options before any computation, naming a Kissat
+    conflict with `KissatConflict`.
+  - One `Error` type with an `ErrorKind` and the settings conflict
+    (`Error::settings`). Its message names the failing stage and its
+    `source()` gives the cause, so error reporters print each once.
+  - `families` (hypercube, cross polytope, scaled simplex, cyclic polytope)
+    and `input` (the text format of the command-line tool).
+  - The pipeline stages, as `unitrisat::low_level` behind the `unstable`
+    feature, without any stability promise.
+- A Julia frontend (`bindings/julia`) that calls the Rust engine through a
+  subprocess bridge.
+
+### Changed
+
+Breaking changes for code that used the library before this release, as a
+path or git dependency:
+
+- The `job` module and `Detailed`/`JobError` are gone. Use `Search` and its
+  `Report`, or `triangulate`, which now returns a `Report`; errors are
+  `unitrisat::Error`. Resumable batch jobs moved into the command-line tool.
+- The `cli` feature is removed; the command-line tool has its own `clap`
+  value types.
+- `Settings` is `#[non_exhaustive]`: build it from `Settings::default()`
+  with the `with_*` setters or by assigning fields, not with a struct
+  literal.
+- The settings enums are defined in `unitrisat`: `Backend` is now `Solver`
+  (field `solver`), `Restriction` is now `Simplices` (field `simplices`),
+  `Goal` replaces `enumerate::Goal`, and `Mode` and `IntersectionBackend`
+  moved from `job` to the crate root.
+- `unitrisat` no longer re-exports all of `unitrisat-core`. The stable
+  surface is the explicit list of items at the crate root plus the listed
+  items of `families` and `input`; the stages are in `low_level` (`unstable`
+  feature).
+- `input::open_points` takes any `AsRef<Path>`, `InputError::Open` holds a
+  `PathBuf`, and `input::PointRecord` and the struct variants of
+  `InputError` and `LineError` are `#[non_exhaustive]`.
+- Error messages: the `Display` text of `unitrisat::Error` is the failing
+  stage alone (for example `hull`); the cause is its `source()`.
+- With `flag_sat` or `flag_carrier`, `Counts::regular` is `None`: only flag
+  triangulations are tested, and their regular ones are counted in
+  `Counts::quadratic`. TSV output is unchanged.
+
+### Fixed
+
+- `--out` naming the checkpoint (or the input or snapshot) is refused even
+  before that file exists, so an interrupted run can no longer replace the
+  JSONL output with its checkpoint.
+- `--timeout` (and a library `StopToken`) now also ends a polytope's search
+  while its intersections and formula are computed, not only while solving.
+- Error messages for a missing or malformed input file name the file;
+  command-line conflict messages end with a newline.
+- Julia: `triangulate(...; flag_SAT=true, plot=true)` plots polytopes that
+  have triangulations but no flag triangulation instead of failing.
+
+[0.1.0]: https://github.com/rlauff/UniTriSat-rust/releases/tag/v0.1.0

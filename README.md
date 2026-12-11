@@ -1,14 +1,36 @@
 # UniTriSat
 
-Exact triangulation searches for integer lattice polytopes, with optional
-regularity and flagness checks. Use the command-line tool on a text file or
-call `unitrisat::triangulate` from Rust.
+[![CI](https://github.com/rlauff/UniTriSat-rust/actions/workflows/rust.yml/badge.svg)](https://github.com/rlauff/UniTriSat-rust/actions/workflows/rust.yml)
+[![crates.io](https://img.shields.io/crates/v/unitrisat.svg)](https://crates.io/crates/unitrisat)
+[![docs.rs](https://img.shields.io/docsrs/unitrisat)](https://docs.rs/unitrisat)
 
-## Build
+Exact searches for unimodular, regular, flag and quadratic triangulations of
+lattice polytopes. Use the command-line tool on a text file of polytopes, or
+the [`unitrisat`](https://docs.rs/unitrisat) library from Rust.
 
-Install Rust through rustup, plus a C/C++ compiler, `make`, and libclang
-(on Debian/Ubuntu: `sudo apt install build-essential libclang-dev`). The
-checkout selects Rust 1.97.0 automatically through rustup.
+## Install
+
+Requirements: Rust 1.97 or newer (through rustup), a C/C++ compiler, `make`,
+`m4` (GMP is built from bundled source) and libclang (bindgen for Kissat; not
+needed on Windows). On
+Debian/Ubuntu: `sudo apt install build-essential m4 libclang-dev`. The first
+build compiles GMP and the vendored SAT solvers, which takes several minutes.
+
+Install the command-line tool (the binary is called `unitrisat`):
+
+```sh
+cargo install --locked --git https://github.com/rlauff/UniTriSat-rust unitrisat-cli
+unitrisat --help
+```
+
+`--locked` builds with the repository's `Cargo.lock`. Add `--bin unitrisat` to
+skip the Julia bridge binary, or `--features cuda` for the GPU build below.
+`cargo install` does not apply the repository's `rust-toolchain.toml`, so the
+active toolchain must be 1.97 or newer.
+
+## Build from source
+
+A checkout selects Rust 1.97.0 automatically through rustup.
 
 ```sh
 git clone https://github.com/rlauff/UniTriSat-rust.git
@@ -18,7 +40,9 @@ cargo build --release --locked -p unitrisat-cli --bin unitrisat
 ```
 
 The optional dataset submodule is not needed to build or run your own inputs.
-Linux is tested; Windows/macOS hardware validation is pending.
+CI builds and tests on Linux, macOS (Apple Silicon) and Windows with the GNU
+toolchain under MSYS2. Windows with MSVC is not supported, because GMP does not
+build with it; Kissat is unavailable on Windows.
 
 ## Input and first run
 
@@ -53,28 +77,48 @@ progress, counts, elapsed time and an estimated time remaining.
 
 | Option | Meaning |
 | --- | --- |
-| `--all` | Enumerate all triangulations of the requested type. |
+| `--all` | Enumerate all triangulations of the requested type (alias `--find-all`). |
 | `--regular` | Require regularity, checked with exact linear programming. |
-| `--flag` | Check each candidate and reject non-flag triangulations. |
+| `--flag` | Check each candidate and reject non-flag triangulations (alias `--flag-triangulation`). |
 | `--flag-sat` | Encode flagness directly in SAT. With `--regular`, search for quadratic (regular and flag) triangulations. |
+| `--flag-carrier` | Add level-2/3 carrier SAT constraints and check every candidate for flagness exactly; unimodular only. See [carrier filtering](docs/FLAG_CARRIER.md). |
+| `--break-symmetries` | Prune symmetric candidates in first-target searches (ignored with `--all`); existence results are preserved, other counts become lower bounds. See [symmetry breaking](docs/SYMMETRY.md). |
 | `--regular-learn` | With `--regular`, learn clauses from nonregular candidates; optional and not always faster. |
 | `--mode=serial\|split\|incremental` | Solve the full formula, split one polytope's search, or add intersection clauses while solving. |
 | `--solver=picosat\|cadical\|kissat` | Choose the SAT solver. |
 | `--parallel[=N]` | Process multiple polytopes concurrently; bare flag uses four workers. |
-| `--backend=cpu\|gpu` | Choose intersection computation; GPU requires the CUDA build below. |
+| `--backend=cpu\|gpu` | Choose intersection computation; GPU requires the CUDA build below (alias `--intersection-backend`). |
 | `--simplices=nondegenerate` | Allow any full-dimensional simplex instead of only unimodular ones. |
 | `--max-solutions N`, `--timeout SECONDS` | Limit work per polytope; incomplete counts are lower bounds. |
+| `--max-regularity-tests N` | With `--regular --flag`: stop testing regularity on non-flag triangulations after N tests; the row is then `reglimit` if no regular triangulation was seen. |
 | `--output-format=tsv --terminal-output=none` | Print machine-readable result rows without progress reports. |
+| `--print-triangulations` | Print every triangulation of the requested type that was found (the counted ones), as one JSON line per polytope. |
+| `--out=FILE` | Write the `--print-triangulations` lines to FILE instead of standard output; implies `--print-triangulations`. |
 
 Kissat supports first-solution serial/split searches, including `--flag-sat`,
-but rejects `--all`, `--mode=incremental`, `--regular`,
-and `--flag`. Combining `--flag` and `--flag-sat` runs both checks and warns
-that the extra check is redundant.
+but rejects `--all`, `--mode=incremental`, `--regular`, `--flag` and
+`--flag-carrier`. Combining `--flag` and `--flag-sat` runs both checks and
+warns that the extra check is redundant.
 
-With `--flag-sat`, results show flag counts and, when requested, quadratic
-counts; they do not establish general triangulability counts. With
-`--regular-learn`, encountered triangulation/flag counts can be lower bounds
-even after completion. See `--help` for all options and limits.
+With `--flag-sat` or `--flag-carrier`, results show flag counts and, when
+requested, quadratic counts; they do not establish general triangulability
+counts. With `--regular-learn` or `--break-symmetries`, encountered
+triangulation/flag counts can be lower bounds even after completion. See
+`--help` for all options and limits.
+
+`--print-triangulations` writes one line per completed polytope, in
+completion order:
+
+```text
+{"index":1,"status":"ok","points":[[0,0],[1,0],[0,1],[1,1]],"triangulations":[[[0,1,3],[0,2,3]],[[0,1,2],[1,2,3]]]}
+```
+
+`index` is the input position, `points` the lattice points in the input
+coordinates (also for lower-dimensional input), and each triangulation a list
+of simplices of indices into `points`. Lines are written only when a polytope
+completes; failed polytopes get none. Both options are saved in resume
+snapshots: a resumed run appends to the same `--out` file (dropping a line
+torn by a crash) and does not repeat polytopes completed earlier.
 
 ## Interrupt and resume
 
@@ -93,19 +137,48 @@ flags override them; use e.g. `--regular=false` to disable a saved option.
 Changing the requested properties keeps previous results but warns about mixed
 requests; those earlier results are excluded from the new request's counts.
 
-## Optional GPU and library use
+## Optional GPU build
 
 ```sh
 cargo build --release --locked -p unitrisat-cli --bin unitrisat --features cuda
 ./target/release/unitrisat polytopes.txt --backend=gpu
 ```
 
-GPU execution needs an NVIDIA driver and loadable NVRTC runtime; unavailable
-CUDA or unsupported inputs fall back to exact CPU computation.
-See [GPU setup](crates/unitrisat-gpu/README.md).
+GPU execution needs an NVIDIA driver and a loadable NVRTC runtime. When CUDA
+is unavailable or an input is unsupported, the search falls back to the exact
+CPU computation. See the [GPU notes](docs/GPU.md).
 
-For Rust callers, add `unitrisat = { path = "/path/to/UniTriSat-rust/crates/unitrisat" }`
-to `[dependencies]` and call `unitrisat::triangulate(&vertices, &settings)`.
-Generate API documentation with `cargo doc -p unitrisat --no-deps --open`.
+## Rust library
 
-Licensed under [GPL-3.0-only](LICENSE).
+The search engine is the `unitrisat` crate:
+
+```sh
+cargo add unitrisat
+```
+
+```rust
+use unitrisat::{Goal, Matrix, Search, Settings};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let square = Matrix::new(2, vec![0, 0, 1, 0, 0, 1, 1, 1])?;
+    let settings = Settings::default().with_goal(Goal::All).with_regular(true);
+    let report = Search::new(&square, &settings).run()?;
+    println!("{}: {:?}", report.outcome, report.counts);
+    Ok(())
+}
+```
+
+A search computes only what is asked for. It can count without storing,
+retain the first or all triangulations, stream them to a callback, check
+regularity or flagness lazily per triangulation, or compute the lattice points
+and simplices alone. The API documentation is on
+[docs.rs](https://docs.rs/unitrisat), and runnable programs are in
+[`crates/unitrisat/examples`](crates/unitrisat/examples). The build
+requirements above apply (compilers, `m4`, libclang).
+
+## License and citing
+
+Licensed under [GPL-3.0-only](LICENSE). The solver crates bundle PicoSAT and
+CaDiCaL (MIT) and cddlib (GPL-2.0-or-later); their license texts ship in each
+crate's `vendor/` directory. See [CHANGELOG.md](CHANGELOG.md) for release notes
+and [CITATION.cff](CITATION.cff) for citing.

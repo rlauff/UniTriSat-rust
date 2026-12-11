@@ -1,6 +1,6 @@
 //! Bounded, empirical size-aware estimates. Descriptors are not complexity proofs.
 use std::sync::Arc;
-use unitrisat::matrix::Matrix;
+use unitrisat::Matrix;
 
 const BANDS: usize = 32;
 const DIMENSIONS: usize = 16;

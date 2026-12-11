@@ -1,33 +1,43 @@
 [package]
 name = "unitrisat-core"
-description = "Exact unimodular triangulation search for lattice polytopes"
+description = "Exact pipeline stages (lattice points, intersections, CNF, regularity, flagness) behind unitrisat"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-publish.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/unitrisat-core"
+readme = "README.md"
+keywords = ["triangulation", "polytope", "lattice", "sat", "regular"]
+categories = ["mathematics", "science"]
+# benches/ (Criterion benchmark and its fixtures) stays in the repository.
+include = ["build.rs", "src/**", "LICENSE", "README.md"]
+
+[package.metadata.docs.rs]
+targets = ["x86_64-unknown-linux-gnu"]
+rustdoc-args = ["--cfg", "docsrs"]
 
 [lints]
 workspace = true
 
 [dependencies]
 rug = { workspace = true, features = ["integer", "rational"] }
-rayon = "=1.12.0"
-thiserror = "=2.0.21"
-unitrisat-cadical = { path = "../unitrisat-cadical" }
-unitrisat-cdd = { path = "../unitrisat-cdd" }
-unitrisat-picosat = { path = "../unitrisat-picosat" }
+rayon = { workspace = true }
+thiserror = { workspace = true }
+unitrisat-cadical = { workspace = true }
+unitrisat-cdd = { workspace = true }
+unitrisat-picosat = { workspace = true }
 
 # The selected Kissat source is bundled; no build-time git checkout is needed.
 # Upstream does not support Windows, where selecting Kissat returns an error.
 [target.'cfg(not(windows))'.dependencies]
-rustsat = { version = "=0.7.5", default-features = false }
-rustsat-kissat = { version = "=0.7.5", default-features = false, features = ["quiet", "safe", "v4-0-4"] }
+rustsat = { workspace = true }
+rustsat-kissat = { workspace = true }
 
 [dev-dependencies]
-criterion = { version = "=0.8.2", default-features = false }
-proptest = "=1.9.0"
-rayon = "=1.12.0"
+criterion = { workspace = true }
+proptest = { workspace = true }
+rayon = { workspace = true }
 
 [[bench]]
 name = "stages"

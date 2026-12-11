@@ -6,7 +6,7 @@
 //! once to an immutable temporary snapshot, hashed while copying, then parsed
 //! for the record count. Computation reads that same snapshot.
 
-use crate::job::{IntersectionBackend, Mode, Row, Settings, Status};
+use crate::job::{Row, Settings, Status};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::{
@@ -18,13 +18,13 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant, SystemTime},
 };
-use unitrisat::{enumerate::Goal, input, lattice::Restriction, solve::Backend};
+use unitrisat::{Goal, input};
 
 /// A checkpoint could not be created, validated, or written.
 #[derive(Debug, thiserror::Error)]
 pub enum ResumeError {
     /// Computation options are incompatible with the selected solver.
-    #[error(transparent)]
+    #[error("{}", crate::cli::settings_message(.0))]
     Settings(#[from] crate::job::SettingsError),
     /// A filesystem operation failed.
     #[error("checkpoint I/O: {0}")]
@@ -35,6 +35,22 @@ pub enum ResumeError {
     /// Input parsing failed before the run started.
     #[error("{0}")]
     Input(#[from] input::InputError),
+    /// The input or snapshot file could not be read.
+    #[error("{}: {source}", path.display())]
+    Read {
+        /// The file.
+        path: PathBuf,
+        /// The I/O error.
+        source: io::Error,
+    },
+    /// The input file is malformed.
+    #[error("{}: {source}", path.display())]
+    Parse {
+        /// The input file.
+        path: PathBuf,
+        /// What is wrong, and where.
+        source: input::InputError,
+    },
     /// The checkpoint is inconsistent with its input, settings, or schema.
     #[error("{0}")]
     Invalid(String),
@@ -57,6 +73,10 @@ struct SavedSettings {
     flag: bool,
     #[serde(default)]
     flag_sat: bool,
+    #[serde(default)]
+    flag_carrier: bool,
+    #[serde(default)]
+    break_symmetries: bool,
     max_solutions: Option<NonZeroU64>,
     max_regularity_tests: Option<NonZeroU64>,
     timeout: Option<Duration>,
@@ -65,33 +85,17 @@ struct SavedSettings {
 impl From<Settings> for SavedSettings {
     fn from(s: Settings) -> Self {
         Self {
-            backend: match s.intersection_backend {
-                IntersectionBackend::Cpu => "cpu",
-                IntersectionBackend::Gpu => "gpu",
-            }
-            .into(),
-            simplices: match s.restriction {
-                Restriction::Unimodular => "unimodular",
-                Restriction::Nondegenerate => "nondegenerate",
-            }
-            .into(),
-            mode: match s.mode {
-                Mode::Serial => "serial",
-                Mode::Split => "split",
-                Mode::Incremental => "incremental",
-            }
-            .into(),
-            solver: match s.backend {
-                Backend::PicoSat => "picosat",
-                Backend::Cadical => "cadical",
-                Backend::Kissat => "kissat",
-            }
-            .into(),
+            backend: s.intersection_backend.as_str().into(),
+            simplices: s.simplices.as_str().into(),
+            mode: s.mode.as_str().into(),
+            solver: s.solver.as_str().into(),
             all: s.goal == Goal::All,
             regular: s.regular,
             regular_learn: s.regular_learn,
             flag: s.flag,
             flag_sat: s.flag_sat,
+            flag_carrier: s.flag_carrier,
+            break_symmetries: s.break_symmetries,
             max_solutions: s.max_solutions,
             max_regularity_tests: s.max_regularity_tests,
             timeout: s.timeout,
@@ -102,44 +106,28 @@ impl From<Settings> for SavedSettings {
 impl SavedSettings {
     fn decode(&self) -> Result<Settings, ResumeError> {
         let invalid = || ResumeError::Invalid("checkpoint has unknown computation settings".into());
-        let settings = Settings {
-            intersection_backend: match self.backend.as_str() {
-                "cpu" => IntersectionBackend::Cpu,
-                "gpu" => IntersectionBackend::Gpu,
-                _ => return Err(invalid()),
-            },
-            restriction: match self.simplices.as_str() {
-                "unimodular" => Restriction::Unimodular,
-                "nondegenerate" => Restriction::Nondegenerate,
-                _ => return Err(invalid()),
-            },
-            mode: match self.mode.as_str() {
-                "serial" => Mode::Serial,
-                "split" => Mode::Split,
-                "incremental" => Mode::Incremental,
-                _ => return Err(invalid()),
-            },
-            backend: match self.solver.as_str() {
-                "picosat" => Backend::PicoSat,
-                "cadical" => Backend::Cadical,
-                "kissat" => Backend::Kissat,
-                _ => return Err(invalid()),
-            },
-            goal: if self.all { Goal::All } else { Goal::First },
-            regular: self.regular,
-            regular_learn: self.regular_learn,
-            flag: self.flag,
-            flag_sat: self.flag_sat,
-            max_solutions: self.max_solutions,
-            max_regularity_tests: self.max_regularity_tests,
-            timeout: self.timeout,
-        };
+        let settings = Settings::default()
+            .with_intersection_backend(self.backend.parse().map_err(|_| invalid())?)
+            .with_simplices(self.simplices.parse().map_err(|_| invalid())?)
+            .with_mode(self.mode.parse().map_err(|_| invalid())?)
+            .with_solver(self.solver.parse().map_err(|_| invalid())?)
+            .with_goal(if self.all { Goal::All } else { Goal::First })
+            .with_regular(self.regular)
+            .with_regular_learn(self.regular_learn)
+            .with_flag(self.flag)
+            .with_flag_sat(self.flag_sat)
+            .with_flag_carrier(self.flag_carrier)
+            .with_break_symmetries(self.break_symmetries)
+            .with_max_solutions(self.max_solutions)
+            .with_max_regularity_tests(self.max_regularity_tests)
+            .with_timeout(self.timeout);
         Ok(settings)
     }
 }
 
 /// Runtime preferences restored separately from computation settings.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Fields added later default when absent, so older snapshots still load.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeOptions {
     /// Independent polytope workers; none uses the normal single-job driver.
@@ -148,6 +136,13 @@ pub struct RuntimeOptions {
     pub terminal_output: crate::display::TerminalOutput,
     /// Human or machine-readable output.
     pub output_format: crate::cli::OutputFormat,
+    /// Print the target triangulations of every completed polytope.
+    #[serde(default)]
+    pub print_triangulations: bool,
+    /// Absolute destination of the printed triangulations; standard output
+    /// if none.
+    #[serde(default)]
+    pub out: Option<PathBuf>,
 }
 impl Default for RuntimeOptions {
     fn default() -> Self {
@@ -160,6 +155,8 @@ impl Default for RuntimeOptions {
                 final_summary: true,
             },
             output_format: crate::cli::OutputFormat::Human,
+            print_triangulations: false,
+            out: None,
         }
     }
 }
@@ -190,12 +187,15 @@ impl From<SavedTimings> for crate::job::StageTimes {
     }
 }
 fn same_query(a: Settings, b: Settings) -> bool {
-    a.restriction == b.restriction
+    // Symmetry breaking changes execution and observed candidate counts, but
+    // preserves the requested existence result. It is not a different query.
+    a.simplices == b.simplices
         && a.goal == b.goal
         && a.regular == b.regular
         && a.regular_learn == b.regular_learn
         && a.flag == b.flag
         && a.flag_sat == b.flag_sat
+        && a.flag_carrier == b.flag_carrier
         && a.max_solutions == b.max_solutions
         && a.max_regularity_tests == b.max_regularity_tests
         && a.timeout == b.timeout
@@ -551,13 +551,17 @@ impl Checkpoint {
 /// Object JSON is reserved for snapshots; malformed snapshots must fail strict
 /// checkpoint decoding instead of falling back to the point-input parser.
 pub(crate) fn is_checkpoint(path: &Path) -> Result<bool, ResumeError> {
-    if !fs::metadata(path)?.is_file() {
+    let read = |source| ResumeError::Read {
+        path: path.to_owned(),
+        source,
+    };
+    if !fs::metadata(path).map_err(read)?.is_file() {
         return Err(ResumeError::Invalid("input must be a regular file".into()));
     }
-    let mut reader = BufReader::new(File::open(path)?);
+    let mut reader = BufReader::new(File::open(path).map_err(read)?);
     let mut byte = [0u8; 1];
     loop {
-        if reader.read(&mut byte)? == 0 {
+        if reader.read(&mut byte).map_err(read)? == 0 {
             return Ok(false);
         }
         if let Some(&value) = byte.first()
@@ -587,6 +591,7 @@ pub struct Session {
     total: u64,
     warnings: Vec<String>,
     eta_ids: Option<Arc<[u16]>>,
+    resumed: bool,
     state: Arc<Mutex<State>>,
     running: Arc<Mutex<bool>>,
 }
@@ -664,13 +669,24 @@ impl Session {
             saved_settings,
             saved
                 .as_ref()
-                .map_or_else(RuntimeOptions::default, |s| s.runtime),
+                .map_or_else(RuntimeOptions::default, |s| s.runtime.clone()),
         )?;
         settings.validate()?;
-        if settings.max_regularity_tests.is_some() && !(settings.regular && settings.flag) {
-            return Err(ResumeError::Invalid("--max-regularity-tests requires both regular and flag filtering in the resolved settings".into()));
+        if settings.max_regularity_tests.is_some() && !(settings.regular && settings.checks_flag())
+        {
+            return Err(ResumeError::Invalid("--max-regularity-tests requires --regular and either --flag or --flag-carrier in the resolved settings".into()));
         }
         let mut warnings = Vec::new();
+        if settings.break_symmetries {
+            if settings.goal == Goal::All {
+                warnings.push(
+                    "--break-symmetries is ignored with --all: full enumeration is preserved"
+                        .into(),
+                );
+            } else {
+                warnings.push("--break-symmetries preserves requested existence conclusions; candidate and non-target classification counts are observed lower bounds, not exact orbit counts".into());
+            }
+        }
         if settings.regular_learn {
             warnings.push("--regular-learn skips nonregular triangulations: triangulation and flag counts are observed lower bounds; only requested regular/quadratic target counts remain exact after a complete search".into());
         }
@@ -682,6 +698,11 @@ impl Session {
                 ("--regular", previous.regular, settings.regular),
                 ("--flag", previous.flag, settings.flag),
                 ("--flag-sat", previous.flag_sat, settings.flag_sat),
+                (
+                    "--flag-carrier",
+                    previous.flag_carrier,
+                    settings.flag_carrier,
+                ),
             ] {
                 if !old && new {
                     warnings.push(format!("enabling {name} on a resumed run is almost never what you want: completed results are kept and were not checked under this new request"));
@@ -708,7 +729,10 @@ impl Session {
         let input_path = input_path
             .or_else(|| saved.as_ref().map(|s| s.input.as_path()))
             .ok_or_else(|| ResumeError::Invalid("an input or snapshot file is required".into()))?;
-        let original_input = fs::canonicalize(input_path)?;
+        let original_input = fs::canonicalize(input_path).map_err(|source| ResumeError::Read {
+            path: input_path.to_owned(),
+            source,
+        })?;
         if !original_input.is_file() {
             return Err(ResumeError::Invalid("input must be a regular file".into()));
         }
@@ -752,7 +776,10 @@ impl Session {
         let mut eta_ids = runtime.terminal_output.running.then(Vec::new);
         let mut total = 0_u64;
         for record in input::open_points(snapshot.path())? {
-            let record = record?;
+            let record = record.map_err(|source| ResumeError::Parse {
+                path: original_input.clone(),
+                source,
+            })?;
             if let Some(ids) = &mut eta_ids {
                 ids.push(crate::eta::descriptor(&record.vertices));
             }
@@ -760,6 +787,7 @@ impl Session {
                 .checked_add(1)
                 .ok_or_else(|| ResumeError::Invalid("too many input records".into()))?;
         }
+        let resumed = saved.is_some();
         let state = if let Some(mut saved) = saved {
             if saved.total != total {
                 return Err(ResumeError::Invalid(
@@ -805,6 +833,7 @@ impl Session {
             total,
             warnings,
             eta_ids: eta_ids.map(Arc::from),
+            resumed,
             state: Arc::new(Mutex::new(state)),
             running: Arc::new(Mutex::new(true)),
         })
@@ -846,10 +875,14 @@ impl Session {
     pub fn total(&self) -> u64 {
         self.total
     }
+    /// Whether this run continues a saved snapshot.
+    pub fn resumed(&self) -> bool {
+        self.resumed
+    }
 
     /// Runtime options after saved preferences and explicit overrides are merged.
     pub fn runtime(&self) -> Result<RuntimeOptions, ResumeError> {
-        Ok(self.state()?.runtime)
+        Ok(self.state()?.runtime.clone())
     }
     /// Diagnostics which must be displayed even with terminal output disabled.
     pub fn warnings(&self) -> &[String] {
@@ -942,9 +975,23 @@ impl Session {
     /// attempt time is added to the newly computed row's elapsed cost.
     pub fn finish_timed(
         &self,
-        mut row: Row,
+        row: Row,
         timings: Option<crate::job::StageTimes>,
     ) -> Result<Row, ResumeError> {
+        self.finish_timed_then(row, timings, |_| Ok(()))
+    }
+
+    /// [`Self::finish_timed`], running `emit` on the final row after
+    /// validation and before the result is retained. The checkpoint lock is
+    /// held throughout, so an interruption snapshot either contains the
+    /// result and everything `emit` wrote, or neither; if `emit` fails the
+    /// job stays unfinished.
+    pub(crate) fn finish_timed_then<E: From<ResumeError>>(
+        &self,
+        mut row: Row,
+        timings: Option<crate::job::StageTimes>,
+        emit: impl FnOnce(&Row) -> Result<(), E>,
+    ) -> Result<Row, E> {
         let mut state = self.state()?;
         let prior = state
             .attempt_elapsed
@@ -956,27 +1003,31 @@ impl Session {
         if row.status == Status::Skipped || Row::parse(&text).is_none() {
             return Err(ResumeError::Invalid(
                 "a completed job must have a valid result row".into(),
-            ));
+            )
+            .into());
         }
         if let Some(t) = timings
             && [t.lattice, t.formula, t.search]
                 .into_iter()
                 .any(|v| Duration::try_from_secs_f64(v).is_err())
         {
-            return Err(ResumeError::Invalid("invalid stage timings".into()));
+            return Err(ResumeError::Invalid("invalid stage timings".into()).into());
         }
-        if !state.active.remove(&row.index) {
+        if !state.active.contains(&row.index) {
             return Err(ResumeError::Invalid(
                 "result does not belong to an active polytope".into(),
-            ));
+            )
+            .into());
         }
-        state.active_started.remove(&row.index);
-        state.attempt_elapsed.remove(&row.index);
         let origin = state
             .settings_history
             .iter()
             .position(|s| s == &state.settings)
             .ok_or_else(|| ResumeError::Invalid("missing current settings provenance".into()))?;
+        emit(&row)?;
+        state.active.remove(&row.index);
+        state.active_started.remove(&row.index);
+        state.attempt_elapsed.remove(&row.index);
         state.result_settings.insert(row.index, origin);
         if let Some(t) = timings {
             state.timings.insert(row.index, t.into());

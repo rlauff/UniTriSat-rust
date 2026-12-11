@@ -15,8 +15,8 @@
 //! `[+-]?[0-9]+` and must fit `i64`. Rows of one record must have equal
 //! length.
 //!
-//! Unlike Julia, malformed lines are errors, not skipped with a warning
-//! (DIFFERENCES.md).
+//! Malformed lines are errors, not skipped (the Julia package skipped them
+//! with a warning).
 
 use crate::{
     io::{LineError, Lines},
@@ -26,10 +26,14 @@ use std::{
     fs::File,
     io::{self, BufRead, BufReader},
     num::IntErrorKind,
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 /// One record: the vertices of a polytope, one per row.
+///
+/// Fields may be added in minor releases, so it cannot be built with a
+/// literal outside this crate.
+#[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PointRecord {
     /// One-based line number where the record starts.
@@ -46,13 +50,15 @@ fn record(line: u64, columns: usize, values: Vec<i64>) -> Result<PointRecord, In
 }
 
 /// Failure while reading point records.
+#[non_exhaustive]
 #[derive(Debug, thiserror::Error)]
 pub enum InputError {
     /// The file could not be opened.
-    #[error("cannot open {path}: {source}")]
+    #[non_exhaustive]
+    #[error("cannot open {}: {source}", path.display())]
     Open {
         /// The path.
-        path: String,
+        path: PathBuf,
         /// The I/O error.
         source: io::Error,
     },
@@ -60,6 +66,7 @@ pub enum InputError {
     #[error(transparent)]
     Line(#[from] LineError),
     /// Unexpected text in a nested-array line.
+    #[non_exhaustive]
     #[error("line {line}, byte {column}: expected {expected}")]
     Syntax {
         /// One-based line number.
@@ -70,6 +77,7 @@ pub enum InputError {
         expected: &'static str,
     },
     /// A token is not an integer.
+    #[non_exhaustive]
     #[error("line {line}, byte {column}: {token:?} is not an integer")]
     InvalidInteger {
         /// One-based line number.
@@ -80,6 +88,7 @@ pub enum InputError {
         token: String,
     },
     /// An integer does not fit `i64`.
+    #[non_exhaustive]
     #[error("line {line}, byte {column}: {token} does not fit a 64-bit integer")]
     IntegerOverflow {
         /// One-based line number.
@@ -90,6 +99,7 @@ pub enum InputError {
         token: String,
     },
     /// A row has a different length than the first row of its record.
+    #[non_exhaustive]
     #[error("line {line}: row has {actual} coordinates, the record has {expected}")]
     Ragged {
         /// One-based line number.
@@ -100,6 +110,7 @@ pub enum InputError {
         actual: usize,
     },
     /// A record has more than [`MAX_VALUES`] coordinates.
+    #[non_exhaustive]
     #[error("line {line}: record has more than {MAX_VALUES} coordinates")]
     TooLarge {
         /// One-based line number.
@@ -265,6 +276,9 @@ pub struct PointRecords<R> {
 
 impl<R: BufRead> PointRecords<R> {
     /// Reads records from `reader`.
+    ///
+    /// The iterator yields `Err` for the first malformed record or failed
+    /// read, and ends after it.
     pub fn new(reader: R) -> Self {
         Self {
             lines: Lines::new(reader),
@@ -367,10 +381,18 @@ impl<R: BufRead> Iterator for PointRecords<R> {
 
 impl<R: BufRead> std::iter::FusedIterator for PointRecords<R> {}
 
-/// Opens a vertex file for reading.
-pub fn open_points(path: &Path) -> Result<PointRecords<BufReader<File>>, InputError> {
+/// Opens a vertex file and returns an iterator over its records.
+///
+/// The file is read lazily, one record at a time.
+///
+/// # Errors
+///
+/// [`InputError::Open`] if the file cannot be opened. Errors in its contents
+/// are yielded by the iterator.
+pub fn open_points(path: impl AsRef<Path>) -> Result<PointRecords<BufReader<File>>, InputError> {
+    let path = path.as_ref();
     let file = File::open(path).map_err(|source| InputError::Open {
-        path: path.display().to_string(),
+        path: path.to_owned(),
         source,
     })?;
     Ok(PointRecords::new(BufReader::new(file)))

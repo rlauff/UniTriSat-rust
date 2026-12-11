@@ -1,18 +1,28 @@
 [package]
 name = "unitrisat-picosat"
-description = "Safe FFI over the vendored PicoSAT 965"
+description = "Safe wrapper over the vendored PicoSAT 965 SAT solver (implementation crate of unitrisat)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
-publish.workspace = true
+# Project code is GPL-3.0-only; the vendored PicoSAT (vendor/picosat.c) is MIT.
+license = "GPL-3.0-only AND MIT"
+repository.workspace = true
+documentation = "https://docs.rs/unitrisat-picosat"
+readme = "README.md"
+keywords = ["sat", "solver", "picosat", "ffi"]
+categories = ["external-ffi-bindings", "algorithms"]
 links = "unitrisat_picosat"
+include = ["build.rs", "src/**", "vendor/**", "LICENSE", "README.md"]
+
+[package.metadata.docs.rs]
+targets = ["x86_64-unknown-linux-gnu"]
+rustdoc-args = ["--cfg", "docsrs"]
 
 [lints]
 workspace = true
 
 [dependencies]
-thiserror = "=2.0.21"
+thiserror = { workspace = true }
 
 [build-dependencies]
-cc = { version = "=1.2.65", default-features = false }
+cc = { workspace = true }

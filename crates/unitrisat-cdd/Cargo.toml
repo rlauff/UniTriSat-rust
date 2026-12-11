@@ -1,22 +1,35 @@
 [package]
 name = "unitrisat-cdd"
-description = "Safe FFI over the vendored cddlib 0.94n with exact GMP rationals"
+description = "Safe wrapper over the vendored cddlib 0.94n: exact LPs with GMP rationals (implementation crate of unitrisat)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
-publish.workspace = true
+# Project code is GPL-3.0-only; the vendored cddlib (vendor/cddlib) is
+# GPL-2.0-or-later.
+license = "GPL-3.0-only AND GPL-2.0-or-later"
+repository.workspace = true
+documentation = "https://docs.rs/unitrisat-cdd"
+readme = "README.md"
+keywords = ["cddlib", "polyhedra", "convex-hull", "linear-programming", "gmp"]
+categories = ["external-ffi-bindings", "mathematics"]
 links = "unitrisat_cdd"
+# tsan/ and examples/ are development-only; vendor/generate_float_sources.py
+# ships because it documents how the vendored float sources were generated.
+include = ["build.rs", "src/**", "shim/**", "vendor/**", "tests/**", "LICENSE", "README.md"]
+
+[package.metadata.docs.rs]
+targets = ["x86_64-unknown-linux-gnu"]
+rustdoc-args = ["--cfg", "docsrs"]
 
 [lints]
 workspace = true
 
 [dependencies]
 # GMP built from bundled source (no system dependency), shared with cddlib
-# and rug (D5).
+# and rug.
 gmp-mpfr-sys = { workspace = true }
 rug = { workspace = true, features = ["rational"] }
-thiserror = "=2.0.21"
+thiserror = { workspace = true }
 
 [build-dependencies]
-cc = { version = "=1.2.65", default-features = false }
+cc = { workspace = true }

@@ -35,6 +35,27 @@ end
     @test received[].threads == request.threads
     @test received[].settings == merge(request.settings,
         (regular=false, flag=false, find_all=false, keep="first"))
+    # The unfiltered plotting search also drops the SAT flag encoding.
+    flag_sat = merge(request, (settings=merge(request.settings, (flag_sat=true,)),))
+    UniTriSat._plot_results(flag_sat, primary; invoke=invoke, render=s -> push!(rendered, s))
+    @test received[].settings == merge(request.settings,
+        (regular=false, flag=false, find_all=false, keep="first"))
+    # With flag_SAT, a triangulatable polytope without flag triangulations has
+    # a primary count of 0 and is still plotted.
+    no_flag = [UniTriSat.Structs.TriangulationResult(Vector{Matrix{Int}}[], 0, 0, 0, 0,
+        0.1, UniTriSat.Structs.StepStat[])]
+    rendered_before = length(rendered)
+    UniTriSat._plot_results(flag_sat, no_flag; invoke=invoke, render=s -> push!(rendered, s))
+    @test length(rendered) == rendered_before + 1
+    @test last(rendered) == [vertices]
+    # Without flag_SAT the existence results must agree.
+    @test_throws Exception UniTriSat._plot_results(request, no_flag;
+        invoke=invoke, render=_ -> error("must not display"))
+    # A flag triangulation implies a triangulation to plot.
+    nothing_to_plot = [UniTriSat.Structs.TriangulationResult(Vector{Matrix{Int}}[], 0, 0, 0, 0,
+        0.01, UniTriSat.Structs.StepStat[])]
+    @test_throws Exception UniTriSat._plot_results(flag_sat, primary;
+        invoke=_ -> nothing_to_plot, render=_ -> error("must not display"))
     @test_throws Exception UniTriSat._plot_results(request, primary;
         invoke=_ -> UniTriSat.Structs.TriangulationResult[], render=_ -> error("must not display"))
     @test_throws Exception UniTriSat._plot_results(request, primary;
@@ -73,6 +94,8 @@ end
     @test result.number_triangulatable == 0
     @test result.total_number_of_triangulations_found == 0
     @test_throws ArgumentError triangulate(empty_batch; flag_SAT=true)
+    flag_sat = triangulate(empty_batch; flag_SAT=true, flag_triangulation=true, terminal_output="")
+    @test flag_sat.number_flag_triangulatable == 0
     @test_logs (:warn, r"use_normaliz is deprecated") triangulate(empty_batch; use_normaliz=true, terminal_output="")
     @test_throws ArgumentError triangulate(empty_batch; solver="unknown")
     @test_throws ArgumentError triangulate(zeros(Int, 0, 2))

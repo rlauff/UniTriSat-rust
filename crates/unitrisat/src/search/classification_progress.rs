@@ -37,18 +37,18 @@ fn execution_pool(width: usize) -> Result<Arc<rayon::ThreadPool>, rayon::ThreadP
 }
 
 #[derive(Default)]
-pub(super) struct Tally {
+pub(crate) struct Tally {
     yes: AtomicU64,
     no: AtomicU64,
 }
 
-pub(super) struct Counted<C, const ACTIVE: bool> {
+pub(crate) struct Counted<C, const ACTIVE: bool> {
     inner: C,
     pub tally: Tally,
 }
 
 impl<C, const ACTIVE: bool> Counted<C, ACTIVE> {
-    pub(super) fn new(inner: C) -> Self {
+    pub(crate) fn new(inner: C) -> Self {
         Self {
             inner,
             tally: Tally::default(),
@@ -82,7 +82,7 @@ impl<C: Classify, const ACTIVE: bool> Classify for Counted<C, ACTIVE> {
 }
 
 #[derive(Clone, Copy, Default)]
-pub(super) struct Tests<'a> {
+pub(crate) struct Tests<'a> {
     pub regular: Option<&'a Tally>,
     pub flag: Option<&'a Tally>,
 }
@@ -113,7 +113,7 @@ impl Cancellation {
     }
 }
 
-pub(super) struct Tracked<'a, C> {
+pub(crate) struct Tracked<'a, C> {
     inner: &'a C,
     seen: AtomicU64,
     targets: AtomicU64,
@@ -179,7 +179,7 @@ impl Drop for Finish<'_> {
     }
 }
 
-pub(super) fn observe<C: Classify>(
+pub(crate) fn observe<C: Classify>(
     classify: &C,
     tests: Tests<'_>,
     observer: &mut impl FnMut(Progress),
@@ -286,12 +286,15 @@ pub(super) fn observe<C: Classify>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::job::{Formula, IntersectionBackend, Lattice, Mode};
+    use crate::{
+        geometry::Geometry,
+        search::Formula,
+        settings::{Mode, Settings, Simplices},
+    };
     use std::{collections::HashSet, thread::ThreadId};
     use unitrisat_core::{
         enumerate::{Goal, Keep, Options, Outcome},
         families,
-        lattice::Restriction,
         regular::{RegularError, Regularity},
         solve::Backend,
     };
@@ -324,15 +327,18 @@ mod tests {
         assert_eq!(native_threads.len(), width);
         let caller = std::thread::current().id();
         let vertices = families::hypercube(3).unwrap();
-        let lattice =
-            Lattice::new::<false>(&vertices, Restriction::Unimodular, &mut |_| {}).unwrap();
+        let geometry = Geometry::new(&vertices, Simplices::Unimodular).unwrap();
         for mode in [Mode::Serial, Mode::Split, Mode::Incremental] {
-            let formula = Formula::new(&lattice, mode, IntersectionBackend::Cpu, false).unwrap();
+            let formula = Formula::new(&geometry, &Settings::default().with_mode(mode)).unwrap();
             for backend in [Backend::PicoSat, Backend::Cadical] {
                 for _ in 0..3 {
                     let classify = Counted::<_, true>::new(NativeRegular {
-                        inner: Regularity::new(&lattice.points, &lattice.simplices, &lattice.faces)
-                            .unwrap(),
+                        inner: Regularity::new(
+                            geometry.projected_points(),
+                            geometry.labels(),
+                            geometry.faces(),
+                        )
+                        .unwrap(),
                         threads: Mutex::new(HashSet::new()),
                         width,
                     });
@@ -342,10 +348,11 @@ mod tests {
                         keep: Keep::None,
                         max_solutions: None,
                         deadline: None,
+                        cancel: None,
                     };
                     let result = formula
                         .search::<true, _>(
-                            &lattice,
+                            &geometry,
                             &options,
                             &classify,
                             Tests {

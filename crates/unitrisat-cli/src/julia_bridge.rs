@@ -10,13 +10,7 @@ use std::{
     path::{Path, PathBuf},
     time::Instant,
 };
-use unitrisat::{
-    enumerate::{Goal, Keep},
-    input,
-    lattice::Restriction,
-    matrix::Matrix,
-    solve::Backend,
-};
+use unitrisat::{Goal, Matrix, Retain, Simplices, input};
 
 /// Protocol, input, computation or output failure. No partial batch is successful.
 #[derive(Debug, thiserror::Error)]
@@ -95,6 +89,10 @@ struct RequestSettings {
     unimodular: bool,
     regular: bool,
     flag: bool,
+    /// Julia's `flag_SAT`: encode flagness in SAT. Optional so that requests
+    /// from adapters predating this field remain valid protocol-1 requests.
+    #[serde(default)]
+    flag_sat: bool,
     find_all: bool,
     keep: Retention,
     solver: Solver,
@@ -141,45 +139,47 @@ fn cap(text: Option<&str>) -> Result<Option<NonZeroU64>, BridgeError> {
 }
 
 impl RequestSettings {
-    fn settings(&self) -> Result<(Settings, Keep), BridgeError> {
+    fn settings(&self) -> Result<(Settings, Retain), BridgeError> {
+        if self.flag_sat && !self.flag {
+            // The original Julia implementation adds the SAT flag clauses only
+            // alongside its per-triangulation flag check.
+            return Err(invalid("flag_SAT=true requires flag_triangulation=true"));
+        }
         Ok((
-            Settings {
-                intersection_backend: match self.backend {
+            Settings::default()
+                .with_intersection_backend(match self.backend {
                     Device::Cpu => IntersectionBackend::Cpu,
                     Device::Gpu => IntersectionBackend::Gpu,
-                },
-                restriction: if self.unimodular {
-                    Restriction::Unimodular
+                })
+                .with_simplices(if self.unimodular {
+                    Simplices::Unimodular
                 } else {
-                    Restriction::Nondegenerate
-                },
-                mode: match self.mode {
+                    Simplices::Nondegenerate
+                })
+                .with_mode(match self.mode {
                     SearchMode::Serial => Mode::Serial,
                     SearchMode::Split => Mode::Split,
                     SearchMode::Incremental => Mode::Incremental,
-                },
-                backend: match self.solver {
-                    Solver::Picosat => Backend::PicoSat,
-                    Solver::Cadical => Backend::Cadical,
-                    Solver::Kissat => Backend::Kissat,
-                },
-                goal: if self.find_all {
+                })
+                .with_solver(match self.solver {
+                    Solver::Picosat => unitrisat::Solver::PicoSat,
+                    Solver::Cadical => unitrisat::Solver::Cadical,
+                    Solver::Kissat => unitrisat::Solver::Kissat,
+                })
+                .with_goal(if self.find_all {
                     Goal::All
                 } else {
                     Goal::First
-                },
-                regular: self.regular,
-                regular_learn: false,
-                flag: self.flag,
-                flag_sat: false,
-                max_solutions: cap(self.max_solutions.as_deref())?,
-                max_regularity_tests: cap(self.max_regularity_tests.as_deref())?,
-                timeout: None,
-            },
+                })
+                .with_regular(self.regular)
+                .with_flag(self.flag)
+                .with_flag_sat(self.flag_sat)
+                .with_max_solutions(cap(self.max_solutions.as_deref())?)
+                .with_max_regularity_tests(cap(self.max_regularity_tests.as_deref())?),
             match self.keep {
-                Retention::None => Keep::None,
-                Retention::First => Keep::First,
-                Retention::All => Keep::All,
+                Retention::None => Retain::None,
+                Retention::First => Retain::First,
+                Retention::All => Retain::All,
             },
         ))
     }
@@ -381,6 +381,42 @@ mod tests {
     }
 
     #[test]
+    fn flag_sat_restricts_the_search_to_flag_triangulations() {
+        let cube = json!([[
+            ["0", "0", "0"],
+            ["1", "0", "0"],
+            ["0", "1", "0"],
+            ["1", "1", "0"],
+            ["0", "0", "1"],
+            ["1", "0", "1"],
+            ["0", "1", "1"],
+            ["1", "1", "1"]
+        ]]);
+        let counts = |flag_sat: Option<bool>| {
+            let mut value = request();
+            value["input"]["matrices"] = cube.clone();
+            value["settings"]["flag"] = json!(true);
+            value["settings"]["keep"] = json!("none");
+            if let Some(flag_sat) = flag_sat {
+                value["settings"]["flag_sat"] = json!(flag_sat);
+            }
+            let response = execute(serde_json::from_value(value).unwrap()).unwrap();
+            let counts = &response.results[0].counts;
+            (counts.triangulations.clone(), counts.flag.clone())
+        };
+        // Requests without the optional field keep the per-triangulation check.
+        assert_eq!(counts(None), ("72".into(), "64".into()));
+        assert_eq!(counts(Some(false)), counts(None));
+        assert_eq!(counts(Some(true)), ("64".into(), "64".into()));
+        let mut value = request();
+        value["settings"]["flag_sat"] = json!(true);
+        let error = execute(serde_json::from_value(value).unwrap())
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("flag_triangulation"));
+    }
+
+    #[test]
     fn kissat_bridge_validates_empty_batches_and_missing_input_before_work() {
         for input in [
             json!({"kind":"matrices","matrices":[]}),
@@ -487,7 +523,7 @@ mod tests {
                 quadratic: 0,
                 seconds: 0.0,
             },
-            outcome: unitrisat::enumerate::Outcome::Complete,
+            outcome: unitrisat::Outcome::Complete,
             points,
             simplices: vec![0, 1, 2],
             triangulations: vec![vec![0]],

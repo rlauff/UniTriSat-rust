@@ -19,12 +19,19 @@ upgrading either solver, verify the native archives' exported symbols with
 From the repository root:
 
 ```sh
+export RUSTFLAGS='-D warnings' RUSTDOCFLAGS='-D warnings'
 cargo +1.97.0 fmt --all -- --check
 cargo +1.97.0 clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo +1.97.0 test --workspace --all-features --locked
 cargo +1.97.0 test --workspace --all-features --release --locked
-RUSTDOCFLAGS='-D warnings' cargo +1.97.0 doc --workspace --no-deps --locked
+cargo +1.97.0 doc --workspace --no-deps --locked
+cargo +1.97.0 package --workspace --exclude unitrisat-cli --locked
 ```
+
+The manifests deny specific lints (`missing_docs`, `unsafe_code`, ...) but not
+all warnings, so that a new lint in a newer toolchain cannot break a published
+crate; CI and the commands above add `-D warnings`. `cargo package` builds each
+library crate from its packaged sources, as crates.io users get them.
 
 From the repository root, run `cargo deny --all-features check` and `cargo machete` for
 dependency policy. Add `--offline` to Cargo commands when dependencies are cached.
@@ -36,7 +43,7 @@ cargo +1.97.0 test --workspace --all-features --release --locked -- --ignored
 ```
 
 GPU tests assert real CUDA execution; CPU fallback cannot make them pass.
-See [GPU setup](../crates/unitrisat-gpu/README.md). Native race checks and
+See [GPU notes](GPU.md). Native race checks and
 positive controls are in `crates/unitrisat-{cdd,cadical}/tsan/`; read each
 runner before use. Sanitizer runtime support is required.
 
@@ -97,6 +104,6 @@ only descriptor/update/refresh costs; run it in release mode with `--ignored
 solver performance. Worker formatting tests must preserve the original inline
 labels and omit absent optional fields; alignment changes must not add a header.
 
-[Queued work](PLANNED_WORK.md) records the requested solver comparison and
-scaled-cube incremental tuning, with two strong reviews required for each code
-change and final default.
+[Planned work](PLANNED_WORK.md) records the solver comparison and
+scaled-cube incremental tuning; each code change and any change of default
+needs independent review.

@@ -30,11 +30,16 @@ applied its cap per worker. Without flag filtering every encountered solution
 is tested for regularity; a regularity limit is reported only when a required
 test was actually skipped. Exact regularity witnesses are checked.
 
+`--break-symmetries` preserves requested existence conclusions in first-target
+searches, while candidate and non-target counts are observed lower bounds,
+not orbit counts. It is ignored with `--all`; changing it on resume retains the
+same mathematical request. See [symmetry breaking](SYMMETRY.md).
+
 The file-based CLI has no dataset, chunk or table commands. Plain TSV rows
 remain available with `--output-format=tsv`. Human output includes stage and
 aggregate progress; incomplete searches are labeled separately from proven
 negative results, which explicitly name the unimodular restriction when used.
-With `--flag-sat`, generic triangulation and standalone regular counts are
+With `--flag-sat` or `--flag-carrier`, generic triangulation and standalone regular counts are
 omitted from human output and CLI TSV; TSV contains only flag counts and,
 when requested, quadratic counts. Other CLI requests retain the canonical
 count columns. Stage allocation sizes are not measured or fabricated.
@@ -66,7 +71,8 @@ Kissat 4.0.4 is available through the existing `rustsat-kissat` binding for
 first-solution searches without classification filters. Serial and split modes
 are supported, as are independent parallel jobs and CPU/GPU intersections.
 The static `--flag-sat` encoding is compatible with Kissat first-solution searches.
-Incremental mode, full enumeration, regularity filtering and `--flag` postfiltering
+Incremental mode, full enumeration, regularity filtering and `--flag` or
+`--flag-carrier` postfiltering
 are rejected before computation. Saved settings and direct Rust library calls
 use the same compatibility checks. No solver is silently substituted.
 
@@ -83,7 +89,9 @@ The optional package in `bindings/julia/` retains `triangulate`, aggregate/resul
 returned simplex matrices, solver/mode options and first/all/none retention.
 See [JULIA.md](JULIA.md) for usage and [BRIDGE.md](BRIDGE.md) for the protocol.
 
-- `flag_SAT=true` is retired; use per-triangulation `flag_triangulation=true`.
+- `flag_SAT=true` maps to Rust's `--flag-sat` encoding. As in the original
+  package it requires `flag_triangulation=true`, whose per-triangulation check
+  still runs; general triangulation counts then cover flag triangulations only.
 - `use_normaliz=true` warns and uses Rust's exact lattice implementation.
 - Input validation and exact projection always run. The historical unused
   `validate` option does not disable them.
@@ -116,18 +124,18 @@ part of the completed exact migration.
 | `triangulate(::String)` | Rust's existing point-record parser; fail explicitly on malformed input, consistent with the migration's strict parsing policy. |
 | `triangulate(::Polyhedra.Polyhedron)` and vector | Optional Julia package extension extracting vertices; no geometry algorithm in the adapter. Reject unbounded/rational nonintegral input. |
 | Oscar polyhedron and vector | Optional extension as in the old package; exact integral vertex extraction. |
-| `unimodular=true` | `Restriction::Unimodular`; false selects nondegenerate simplices. |
+| `unimodular=true` | `Simplices::Unimodular`; false selects nondegenerate simplices. |
 | `regular=false`, `flag_triangulation=false` | Existing Rust classification hooks. Preserve the documented lower-bound meaning of regular counts with both filters enabled. |
 | `find_all=false` | `Goal::First`; true is `Goal::All`. First/capped subsets can differ by solver order. |
-| `return_triangulations="first"` | `Keep::First`, or `All`/`None`; retained indices resolve to simplex coordinate matrices. `none` also empties the final per-polytope result vector but preserves aggregate counters. |
+| `return_triangulations="first"` | `Retain::First`, or `All`/`None`; retained indices resolve to simplex coordinate matrices. `none` also empties the final per-polytope result vector but preserves aggregate counters. |
 | `solver="picosat"` | PicoSAT/CaDiCaL selection, plus Kissat for compatible first-solution searches. Kissat rejects incompatible options; legacy PicoSAT incremental mode switches to CaDiCaL and disables split mode. |
 | `parallel_split_solving=true` | Split unless incremental selected; false gives serial. Preserve Julia defaults independently from CLI defaults. |
 | `incremental_solving=false` | Existing incremental pipeline when true, including actual GPU streamed intersection when GPU requested and available. |
 | `intersection_backend="cpu"` | Existing CPU/GPU selector and documented exact fallback. |
-| `flag_SAT=false` | Reject true: the original Julia implementation already throws "flag_SAT is not implemented". Do not reinterpret as a postfilter. |
+| `flag_SAT=false` | True selects `Settings.flag_sat` (SAT flag clauses) in addition to the flag check, matching the original package; true without `flag_triangulation=true` is rejected, as there. Sent as the optional bridge field `flag_sat`. |
 | `validate=false` | This is already an unused configuration field in the old public implementation; accepting it does not promise an extra validator. |
 | `check_full_dimensionality=false` | Rust always performs exact projection; this accepted migration difference is documented in the adapter. |
-| `use_normaliz=false` | Rust uses its exact cdd pipeline. Per explicit user decision, true emits a deprecation warning and uses that same Rust engine; it does not load Normaliz. |
-| `plot=false` | True invokes the preserved Python renderer through lightweight Julia presentation glue. The user explicitly requires plotting; supported legacy views are D3 directly and D4–6 boundary views. Original D2 plotting was a no-op; the adapter reports it as unsupported. |
+| `use_normaliz=false` | Rust uses its exact cdd pipeline. True emits a deprecation warning and uses that same Rust engine; it does not load Normaliz. |
+| `plot=false` | True invokes the preserved Python renderer through lightweight Julia presentation glue. Plotting is kept as a supported feature; supported legacy views are D3 directly and D4–6 boundary views. Original D2 plotting was a no-op; the adapter reports it as unsupported. |
 | `terminal_output="final"`, `log_file=""` | Julia presentation layer can print summaries and append logs; exact colors/timestamps/live display are not numerical compatibility. |
 | `UNITRISAT_MAX_SOLUTIONS`, `UNITRISAT_MAX_REGULARITY_TESTS` | Preserve positive-integer environment cap behavior through existing Rust settings; do not substitute the CLI's finite default cap. |

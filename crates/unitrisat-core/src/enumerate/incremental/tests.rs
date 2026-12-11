@@ -5,13 +5,11 @@ use crate::solve::Backend;
 use std::num::NonZeroU64;
 use std::sync::atomic::AtomicBool;
 
-/// Pauses whenever a clause waits, blocks workers at a few waiting clauses
-/// and stops the pair search after `max_injected` clauses.
-fn eager(max_injected: usize) -> Tuning {
+/// Starts pausing whenever a clause waits and blocks workers at four pairs.
+fn eager() -> Tuning {
     Tuning {
         pause_threshold: 1,
         buffer_cap: 4,
-        max_injected,
         slice_initial: Duration::ZERO,
         slice_max: Duration::ZERO,
     }
@@ -35,41 +33,37 @@ impl Classify for WaitFirst {
 }
 
 #[test]
-fn eager_pausing_and_the_clause_budget_keep_the_enumeration_exact() {
+fn staggered_pausing_keeps_the_enumeration_exact() {
     for (name, p, _) in polytopes() {
         let reference = serial(&p.full, &all(Backend::PicoSat), &AnyTriangulation).unwrap();
         for backend in BACKENDS {
             for threads in [1, 4] {
-                for budget in [usize::MAX, 7] {
-                    let exchange = Exchange::new(eager(budget));
-                    let hook = WaitFirst {
-                        waited: AtomicBool::new(false),
-                    };
-                    let result = rayon::ThreadPoolBuilder::new()
-                        .num_threads(threads)
-                        .build()
-                        .unwrap()
-                        .install(|| {
-                            run(
-                                &p.reduced,
-                                &p.points,
-                                &p.labels,
-                                &all(backend),
-                                &hook,
-                                &exchange,
-                            )
-                        })
-                        .unwrap();
-                    let context = format!("{name} {backend:?} {threads} budget {budget}");
-                    assert_eq!(result, reference, "{context}");
-                    let state = exchange.lock();
-                    assert!(state.closed);
-                    assert!(state.injected <= budget.min(p.full.len()), "{context}");
-                    if reference.found > 1 {
-                        // Two triangulations have overlapping simplices, and
-                        // the rows offered during the first check were added.
-                        assert!(state.injected > 0, "{context}");
-                    }
+                let exchange = Exchange::new(eager());
+                let hook = WaitFirst {
+                    waited: AtomicBool::new(false),
+                };
+                let result = rayon::ThreadPoolBuilder::new()
+                    .num_threads(threads)
+                    .build()
+                    .unwrap()
+                    .install(|| {
+                        run(
+                            &p.reduced,
+                            &p.points,
+                            &p.labels,
+                            &all(backend),
+                            &hook,
+                            &exchange,
+                        )
+                    })
+                    .unwrap();
+                let context = format!("{name} {backend:?} {threads}");
+                assert_eq!(result, reference, "{context}");
+                let state = exchange.lock();
+                assert!(state.closed);
+                assert!(state.injected <= p.full.len(), "{context}");
+                if reference.found > 1 {
+                    assert!(state.injected > 0, "{context}");
                 }
             }
         }
@@ -77,12 +71,10 @@ fn eager_pausing_and_the_clause_budget_keep_the_enumeration_exact() {
 }
 
 #[test]
-fn the_exchange_pauses_blocks_and_closes() {
-    let exchange = Exchange::new(eager(6));
-    // Not solving: a waiting row does not pause.
+fn the_exchange_pauses_blocks_and_closes_without_a_clause_budget() {
+    let exchange = Exchange::new(eager());
     assert!(exchange.offer(&[(0, 1)]));
     assert!(!exchange.pause.load(Ordering::SeqCst));
-    // Solving with an elapsed slice: it does.
     exchange.resume().unwrap();
     assert!(exchange.offer(&[(0, 2)]));
     assert!(exchange.pause.load(Ordering::SeqCst));
@@ -92,23 +84,175 @@ fn the_exchange_pauses_blocks_and_closes() {
     exchange.resume().unwrap();
     assert!(!exchange.pause.load(Ordering::SeqCst));
     exchange.suspend(false);
-    // Four waiting pairs block the worker until they are taken.
-    std::thread::scope(|scope| {
-        let worker = scope.spawn(|| exchange.offer(&[(1, 2), (1, 3), (1, 4), (1, 5)]));
-        while exchange.lock().pairs.len() < 4 {
+    // Repeated batches never close the producer or discard pairs.
+    for _ in 0..8 {
+        std::thread::scope(|scope| {
+            let worker = scope.spawn(|| exchange.offer(&[(1, 2), (1, 3), (1, 4), (1, 5)]));
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while exchange.lock().pairs.len() < 4 && Instant::now() < deadline {
+                std::thread::yield_now();
+            }
+            let full = exchange.lock().pairs.len() == 4;
+            if !full {
+                exchange.close();
+            }
+            assert!(full);
+            assert!(!worker.is_finished());
+            assert_eq!(exchange.take().len(), 4);
+            assert!(worker.join().unwrap());
+        });
+    }
+    assert!(!exchange.lock().closed);
+    assert_eq!(exchange.lock().injected, 34);
+    exchange.close();
+    assert!(!exchange.offer(&[(2, 3)]));
+    assert!(exchange.take().is_empty());
+}
+
+#[test]
+fn only_actual_interruptions_raise_the_pause_bars_and_they_saturate() {
+    let mut tuning = TUNING;
+    tuning.pause_threshold = 1;
+    let exchange = Exchange::new(tuning);
+    for expected_ms in [500, 1_000, 2_000, 4_000, 8_000, 10_000, 10_000] {
+        let threshold = exchange.lock().pause_threshold;
+        assert_eq!(exchange.lock().slice, Duration::from_millis(expected_ms));
+        exchange.resume().unwrap();
+        assert!(exchange.offer(&[(0, 1)]));
+        // Even a requested stop followed by SAT, and its batch drain, do not
+        // count as an interruption or change the bars.
+        exchange.pause.store(true, Ordering::SeqCst);
+        exchange.suspend(false);
+        assert_eq!(exchange.take(), [(0, 1)]);
+        assert_eq!(exchange.lock().pause_threshold, threshold);
+        assert_eq!(exchange.lock().slice, Duration::from_millis(expected_ms));
+        exchange.suspend(true);
+        assert_eq!(exchange.lock().pause_threshold, threshold * 2);
+    }
+    exchange.lock().pause_threshold = usize::MAX / 2 + 1;
+    exchange.suspend(true);
+    exchange.suspend(true);
+    assert_eq!(exchange.lock().pause_threshold, usize::MAX);
+    assert_eq!(exchange.lock().slice, tuning.slice_max);
+}
+
+#[test]
+fn threshold_grows_but_full_and_final_batches_still_pause_after_the_slice() {
+    let exchange = Exchange::new(Tuning {
+        pause_threshold: 2,
+        buffer_cap: 4,
+        slice_initial: Duration::from_secs(1),
+        slice_max: Duration::from_secs(10),
+    });
+    exchange.resume().unwrap();
+    {
+        let mut pending = exchange.lock();
+        pending.pairs = vec![(0, 1)];
+        pending.resumed = Instant::now() - pending.slice;
+        assert!(exchange.request_pause(&pending).is_none());
+        assert!(!exchange.pause.load(Ordering::SeqCst));
+        pending.pairs.push((0, 2));
+        assert!(exchange.request_pause(&pending).is_none());
+        assert!(exchange.pause.load(Ordering::SeqCst));
+    }
+    exchange.suspend(true);
+    exchange.take();
+    exchange.resume().unwrap();
+    {
+        let mut pending = exchange.lock();
+        pending.pairs = vec![(0, 1), (0, 2)];
+        pending.resumed = Instant::now() - pending.slice;
+        exchange.request_pause(&pending);
+        assert!(!exchange.pause.load(Ordering::SeqCst));
+        pending.pause_threshold = usize::MAX;
+    }
+    for final_batch in [false, true] {
+        exchange.resume().unwrap();
+        let mut pending = exchange.lock();
+        pending.generation = if final_batch {
+            Generation::Done
+        } else {
+            Generation::Running
+        };
+        pending.pairs = vec![(0, 1); if final_batch { 1 } else { 4 }];
+        // Capacity and completion bypass the clause bar, but not the slice.
+        assert!(exchange.request_pause(&pending).is_some());
+        assert!(!exchange.pause.load(Ordering::SeqCst));
+        pending.resumed = Instant::now() - pending.slice;
+        assert!(exchange.request_pause(&pending).is_none());
+        assert!(exchange.pause.load(Ordering::SeqCst));
+    }
+}
+
+/// Concurrent producers offer rows larger than the entire queue. Draining
+/// must preserve every pair exactly once while never exceeding the cap.
+#[test]
+fn concurrent_oversized_rows_are_bounded_and_fully_drained() {
+    let exchange = Exchange::new(eager());
+    exchange.lock().pause_threshold = usize::MAX;
+    exchange.resume().unwrap();
+    let rows: Vec<Vec<_>> = (0..4).map(|i| (0..19).map(|j| (i, j)).collect()).collect();
+    let mut drained = Vec::new();
+    let complete = std::thread::scope(|scope| {
+        let workers: Vec<_> = rows
+            .iter()
+            .map(|row| {
+                let exchange = &exchange;
+                scope.spawn(move || exchange.offer(row))
+            })
+            .collect();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while workers.iter().any(|worker| !worker.is_finished()) && Instant::now() < deadline {
+            let bounded = exchange.lock().pairs.len() <= 4;
+            if !bounded {
+                exchange.close();
+            }
+            assert!(bounded);
+            drained.extend(exchange.take());
             std::thread::yield_now();
         }
-        std::thread::sleep(Duration::from_millis(20));
-        assert!(!worker.is_finished());
-        // The budget of six allows four more pairs and then closes.
-        assert_eq!(exchange.take().len(), 4);
-        assert!(!worker.join().unwrap());
+        let complete = workers.iter().all(|worker| worker.is_finished());
+        if !complete {
+            exchange.close();
+        }
+        for worker in workers {
+            assert_eq!(worker.join().unwrap(), complete);
+        }
+        complete
     });
-    let state = exchange.lock();
-    assert!(state.closed);
-    assert_eq!(state.injected, 6);
-    drop(state);
-    assert!(!exchange.offer(&[(2, 3)]));
+    assert!(complete, "producers stalled despite draining");
+    drained.extend(exchange.take());
+    drained.sort_unstable();
+    assert_eq!(drained, rows.into_iter().flatten().collect::<Vec<_>>());
+    assert!(!exchange.lock().closed);
+}
+
+#[test]
+fn closing_releases_concurrent_producers_with_partly_buffered_rows() {
+    let exchange = Exchange::new(eager());
+    let ready = std::sync::Barrier::new(5);
+    let row = [(0, 1); 20];
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..4)
+            .map(|_| {
+                scope.spawn(|| {
+                    ready.wait();
+                    exchange.offer(&row)
+                })
+            })
+            .collect();
+        ready.wait();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while exchange.lock().pairs.len() < 4 && Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        let full = exchange.lock().pairs.len() == 4;
+        exchange.close();
+        for worker in workers {
+            assert!(!worker.join().unwrap());
+        }
+        assert!(full);
+    });
     assert!(exchange.take().is_empty());
 }
 
@@ -144,7 +288,7 @@ fn a_failed_pair_search_is_reported() {
     }
 }
 
-/// P4.5: the pair search fails only after the solver has finished (the
+/// The pair search fails only after the solver has finished (the
 /// interleaving that made the test above flaky under load). Every way the
 /// search can end must still report the failure.
 #[test]
@@ -169,7 +313,7 @@ fn a_pair_search_failing_after_the_solver_finished_is_reported() {
         (late, Outcome::TimedOut),
     ];
     for backend in BACKENDS {
-        for (options, outcome) in endings {
+        for (options, outcome) in endings.clone() {
             let options = Options { backend, ..options };
             let context = format!("{backend:?} {outcome:?}");
             // With valid points, each ending is reached as expected.
@@ -207,7 +351,7 @@ fn a_pair_search_failing_after_the_solver_finished_is_reported() {
 #[test]
 fn resuming_after_a_failed_pair_search_is_refused() {
     let (p, huge) = cube_with_huge_points();
-    let exchange = Exchange::new(eager(usize::MAX));
+    let exchange = Exchange::new(eager());
     assert!(matches!(
         exchange.generate(&huge, &p.labels, 1),
         Err(IntersectError::CoordinateTooLarge { .. })
@@ -228,11 +372,11 @@ fn resuming_after_a_failed_pair_search_is_refused() {
 fn resuming_wakes_producers_waiting_between_solver_calls() {
     let (p, _) = cube_with_huge_points();
     for final_batch in [false, true] {
-        let mut tuning = eager(usize::MAX);
+        let mut tuning = eager();
         tuning.slice_initial = Duration::from_millis(10);
+        tuning.pause_threshold = usize::MAX;
         if final_batch {
             tuning.buffer_cap = usize::MAX;
-            tuning.pause_threshold = usize::MAX;
         }
         let exchange = Exchange::new(tuning);
         assert!(exchange.take().is_empty());
@@ -351,7 +495,7 @@ fn progress_counts_actual_interruptions_and_inserted_clauses() {
             barrier.wait();
             Ok(())
         };
-        let mut tuning = eager(usize::MAX);
+        let mut tuning = eager();
         tuning.buffer_cap = usize::MAX;
         let mut exchange = Exchange::new(tuning);
         exchange.source = &source;
@@ -398,11 +542,11 @@ fn progress_counts_actual_interruptions_and_inserted_clauses() {
 }
 
 #[test]
-fn progress_excludes_budget_discarded_pairs_and_blocking_clauses() {
+fn progress_includes_all_pairs_and_excludes_blocking_clauses() {
     let (p, _) = cube_with_huge_points();
     let pairs = intersect::intersecting_pairs(p.points.values(), 3, &p.labels).unwrap();
     for backend in BACKENDS {
-        let mut tuning = eager(3);
+        let mut tuning = eager();
         tuning.buffer_cap = usize::MAX;
         let exchange = Exchange::new(tuning);
         exchange.lock().hold = true;
@@ -427,12 +571,12 @@ fn progress_excludes_budget_discarded_pairs_and_blocking_clauses() {
             [
                 IncrementalProgress::default(),
                 IncrementalProgress {
-                    clauses_added: 3,
+                    clauses_added: 7,
                     interruptions: 0,
                 }
             ]
         );
-        assert_eq!(exchange.lock().injected, 3);
+        assert_eq!(exchange.lock().injected, 7);
     }
 }
 
@@ -464,7 +608,7 @@ fn progress_reports_only_successful_insertions_before_invalid_source_pair() {
     let (p, _) = cube_with_huge_points();
     let pairs = intersect::intersecting_pairs(p.points.values(), 3, &p.labels).unwrap();
     for backend in BACKENDS {
-        let exchange = Exchange::new(eager(usize::MAX));
+        let exchange = Exchange::new(eager());
         exchange.lock().hold = true;
         assert!(exchange.offer(&[pairs[0], (u32::MAX, 0)]));
         let mut events = Vec::new();

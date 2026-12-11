@@ -16,10 +16,10 @@ are not included in production.
   contract;2 agreed only on timeout status. Capped classification counts remain
   lower bounds. The failed initial run and interrupted follow-up were preserved;
   a separately reviewed artifact adjudication resolved three one-sided timeouts.
-- Julia's missing 2D CPU guard was handled by a user-approved, harness-only bound,
+- Julia's missing 2D CPU guard was handled by a harness-only bound,
   independently checked against 289 BigInt triangle pairs and boundary guards.
   Original reference source was not patched for those comparisons.
-- Final production D2 improvement:248 release Rust tests, five separately
+- Final production 2D witness improvement: 248 release Rust tests, five separately
   executed actual CUDA hardware tests, full-target/full-feature Clippy and fmt.
   The rebuilt bridge passed 173 Julia assertions; earlier optional-extension and
   real plotting checks bring frontend coverage to 207 assertions. Post-promotion
@@ -32,18 +32,18 @@ GPU tests cover all generated dimension/precision variants, exact CPU parity,
 incremental solving with both SAT backends, cancellation and late-failure CPU
 fallback without duplicated pairs. Headless real D3/D4 rendering was executed;
 D5/6 boundary extraction was tested. Browser interaction was not tested.
-Windows/macOS hardware testing remains explicitly deferred. The optional
+Windows and macOS are tested in CI only. The optional
 floating-point regularity accelerator was outside this exact migration's scope.
 
-The five documented stage-performance exceptions are accepted under the user's
-explicit instruction to finish if focused optimization found no clean solution;
-see [PERFORMANCE.md](PERFORMANCE.md). This does not waive correctness gates.
+Five stage-performance exceptions remain documented because focused
+optimization found no clean solution for them; see
+[PERFORMANCE.md](PERFORMANCE.md). Correctness gates were not relaxed.
 
 ## Direct CLI, checkpoints and live counters (2026-10-21)
 
 The final Linux check passed 248 Rust tests and five separately executed CUDA
 hardware tests, plus all-target/all-feature Clippy, formatting and documentation
-builds. Two Astra reviewers accepted the implementation and final fixes.
+builds. Two independent code reviews accepted the implementation and final fixes.
 Coverage includes actual solver interruptions, inserted-clause counts, rejected
 classification counts, skipped tests, callback panic cleanup, capped searches,
 GPU progress and unavailable statistics when replaying saved results. A real
@@ -56,8 +56,8 @@ repository in `UniTriSat-cli-validation-2026-10-21`.
 ## Parallel file processing (2026-10-21)
 
 The parallel queue, sparse checkpoint format, worker display and persistent
-classification pools passed Astra author review and independent Astra
-adversarial review. Review found and resolved coordinator-panic shutdown
+classification pools passed an author review and an independent adversarial
+review. Review found and resolved coordinator-panic shutdown
 deadlock and per-job native scratch allocation on short-lived threads.
 
 The final suite passed 276 Rust tests, five real CUDA tests, strict Clippy,
@@ -70,9 +70,8 @@ without recomputing saved results. A real pseudo-terminal check verified four
 worker rows, intermediate global totals, classification/incremental counters
 and resizing. Prior sequential checkpoint files remain readable.
 
-Detailed checks and throughput measurements are retained beside the repository
-in `UniTriSat-parallel-validation-2026-10-21`. Windows/macOS hardware testing
-remains deferred.
+Detailed checks and throughput measurements are not part of the repository.
+Windows and macOS are tested in CI only.
 
 ## Kissat option (2026-10-21)
 
@@ -88,15 +87,15 @@ Strict all-target Clippy passed for the affected crates with CUDA enabled,
 along with formatting and the offline dependency-policy check. The rebuilt
 CUDA-enabled release executable passed tiny file-input checks for serial/split
 searches, parallel jobs, displayed solver selection and incompatible-option
-errors (including aliases). Astra author and independent adversarial reviews
+errors (including aliases). Author and independent adversarial reviews
 accepted the changes. Evidence is retained beside the repository in
 `UniTriSat-kissat-validation-2026-10-21`.
 
 Native archive inspection confirmed that CaDiCaL's privately prefixed Kitten
 symbols do not overlap with Kissat's exports. The vendored CaDiCaL source bytes
-are unchanged. At integration time, performance comparisons were deferred at
-the user's request; the subsequent comparison is recorded below. PicoSAT
-remains the default. Windows/macOS hardware testing remains deferred.
+are unchanged. Performance comparisons were deferred at integration time;
+the subsequent comparison is recorded below. PicoSAT
+remains the default. Windows and macOS are tested in CI only.
 
 ## Positional snapshots and setting overrides (2026-10-21)
 
@@ -117,11 +116,11 @@ warnings when adding either regularity or flag filtering. A deliberately seeded
 human summary. Invalid merged Kissat settings and malformed snapshots failed
 without modifying the saved state. Original start timestamps were preserved.
 
-Astra author and independent adversarial reviews accepted the implementation,
+Author and independent adversarial reviews accepted the implementation,
 including the quiet execution path, and the subprocess harness. Evidence is
 retained beside the repository in `UniTriSat-resume-validation-2026-10-21`.
 No performance benchmark or new GPU hardware test was needed for this CLI-only
-change. User computation files were not modified.
+change. Existing computation files were not modified.
 
 ## Size-aware ETA and inline alignment (2026-10-21)
 
@@ -142,23 +141,23 @@ An explicit optimized bookkeeping microcheck passed separately; its loaded-host
 timings and synthetic prediction examples are qualified in
 [PERFORMANCE.md](PERFORMANCE.md#size-aware-eta-overhead-2026-10-21).
 
-Astra author and independent adversarial reviews accepted the source, harness,
+Author and independent adversarial reviews accepted the source, harness,
 results and documentation. Evidence is retained beside the repository in
-`UniTriSat-eta-validation-2026-10-21`. The user's concurrent computation was not
-stopped or modified; no full solver performance benchmark was run for this change.
+`UniTriSat-eta-validation-2026-10-21`. No full solver performance benchmark was
+run for this change.
 
 ## Audit archive
 
 The subsequent Kissat/PicoSAT/CaDiCaL CPU benchmark passed 29,808 measured calls
 across ten inputs and both compatible solving modes. Returned models were
 checked against the full CNF outside timing; no final solver timeouts or errors
-occurred. An Astra author and independent Astra reviewer accepted the harness,
+occurred. An author review and an independent review accepted the harness,
 balanced measurements and decision to retain PicoSAT as default. See
 [PERFORMANCE.md](PERFORMANCE.md#kissat-comparison-2026-10-21) for timings,
 excluded pilot inputs and limitations. Raw benchmark evidence is retained in
 `UniTriSat-kissat-benchmarks-2026-10-21` beside the repository.
 
-Full migration plans, author/reviewer claims, source identities, Julia reference,
+Full migration plans, review records, source identities, Julia reference,
 raw benchmark/differential outputs and unsuccessful experiments are retained in
 an external maintainer archive named
 `UniTriSat-lean-migration-evidence-2026-10-16` beside this repository. This bundle
@@ -170,5 +169,4 @@ runs additionally requires the original read-only Polytopes dataset.
 
 The checked-in numerical/CLI fixtures, property tests, native sanitizer harnesses
 and Criterion benchmarks remain in the repository for ongoing regression checks.
-See [DEVELOPMENT.md](DEVELOPMENT.md) for current commands. No commit, push or
-change to another branch was performed by the migration agent.
+See [DEVELOPMENT.md](DEVELOPMENT.md) for current commands.

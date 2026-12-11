@@ -24,8 +24,7 @@ fn gcd(a: i64, b: i64) -> i64 {
 }
 
 /// Facets that Julia's `halfspaces(hrep(polyhedron(vrep(V),
-/// CDDLib.Library(:exact))))` returns for P0.3 baseline cases
-/// (`outs/lean-baseline/t1/<job>/<case>/vertices.tsv`), scaled to coprime
+/// CDDLib.Library(:exact))))` returns for the Julia baseline cases, scaled to coprime
 /// integers: `(bound, normal)` for `normal · x <= bound`.
 #[allow(clippy::type_complexity, reason = "test fixtures")]
 const JULIA: &[(&str, usize, &[i64], &[(i64, &[i64])])] = &[
@@ -182,7 +181,7 @@ fn rows_scale_to_coprime_integers() {
 
 #[test]
 fn trivial_rows_are_dropped() {
-    // R28: cddlib can emit [1, 0, ..., 0] (1 >= 0), which Julia keeps as the
+    // cddlib can emit [1, 0, ..., 0] (1 >= 0), which Julia keeps as the
     // halfspace 0 · x <= 1 (seen for a single point in Z^2).
     let zero = || Rational::from(0);
     assert_eq!(facet(&[Rational::from(1), zero(), zero()]), Ok(None));
@@ -197,7 +196,7 @@ fn trivial_rows_are_dropped() {
 #[test]
 fn lower_dimensional_input_needs_the_projection() {
     // Julia's hrep for these has equations: a segment in Z^3 and a triangle
-    // in Z^4 (P0.3 Julia, see the P2.2 claim log).
+    // in Z^4.
     let segment = matrix(3, &[0, 0, 0, 1, 2, 3]);
     let triangle = matrix(4, &[0, 0, 0, 0, 1, 0, 0, 1, 0, 1, 0, 1]);
     let point = matrix(2, &[1, 1, 1, 1]);

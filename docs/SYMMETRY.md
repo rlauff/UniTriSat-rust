@@ -1,6 +1,6 @@
 # Optional symmetry breaking
 
-Pass `--break-symmetries` or set `Settings.break_symmetries = true` to reduce a
+Pass `--break-symmetries` or use `Settings::with_break_symmetries(true)` to reduce a
 first-target search. The default is false. With `--all` (`Goal::All`), the entire
 symmetry discovery and encoding path is bypassed, preserving full enumeration.
 The CLI reports that the option is ignored, including with quiet output.

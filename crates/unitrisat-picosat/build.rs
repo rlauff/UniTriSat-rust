@@ -1,6 +1,12 @@
 //! Compiles the vendored PicoSAT 965 (see `vendor/SOURCE_MANIFEST.json`).
 
 fn main() {
+    // docs.rs (and `DOCS_RS=1 cargo doc`): rustdoc never links, so skip
+    // compiling the vendored C/C++ sources. Normal builds never set DOCS_RS.
+    println!("cargo::rerun-if-env-changed=DOCS_RS");
+    if std::env::var_os("DOCS_RS").is_some() {
+        return;
+    }
     for path in ["vendor/picosat.c", "vendor/picosat.h"] {
         println!("cargo::rerun-if-changed={path}");
     }

@@ -1,23 +1,35 @@
 [package]
 name = "unitrisat"
-description = "Reusable exact triangulation search with optional GPU acceleration"
+description = "Exact SAT-based search for unimodular, regular, flag and quadratic triangulations of lattice polytopes"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-publish.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/unitrisat"
+readme = "README.md"
+keywords = ["triangulation", "polytope", "lattice", "sat", "unimodular"]
+categories = ["mathematics", "science", "algorithms"]
+include = ["src/**", "tests/**", "examples/**", "LICENSE", "README.md"]
+
+[package.metadata.docs.rs]
+all-features = true
+targets = ["x86_64-unknown-linux-gnu"]
+rustdoc-args = ["--cfg", "docsrs"]
 
 [lints]
 workspace = true
 
 [features]
 default = []
-cli = ["dep:clap"]
 cuda = ["unitrisat-gpu/cuda"]
+# Opt-in access to the low-level pipeline stages (`unitrisat::low_level`).
+# No semver promise: it may change in any release.
+unstable = []
 
 [dependencies]
-rayon = "=1.12.0"
-unitrisat-core = { path = "../unitrisat-core" }
-unitrisat-gpu = { path = "../unitrisat-gpu" }
-thiserror = "=2.0.21"
-clap = { version = "=4.6.1", features = ["derive"], optional = true }
+rayon = { workspace = true }
+rug = { workspace = true, features = ["integer", "rational"] }
+unitrisat-core = { workspace = true }
+unitrisat-gpu = { workspace = true }
+thiserror = { workspace = true }

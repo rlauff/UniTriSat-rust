@@ -18,6 +18,33 @@ fn overlapping_triangles_intersect() {
 }
 
 #[test]
+fn a_stop_request_ends_the_pair_search() {
+    let points = [0, 0, 1, 0, 0, 1, 1, 1];
+    let simplices = [0, 1, 3, 0, 2, 3, 0, 1, 2];
+    let pairs = intersecting_pairs_until(&points, 2, &simplices, &|| false).unwrap();
+    assert_eq!(pairs, Some(vec![(0, 2), (1, 2)]));
+    assert_eq!(
+        intersecting_pairs_until(&points, 2, &simplices, &|| true),
+        Ok(None)
+    );
+    // Stopping after the first row, on many simplices and threads.
+    let n = 300_u32;
+    let mut points = Vec::new();
+    for i in 0..=n {
+        points.extend([i64::from(i), 0, i64::from(i), 1]);
+    }
+    let simplices: Vec<u32> = (0..n).flat_map(|i| [2 * i, 2 * i + 1, 2 * i + 2]).collect();
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    let stop = || calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 1;
+    assert_eq!(
+        intersecting_pairs_until(&points, 2, &simplices, &stop),
+        Ok(None)
+    );
+    // Errors still win over a stop that never comes.
+    assert!(intersecting_pairs_until(&[0, 0], 2, &[0, 0, 5], &|| false).is_err());
+}
+
+#[test]
 fn rejects_bad_shapes_and_labels() {
     assert_eq!(
         intersecting_pairs(&[0, 0, 1], 2, &[]),

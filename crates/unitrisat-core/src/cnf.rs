@@ -20,7 +20,8 @@
 //! with one thread. With more threads Julia's order depends on task
 //! scheduling; here it does not. The face clauses come from the
 //! face-to-simplices lookup of [`crate::lattice::faces`] instead of Julia's
-//! scan of all simplices per face (REVIEW.md R26).
+//! scan of all simplices per face, which is quadratic in the number of
+//! simplices.
 //!
 //! [`with_flag`] optionally restricts these models to flag complexes using
 //! shared face-presence variables and ordered clique-extension clauses.
@@ -36,8 +37,12 @@
 use crate::lattice::{Central, Faces};
 use crate::solve::MAX_VARIABLES;
 
+mod flag_carrier;
 mod flag_sat;
+mod symmetry_sat;
+pub use flag_carrier::with_flag_carriers;
 pub use flag_sat::with_flag;
+pub use symmetry_sat::with_symmetries;
 
 /// Failure of [`formula`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -69,6 +74,30 @@ pub enum CnfError {
     /// Each simplex must contain distinct vertices.
     #[error("simplex contains repeated vertex {0}")]
     RepeatedPoint(u32),
+    /// Carrier supports require distinct lattice points.
+    #[error("carrier point {second} duplicates point {first}")]
+    DuplicateCarrierPoint {
+        /// First occurrence of the coordinates.
+        first: usize,
+        /// Repeated occurrence of the coordinates.
+        second: usize,
+    },
+    /// The cubic carrier encoding exceeds its explicit memory/work budget.
+    #[error("carrier encoding exceeds the {limit} {resource} limit; use --flag or --flag-sat")]
+    CarrierResourceLimit {
+        /// Resource whose checked upper bound exceeded the limit.
+        resource: &'static str,
+        /// Maximum supported resource count.
+        limit: usize,
+    },
+    /// Symmetry constraints were computed for another simplex count.
+    #[error("symmetries describe {expected} simplices, formula has {actual}")]
+    SymmetryShape {
+        /// Simplex count used for symmetry detection.
+        expected: u32,
+        /// Primary variable count of the supplied formula.
+        actual: u32,
+    },
     /// An intersecting pair is not `(i, j)` with `i < j < n`.
     #[error("({first}, {second}) is not a pair i < j of the {simplices} simplices")]
     Pair {

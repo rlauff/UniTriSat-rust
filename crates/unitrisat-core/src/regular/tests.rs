@@ -8,7 +8,7 @@ use crate::intersect::intersecting_pairs;
 use crate::lattice::{Restriction, central, faces, lattice_points, simplices};
 use crate::quadratic::Quadratic;
 use crate::solve::Backend;
-use std::num::NonZeroU64;
+use std::{collections::BTreeSet, num::NonZeroU64};
 
 /// A point set with its simplices, faces, formula and central simplices.
 struct Setup {
@@ -86,6 +86,7 @@ fn options(keep: Keep) -> Options {
         keep,
         max_solutions: None,
         deadline: None,
+        cancel: None,
     }
 }
 
@@ -144,7 +145,7 @@ fn mother_of_all_examples() {
 
 /// All triangulations of the mother of all examples: 18, of which 16 are
 /// regular. Julia's `is_regular` gives the same answer on each of the 18
-/// (checked once with `src/subdivision_regularity.jl`, P5.1 log).
+/// (checked once with Julia's `src/subdivision_regularity.jl`).
 #[test]
 fn mother_all_triangulations() {
     let m = mother();
@@ -154,7 +155,7 @@ fn mother_all_triangulations() {
     assert_eq!((all.len(), regular), (18, 16));
 }
 
-/// The baseline cases of P0.3 (`outs/lean-baseline/t1/<job>/<case>/`)
+/// The Julia baseline cases
 /// with Julia's counts from `meta.tsv`: all unimodular triangulations, and
 /// the regular ones.
 fn julia_cases() -> Vec<(&'static str, Matrix, u64, u64)> {
@@ -380,7 +381,7 @@ fn degenerate_simplices_are_an_error() {
     );
 }
 
-/// The cap of D1 together with [`Quadratic`] (P5.2): the flag and quadratic
+/// The regularity-test cap together with [`Quadratic`]: the flag and quadratic
 /// counts never depend on it, the regular count is a lower bound, and
 /// `limited` only without a regular triangulation.
 #[test]
@@ -601,4 +602,151 @@ fn regular_learn_all_modes_preserve_regular_and_quadratic_target_sets() {
             }
         }
     });
+}
+
+/// `det` of a square rational matrix by Gaussian elimination.
+fn rational_det(mut m: Vec<Vec<Rational>>) -> Rational {
+    let n = m.len();
+    let mut det = Rational::from(1);
+    for k in 0..n {
+        let Some(pivot) = (k..n).find(|&r| m[r][k] != 0) else {
+            return Rational::new();
+        };
+        if pivot != k {
+            m.swap(pivot, k);
+            det = -det;
+        }
+        det *= &m[k][k];
+        for r in k + 1..n {
+            let factor = Rational::from(&m[r][k] / &m[k][k]);
+            let (upper, lower) = m.split_at_mut(r);
+            for (x, y) in lower[0].iter_mut().zip(&upper[k]).skip(k) {
+                *x -= Rational::from(&factor * y);
+            }
+        }
+    }
+    det
+}
+
+/// Whether `heights` (by point label) lift every simplex of `t` to a lower
+/// facet: every other vertex of `t` lies strictly above the affine function
+/// interpolating the simplex's heights. With rows `(x, 1, h)`, the height of
+/// `p` above that function is `det(lifted simplex + p) / det(simplex)`.
+fn induces_lower_hull(setup: &Setup, t: &[u32], heights: &[(u32, Rational)]) -> bool {
+    let d = setup.points.columns();
+    let height = |label: u32| {
+        heights
+            .iter()
+            .find(|(l, _)| *l == label)
+            .map(|(_, h)| h.clone())
+            .unwrap()
+    };
+    let point = |label: u32| {
+        setup
+            .points
+            .iter_rows()
+            .nth(label as usize)
+            .unwrap()
+            .to_vec()
+    };
+    let vertices: BTreeSet<u32> = t
+        .iter()
+        .flat_map(|&s| setup.labels[s as usize * (d + 1)..][..d + 1].to_vec())
+        .collect();
+    assert_eq!(
+        heights.iter().map(|(l, _)| *l).collect::<BTreeSet<_>>(),
+        vertices,
+        "exactly the vertices of the triangulation have heights"
+    );
+    t.iter().all(|&s| {
+        let simplex = &setup.labels[s as usize * (d + 1)..][..d + 1];
+        let row = |label: u32, lifted: bool| {
+            let mut row: Vec<Rational> = point(label).into_iter().map(Rational::from).collect();
+            row.push(Rational::from(1));
+            if lifted {
+                row.push(height(label));
+            }
+            row
+        };
+        let base = rational_det(simplex.iter().map(|&v| row(v, false)).collect());
+        vertices.iter().filter(|v| !simplex.contains(v)).all(|&p| {
+            let mut lifted: Vec<_> = simplex.iter().map(|&v| row(v, true)).collect();
+            lifted.push(row(p, true));
+            rational_det(lifted) / &base > 0
+        })
+    })
+}
+
+#[test]
+fn witnesses_induce_exactly_the_regular_triangulations() {
+    let cases = [
+        Setup::of_vertices(&hypercube(2).unwrap(), Restriction::Unimodular),
+        Setup::of_vertices(&hypercube(3).unwrap(), Restriction::Unimodular),
+        Setup::of_vertices(&scaled_simplex(2, 2).unwrap(), Restriction::Unimodular),
+        Setup::of_vertices(&hypercube(3).unwrap(), Restriction::Nondegenerate),
+        Setup::of_vertices(
+            &crate::families::cross_polytope(4).unwrap(),
+            Restriction::Nondegenerate,
+        ),
+        mother(),
+    ];
+    for setup in &cases {
+        let check = setup.check();
+        let mut regular = 0;
+        for t in setup.all() {
+            let witness = check.witness(&t).unwrap();
+            assert_eq!(witness.is_some(), check.is_regular(&t).unwrap(), "{t:?}");
+            if let Some(heights) = witness {
+                regular += 1;
+                assert!(induces_lower_hull(setup, &t, &heights), "{t:?} {heights:?}");
+            }
+        }
+        assert!(regular > 0);
+    }
+    // The twisted triangulations of the mother of all examples have none.
+    let m = mother();
+    let twisted = m.triangulation(&[
+        &[AI, BI, CI],
+        &[A, B, BI],
+        &[A, BI, AI],
+        &[B, C, CI],
+        &[B, CI, BI],
+        &[C, A, AI],
+        &[C, AI, CI],
+    ]);
+    assert_eq!(m.check().witness(&twisted).unwrap(), None);
+    // At most one simplex: zero heights on its vertices.
+    let single = m.check().witness(&[0]).unwrap().unwrap();
+    assert_eq!(single.len(), 3);
+    assert!(single.iter().all(|(_, h)| *h == 0));
+    assert_eq!(m.check().witness(&[]).unwrap(), Some(vec![]));
+}
+
+#[test]
+fn trusted_construction_and_facts_match_the_checked_test() {
+    let setup = Setup::of_vertices(&hypercube(3).unwrap(), Restriction::Unimodular);
+    let checked = setup.check();
+    let trusted = Regularity::new_trusted(&setup.points, &setup.labels, &setup.faces);
+    for t in setup.all() {
+        let answer = checked.classify(&t).unwrap();
+        assert_eq!(answer.regular, Some(answer.target));
+        assert_eq!(answer.flag, None);
+        assert_eq!(trusted.classify(&t).unwrap(), answer);
+        assert_eq!(trusted.witness(&t).unwrap(), checked.witness(&t).unwrap());
+    }
+    let flag = Flag::new(&setup.labels, 4, setup.points.rows()).unwrap();
+    let flag_trusted = Flag::new_trusted(&setup.labels, 4, setup.points.rows()).unwrap();
+    for t in setup.all() {
+        let answer = flag.classify(&t).unwrap();
+        assert_eq!((answer.flag, answer.regular), (Some(answer.target), None));
+        assert_eq!(flag_trusted.classify(&t).unwrap(), answer);
+    }
+    assert!(matches!(
+        Flag::new_trusted(&setup.labels, 3, 8),
+        Err(crate::flag::FlagError::Shape { .. })
+    ));
+    assert!(matches!(
+        Flag::new_trusted(&setup.labels, 4, 1025),
+        Err(crate::flag::FlagError::TooManyPoints(1025))
+    ));
 }

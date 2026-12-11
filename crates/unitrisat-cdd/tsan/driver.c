@@ -1,4 +1,4 @@
-/* ThreadSanitizer driver for unitrisat-cdd (task P1.9; run through run.sh).
+/* ThreadSanitizer driver for unitrisat-cdd (run through run.sh).
  * One-time init on the main thread, then THREADS threads compute hulls and
  * solve LPs concurrently on their own objects, as the crate does without a
  * lock. Exits nonzero if any result is wrong. */

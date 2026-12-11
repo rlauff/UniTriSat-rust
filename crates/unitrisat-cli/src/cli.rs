@@ -1,8 +1,9 @@
 //! Direct file-based triangulation searches with human or TSV output.
 
 use crate::display::{Reporter, TerminalOutput};
-use crate::job::{self, IntersectionBackend, Mode, Row, Settings, Status, TSV_HEADER};
+use crate::job::{self, IntersectionBackend, Mode, Row, Settings, Status, TSV_HEADER, Target};
 use crate::resume::{ResumeError, RuntimeOptions, Session};
+use crate::triangulations::{Collector, Printer};
 use clap::{Args, CommandFactory, FromArgMatches, Parser, ValueEnum, parser::ValueSource};
 use std::{
     collections::BTreeSet,
@@ -13,10 +14,8 @@ use std::{
     time::Duration,
 };
 use unitrisat::{
-    enumerate::Goal,
+    Goal, KissatConflict, SettingsError, Simplices as SimplicesKind, Solver as SatSolver,
     input::{self, InputError},
-    lattice::Restriction,
-    solve::Backend,
 };
 
 /// Exact triangulation searches for every polytope in an input file.
@@ -39,6 +38,18 @@ pub struct Cli {
     /// completion order with their original input indices.
     #[arg(long, value_name = "N", num_args = 0..=1, default_missing_value = "4", require_equals = true)]
     pub parallel: Option<usize>,
+    /// Print every target triangulation found (exactly those counted as the
+    /// requested type) as one JSON line per completed polytope: its index,
+    /// status, lattice points in input coordinates and triangulations as
+    /// simplices of point indices. Polytopes completed in an earlier session
+    /// of a resumed run are not printed again.
+    #[arg(long, action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true", default_value_t = false, require_equals = true)]
+    pub print_triangulations: bool,
+    /// Write the --print-triangulations lines to FILE instead of standard
+    /// output (implies --print-triangulations). A new run truncates FILE; a
+    /// resumed run appends to it.
+    #[arg(long, value_name = "FILE")]
+    pub out: Option<PathBuf>,
     /// Search options.
     #[command(flatten)]
     pub search: SearchArgs,
@@ -64,6 +75,16 @@ impl Cli {
             .filter(|id| matches.value_source(id.as_str()) == Some(ValueSource::CommandLine))
             .map(ToString::to_string)
             .collect();
+        if cli.explicit.contains("out") {
+            if cli.explicit.contains("print_triangulations") && !cli.print_triangulations {
+                return Err(clap::Error::raw(
+                    clap::error::ErrorKind::ArgumentConflict,
+                    "--out implies --print-triangulations; it cannot be combined with --print-triangulations=false\n",
+                ));
+            }
+            cli.print_triangulations = true;
+            cli.explicit.insert("print_triangulations".into());
+        }
         cli.parsed_search = Some(cli.search.clone());
         cli.parsed_runtime = Some(cli.runtime_values());
         let snapshot = cli
@@ -71,14 +92,19 @@ impl Cli {
             .as_deref()
             .is_some_and(|p| crate::resume::is_checkpoint(p).unwrap_or(false));
         if !snapshot {
-            let settings = cli.search.settings(Mode::Serial, Solver::Picosat);
+            let settings = cli.search.settings(ModeArg::Serial, Solver::Picosat);
             settings.validate().map_err(|error| {
-                clap::Error::raw(clap::error::ErrorKind::ArgumentConflict, error)
+                clap::Error::raw(
+                    clap::error::ErrorKind::ArgumentConflict,
+                    format!("{}\n", settings_message(&error)),
+                )
             })?;
-            if settings.max_regularity_tests.is_some() && !(settings.regular && settings.flag) {
+            if settings.max_regularity_tests.is_some()
+                && !(settings.regular && settings.checks_flag())
+            {
                 return Err(clap::Error::raw(
                     clap::error::ErrorKind::ArgumentConflict,
-                    "--max-regularity-tests requires --regular and --flag",
+                    "--max-regularity-tests requires --regular and either --flag or --flag-carrier\n",
                 ));
             }
         }
@@ -89,6 +115,8 @@ impl Cli {
             parallel: self.parallel.and_then(NonZeroUsize::new),
             terminal_output: self.terminal_output,
             output_format: self.output_format,
+            print_triangulations: self.print_triangulations,
+            out: self.out.clone(),
         }
     }
 
@@ -97,11 +125,11 @@ impl Cli {
         saved: Option<Settings>,
         mut runtime: RuntimeOptions,
     ) -> Result<(Settings, RuntimeOptions), ResumeError> {
-        let values = self.search.settings(Mode::Serial, Solver::Picosat);
+        let values = self.search.settings(ModeArg::Serial, Solver::Picosat);
         let baseline = self
             .parsed_search
             .as_ref()
-            .map(|s| s.settings(Mode::Serial, Solver::Picosat))
+            .map(|s| s.settings(ModeArg::Serial, Solver::Picosat))
             .unwrap_or_default();
         let mut settings = saved.unwrap_or(values);
         macro_rules! override_field {
@@ -112,32 +140,38 @@ impl Cli {
             };
         }
         override_field!("intersection_backend", intersection_backend);
-        override_field!("simplices", restriction);
+        override_field!("simplices", simplices);
         override_field!("mode", mode);
-        override_field!("solver", backend);
+        override_field!("solver", solver);
         override_field!("all", goal);
         override_field!("regular", regular);
         override_field!("regular_learn", regular_learn);
         override_field!("flag", flag);
         override_field!("flag_sat", flag_sat);
+        override_field!("flag_carrier", flag_carrier);
+        override_field!("break_symmetries", break_symmetries);
         override_field!("max_solutions", max_solutions);
         override_field!("max_regularity_tests", max_regularity_tests);
         override_field!("timeout", timeout);
         let values = self.runtime_values();
-        let baseline = self.parsed_runtime.unwrap_or_default();
+        let baseline = self.parsed_runtime.clone().unwrap_or_default();
         if saved.is_none() {
-            runtime = values;
+            runtime = values.clone();
         }
         macro_rules! runtime_field {
             ($key:literal, $field:ident) => {
                 if self.explicit.contains($key) || values.$field != baseline.$field {
-                    runtime.$field = values.$field;
+                    runtime.$field = values.$field.clone();
                 }
             };
         }
         runtime_field!("parallel", parallel);
         runtime_field!("terminal_output", terminal_output);
         runtime_field!("output_format", output_format);
+        runtime_field!("print_triangulations", print_triangulations);
+        runtime_field!("out", out);
+        // Saved absolute, so a resumed run finds it from any directory.
+        runtime.out = runtime.out.map(std::path::absolute).transpose()?;
         Ok((settings, runtime))
     }
 }
@@ -150,6 +184,47 @@ pub enum OutputFormat {
     Human,
     /// Tab-separated result rows; reports go to standard error.
     Tsv,
+}
+
+/// How the triangulations are enumerated. The variant docs are the `--mode`
+/// help texts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, ValueEnum)]
+pub enum ModeArg {
+    /// One solver on the full formula.
+    Serial,
+    /// The full formula split by the central simplices over the threads.
+    Split,
+    /// One solver on a reduced formula; intersection clauses arrive while it solves.
+    Incremental,
+}
+
+impl From<ModeArg> for Mode {
+    fn from(mode: ModeArg) -> Self {
+        match mode {
+            ModeArg::Serial => Self::Serial,
+            ModeArg::Split => Self::Split,
+            ModeArg::Incremental => Self::Incremental,
+        }
+    }
+}
+
+/// Where simplex intersections are computed. The variant docs are the
+/// `--backend` help texts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, ValueEnum)]
+pub enum IntersectionArg {
+    /// Exact CPU intersection.
+    Cpu,
+    /// Exact CUDA intersection, with automatic CPU fallback when unavailable.
+    Gpu,
+}
+
+impl From<IntersectionArg> for IntersectionBackend {
+    fn from(backend: IntersectionArg) -> Self {
+        match backend {
+            IntersectionArg::Cpu => Self::Cpu,
+            IntersectionArg::Gpu => Self::Gpu,
+        }
+    }
 }
 
 /// The SAT solver.
@@ -177,8 +252,8 @@ pub enum Simplices {
 #[group(id = "search_options", multiple = true)]
 pub struct SearchArgs {
     /// Intersection backend; gpu falls back to CPU when CUDA is unavailable.
-    #[arg(long = "backend", visible_alias = "intersection-backend", value_enum, default_value_t = IntersectionBackend::Cpu)]
-    pub intersection_backend: IntersectionBackend,
+    #[arg(long = "backend", visible_alias = "intersection-backend", value_enum, default_value_t = IntersectionArg::Cpu)]
+    pub intersection_backend: IntersectionArg,
     /// Enumerate every triangulation instead of stopping at the first one of
     /// the requested type.
     #[arg(long, visible_alias = "find-all", action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true", default_value_t = false, require_equals = true)]
@@ -197,9 +272,17 @@ pub struct SearchArgs {
     /// Encode flagness in SAT; --flag additionally checks every returned triangulation.
     #[arg(long, action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true", default_value_t = false, require_equals = true)]
     pub flag_sat: bool,
+    /// Add level-2/3 carrier SAT constraints and automatically check exact flagness;
+    /// requires unimodular simplices and PicoSAT or CaDiCaL.
+    #[arg(long, action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true", default_value_t = false, require_equals = true)]
+    pub flag_carrier: bool,
+    /// Break verified geometric symmetries for first-target searches; ignored
+    /// with --all. Candidate classification counts become observed lower bounds.
+    #[arg(long, action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true", default_value_t = false, require_equals = true)]
+    pub break_symmetries: bool,
     /// Solving mode [default: serial].
     #[arg(long, value_enum)]
-    pub mode: Option<Mode>,
+    pub mode: Option<ModeArg>,
     /// SAT solver [default: picosat].
     #[arg(long, value_enum)]
     pub solver: Option<Solver>,
@@ -211,8 +294,9 @@ pub struct SearchArgs {
     #[arg(long, value_name = "N", default_value_t = 0)]
     pub max_solutions: u64,
     /// With --regular --flag: stop testing regularity on non-flag
-    /// triangulations after N tests, 0 for no limit; the row is then
-    /// "reglimit" if no regular triangulation was seen.
+    /// triangulations after N tests in total, 0 for no limit; the row is then
+    /// "reglimit" if no regular triangulation was seen. No effect with
+    /// --flag-carrier, which never tests non-flag triangulations.
     #[arg(long, value_name = "N", default_value_t = 0)]
     pub max_regularity_tests: u64,
     /// Interrupt a polytope's search after this many seconds; the row is
@@ -224,28 +308,54 @@ pub struct SearchArgs {
 impl SearchArgs {
     /// The job settings, with the subcommand's `mode` and `solver` where
     /// none was given.
-    pub fn settings(&self, mode: Mode, solver: Solver) -> Settings {
-        Settings {
-            intersection_backend: self.intersection_backend,
-            restriction: match self.simplices {
-                Simplices::Unimodular => Restriction::Unimodular,
-                Simplices::Nondegenerate => Restriction::Nondegenerate,
-            },
-            mode: self.mode.unwrap_or(mode),
-            backend: match self.solver.unwrap_or(solver) {
-                Solver::Picosat => Backend::PicoSat,
-                Solver::Cadical => Backend::Cadical,
-                Solver::Kissat => Backend::Kissat,
-            },
-            goal: if self.all { Goal::All } else { Goal::First },
-            regular: self.regular,
-            regular_learn: self.regular_learn,
-            flag: self.flag,
-            flag_sat: self.flag_sat,
-            max_solutions: NonZeroU64::new(self.max_solutions),
-            max_regularity_tests: NonZeroU64::new(self.max_regularity_tests),
-            timeout: self.timeout.filter(|t| !t.is_zero()),
+    pub fn settings(&self, mode: ModeArg, solver: Solver) -> Settings {
+        Settings::default()
+            .with_intersection_backend(self.intersection_backend.into())
+            .with_simplices(match self.simplices {
+                Simplices::Unimodular => SimplicesKind::Unimodular,
+                Simplices::Nondegenerate => SimplicesKind::Nondegenerate,
+            })
+            .with_mode(self.mode.unwrap_or(mode).into())
+            .with_solver(match self.solver.unwrap_or(solver) {
+                Solver::Picosat => SatSolver::PicoSat,
+                Solver::Cadical => SatSolver::Cadical,
+                Solver::Kissat => SatSolver::Kissat,
+            })
+            .with_goal(if self.all { Goal::All } else { Goal::First })
+            .with_regular(self.regular)
+            .with_regular_learn(self.regular_learn)
+            .with_flag(self.flag)
+            .with_flag_sat(self.flag_sat)
+            .with_flag_carrier(self.flag_carrier)
+            .with_break_symmetries(self.break_symmetries)
+            .with_max_solutions(NonZeroU64::new(self.max_solutions))
+            .with_max_regularity_tests(NonZeroU64::new(self.max_regularity_tests))
+            .with_timeout(self.timeout.filter(|t| !t.is_zero()))
+    }
+}
+
+/// The message of a settings conflict, in terms of the command-line flags.
+pub(crate) fn settings_message(error: &SettingsError) -> String {
+    match error {
+        SettingsError::CarrierRequiresUnimodular => "--flag-carrier requires --simplices=unimodular; use --flag or --flag-sat for other restrictions".into(),
+        SettingsError::RegularLearnRequiresRegular => "--regular-learn requires --regular".into(),
+        SettingsError::KissatUnavailable => {
+            "Kissat is unavailable on Windows; use PicoSAT or CaDiCaL".into()
         }
+        SettingsError::KissatUnsupported(option) => {
+            let flag = match option {
+                KissatConflict::Incremental => " (--mode incremental)",
+                KissatConflict::Regular => " (--regular)",
+                KissatConflict::FlagCarrier => " (--flag-carrier)",
+                KissatConflict::Flag => " (--flag)",
+                KissatConflict::AllTargets => " (--all / --find-all)",
+                _ => "",
+            };
+            format!(
+                "Kissat is incompatible with {option}{flag}: it cannot add clauses after solving; use PicoSAT or CaDiCaL"
+            )
+        }
+        _ => error.to_string(),
     }
 }
 
@@ -379,7 +489,18 @@ fn execute_run<O: Write, E: Write>(
     resolved.parallel = runtime.parallel.map(NonZeroUsize::get);
     resolved.terminal_output = runtime.terminal_output;
     resolved.output_format = runtime.output_format;
+    resolved.print_triangulations = runtime.print_triangulations;
+    resolved.out = runtime.out;
     let cli = &resolved;
+    let mut printer = match (cli.print_triangulations, &cli.out) {
+        (false, _) => None,
+        (true, None) => Some(Printer::stdout()),
+        (true, Some(path)) => Some(Printer::open(
+            path,
+            session.resumed(),
+            &[input, session.input_path(), session.checkpoint_path()],
+        )?),
+    };
     if signals {
         session.install_ctrlc()?;
     }
@@ -390,7 +511,7 @@ fn execute_run<O: Write, E: Write>(
         source,
     };
     if cli.output_format == OutputFormat::Tsv {
-        let header = match (settings.flag_sat, settings.regular) {
+        let header = match (settings.restricts_to_flag(), settings.regular) {
             (true, true) => "# idx\tstatus\tn_flag\tn_quadratic\tseconds",
             (true, false) => "# idx\tstatus\tn_flag\tseconds",
             (false, _) => TSV_HEADER,
@@ -405,7 +526,7 @@ fn execute_run<O: Write, E: Write>(
         err_terminal && !out_terminal
     };
     if let Some(workers) = cli.parallel {
-        return crate::parallel::execute(cli, &session, workers, terminal, out, err);
+        return crate::parallel::execute(cli, &session, workers, terminal, printer, out, err);
     }
     let mut report = Reporter::new(cli.terminal_output, terminal, total, settings);
     report.restore_clock(session.elapsed()?, session.started_unix()?);
@@ -440,6 +561,8 @@ fn execute_run<O: Write, E: Write>(
             continue;
         }
         let mut stage_timings = None;
+        let mut points = None;
+        let collector = printer.as_ref().map(|_| Collector::new());
         let result;
         {
             let stream: &mut dyn Write = if cli.output_format == OutputFormat::Human {
@@ -451,25 +574,51 @@ fn execute_run<O: Write, E: Write>(
             {
                 session.begin(index)?;
                 let mut write_error = None;
-                result = if !cli.terminal_output.running {
-                    job::run_detailed(
-                        index,
-                        &record.vertices,
-                        &settings,
-                        unitrisat::enumerate::Keep::None,
-                    )
-                    .map(|detailed| {
-                        stage_timings = Some(detailed.timings);
-                        write_error = report
-                            .event(
-                                job::Progress::Finished {
-                                    timings: detailed.timings,
-                                },
-                                stream,
-                            )
-                            .err();
-                        detailed.row
+                result = if let Some(collector) = &collector {
+                    let sink = |target: Target<'_>| collector.push(target);
+                    let mut observe = |event| {
+                        if let job::Progress::Finished { timings } = event {
+                            stage_timings = Some(timings);
+                        }
+                        if write_error.is_none() {
+                            write_error = report.event(event, stream).err();
+                        }
+                    };
+                    let streamed = if cli.terminal_output.running {
+                        job::run_streaming_with_progress(
+                            index,
+                            &record.vertices,
+                            &settings,
+                            &sink,
+                            &mut observe,
+                        )
+                    } else {
+                        job::run_streaming(index, &record.vertices, &settings, &sink).inspect(
+                            |streamed| {
+                                observe(job::Progress::Finished {
+                                    timings: streamed.timings,
+                                });
+                            },
+                        )
+                    };
+                    streamed.map(|streamed| {
+                        points = Some(streamed.points);
+                        streamed.row
                     })
+                } else if !cli.terminal_output.running {
+                    job::run_detailed(index, &record.vertices, &settings, unitrisat::Retain::None)
+                        .map(|detailed| {
+                            stage_timings = Some(detailed.timings);
+                            write_error = report
+                                .event(
+                                    job::Progress::Finished {
+                                        timings: detailed.timings,
+                                    },
+                                    stream,
+                                )
+                                .err();
+                            detailed.row
+                        })
                 } else {
                     job::run_with_progress(index, &record.vertices, &settings, &mut |event| {
                         if let job::Progress::Finished { timings } = event {
@@ -489,7 +638,19 @@ fn execute_run<O: Write, E: Write>(
         match result {
             Ok(row) => {
                 report.eta_finished(index, crate::eta::sample(row.status, stage_timings));
-                let row = session.finish_timed(row, stage_timings)?;
+                let row = match (&mut printer, collector, points) {
+                    (Some(printer), Some(collector), Some(points)) => {
+                        let collected = collector.finish()?;
+                        session.finish_timed_then(row, stage_timings, |row| {
+                            if printer.is_stdout() {
+                                report.diagnostic();
+                            }
+                            printer.write(out, row.index, row.status, &points, collected)?;
+                            Ok::<_, CliError>(())
+                        })?
+                    }
+                    _ => session.finish_timed(row, stage_timings)?,
+                };
                 tally.add(&row);
                 report.row(&row);
                 if cli.output_format == OutputFormat::Tsv {
@@ -499,6 +660,10 @@ fn execute_run<O: Write, E: Write>(
             }
             Err(error) => {
                 report.eta_finished(index, None);
+                if let Some(error) = collector.as_ref().and_then(Collector::take_error) {
+                    // A failing triangulation output ends the run.
+                    return Err(error.into());
+                }
                 session.fail(index, error.to_string())?;
                 tally.failed = tally.failed.saturating_add(1);
                 report.diagnostic();
@@ -523,7 +688,7 @@ fn execute_run<O: Write, E: Write>(
 
 /// CLI result projection; canonical library/checkpoint rows retain their schema.
 pub(crate) fn write_result<W: Write>(row: &Row, settings: Settings, out: &mut W) -> io::Result<()> {
-    if !settings.flag_sat {
+    if !settings.restricts_to_flag() {
         return row.write(out);
     }
     write!(out, "{}\t{}\t", row.index, row.status.as_str())?;
@@ -552,7 +717,7 @@ pub(crate) fn write_restored_result<W: Write>(
         return write_result(row, settings, out);
     }
     write!(out, "{}\thistorical\t", row.index)?;
-    let columns = if settings.flag_sat {
+    let columns = if settings.restricts_to_flag() {
         if settings.regular { 2 } else { 1 }
     } else {
         4

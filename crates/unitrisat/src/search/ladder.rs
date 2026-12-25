@@ -67,6 +67,16 @@ const COMPLETE_BELOW: u64 = 10_000;
 /// more polytopes, but cost all those without one.
 const FRONTS: usize = 4;
 
+/// Inputs with at least this many lattice points restart a failed front
+/// [`RESTARTS`] times before it counts as one of the [`FRONTS`].
+const LARGE: usize = 200;
+
+/// Most fronts that fail do so on the way from the seed to their first
+/// simplex, after `20 (d + 1)` simplices. In large boxes that happens to more
+/// than half of them, while the other candidate sets cost seconds and
+/// gigabytes, so it pays to try again.
+const RESTARTS: usize = 7;
+
 /// Simplices of one front at most. Fronts end at their first defect, so only
 /// triangulations with more simplices are given up.
 const FRONT_CAP: usize = 3_000_000;
@@ -225,11 +235,16 @@ impl Ladder {
             let end = near.labels.len().min(SEEDS.saturating_mul(width));
             near.labels.get(..end).unwrap_or_default()
         });
+        let tries = if points.rows() < LARGE {
+            1
+        } else {
+            RESTARTS.saturating_add(1)
+        };
         let found = front::regular_triangulation(
             points,
             facets,
             seeds,
-            1,
+            tries,
             FRONT_CAP,
             &mut choose,
             &mut || interrupted(),
@@ -448,6 +463,21 @@ mod tests {
             };
             assert_eq!(found.labels.len(), 4 * simplices);
         }
+    }
+
+    #[test]
+    fn large_boxes_get_a_front_although_many_walks_fail() {
+        // The box of side 3 in dimension 5 (1024 points). The first four
+        // walks of this generator fail.
+        let unit = families::hypercube(5).unwrap();
+        let vertices = Matrix::new(5, unit.values().iter().map(|x| 3 * x).collect()).unwrap();
+        let geometry =
+            Geometry::without_candidates::<false>(&vertices, Simplices::Unimodular, &mut |_| {})
+                .unwrap();
+        let found = Ladder::new(&geometry).climb(&geometry, &|| false);
+        let found = found.unwrap().unwrap();
+        assert!(found.heights.is_some());
+        assert_eq!(found.labels.len(), 243 * 120 * 6);
     }
 
     #[test]

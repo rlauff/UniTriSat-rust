@@ -564,3 +564,23 @@ fn compact_formula_has_the_same_triangulations() {
         }
     }
 }
+
+#[test]
+fn the_flag_clauses_can_be_interrupted_at_every_step() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let base = || Cnf::test_clauses(2, &[]);
+    let labels = [0, 1, 2, 1, 2, 3];
+    let mut polls = 0;
+    loop {
+        let asked = AtomicUsize::new(0);
+        let interrupted = || asked.fetch_add(1, Ordering::Relaxed) == polls;
+        let found = with_flag_until(base(), &labels, 3, 4, &interrupted).unwrap();
+        if let Some(cnf) = found {
+            let whole = with_flag(base(), &labels, 3, 4).unwrap();
+            assert!(cnf.iter().eq(whole.iter()));
+            break;
+        }
+        polls += 1;
+    }
+    assert_eq!(polls, 2);
+}

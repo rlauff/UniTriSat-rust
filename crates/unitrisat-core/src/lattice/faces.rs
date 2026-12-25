@@ -207,7 +207,8 @@ pub fn faces(points: &Matrix, facets: &[Facet], simplices: &[u32]) -> Result<Fac
 }
 
 /// [`faces`], or `None` if `interrupted` returned `true`. It is asked between
-/// the steps and every 65536 face slots, but not while the slots are sorted.
+/// the steps, every 65536 face slots and between the parts of a long sort;
+/// only labels too large for a key of 128 bits are sorted in one go.
 pub fn faces_until(
     points: &Matrix,
     facets: &[Facet],
@@ -267,10 +268,16 @@ pub fn faces_until(
     }
     // The slots by face, and by slot number (so by simplex) within a face.
     if key_bits <= u64::BITS {
-        let keys: Vec<u64> = slots.keys(bits, slot_bits).ok_or(FacesError::Internal)?;
+        let keys = slots.keys(bits, slot_bits, interrupted);
+        let Some(keys): Option<Vec<u64>> = keys.ok_or(FacesError::Internal)? else {
+            return Ok(None);
+        };
         group.faces(keys.into_iter().map(|key| key.split(slot_bits)))
     } else if key_bits <= u128::BITS {
-        let keys: Vec<u128> = slots.keys(bits, slot_bits).ok_or(FacesError::Internal)?;
+        let keys = slots.keys(bits, slot_bits, interrupted);
+        let Some(keys): Option<Vec<u128>> = keys.ok_or(FacesError::Internal)? else {
+            return Ok(None);
+        };
         group.faces(keys.into_iter().map(|key| key.split(slot_bits)))
     } else {
         let order = slots.order(slot_count_u32);
@@ -326,8 +333,14 @@ impl<'a> Slots<'a> {
 
     /// The sorted keys of all slots: the labels, `bits` bits each, followed by
     /// the slot number in `slot_bits` bits. The keys are distinct, so their
-    /// order does not depend on the threads.
-    fn keys<K: Key>(self, bits: u32, slot_bits: u32) -> Option<Vec<K>> {
+    /// order does not depend on the threads. The outer `None` is a failure,
+    /// the inner one an interruption.
+    fn keys<K: Key>(
+        self,
+        bits: u32,
+        slot_bits: u32,
+        interrupted: &(dyn Fn() -> bool + Sync),
+    ) -> Option<Option<Vec<K>>> {
         let key = |(slot, dropped, simplex): (u32, usize, &[u32])| {
             let mut key = K::default();
             for (i, &label) in simplex.iter().enumerate() {
@@ -340,18 +353,98 @@ impl<'a> Slots<'a> {
         let mut keys = Vec::with_capacity(self.simplices.len());
         let mut slot = 0u32;
         for simplex in self.simplices.chunks_exact(self.per_simplex) {
+            if slot & 0xffff < 16 && interrupted() {
+                return Some(None);
+            }
             for dropped in 0..simplex.len() {
                 keys.push(key((slot, dropped, simplex)));
                 slot = slot.checked_add(1)?;
             }
         }
-        if rayon::current_num_threads() <= 1 {
-            keys.sort_unstable();
-        } else {
-            keys.par_sort_unstable();
-        }
-        Some(keys)
+        let labels = u32::try_from(self.per_simplex).ok()?.checked_sub(1)?;
+        let label_bits = bits.checked_mul(labels)?;
+        let digit_bits = label_bits.min(DIGIT_BITS);
+        let shift = label_bits.checked_add(slot_bits)?.checked_sub(digit_bits)?;
+        Some(sort_until(&mut keys, shift, digit_bits, interrupted).then_some(keys))
     }
+}
+
+/// Fewer keys than this are sorted in one go, within about a tenth of a second.
+const LONG: usize = if cfg!(test) { 64 } else { 1 << 20 };
+
+/// Leading bits by which a longer list is divided into parts.
+const DIGIT_BITS: u32 = 12;
+
+/// Sorts distinct `keys`, whose bits above `shift` are below `2^digit_bits`.
+/// Returns whether it finished, that is, `interrupted` never returned true.
+#[allow(
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    reason = "digits are below the number of parts, and all positions are at most the length"
+)]
+fn sort_until<K: Key>(
+    keys: &mut [K],
+    shift: u32,
+    digit_bits: u32,
+    interrupted: &(dyn Fn() -> bool + Sync),
+) -> bool {
+    let parallel = rayon::current_num_threads() > 1;
+    let sort = |keys: &mut [K]| {
+        if parallel {
+            keys.par_sort_unstable();
+        } else {
+            keys.sort_unstable();
+        }
+    };
+    if keys.len() < LONG {
+        sort(keys);
+        return true;
+    }
+    let mut ends = vec![0usize; 1 << digit_bits];
+    for part in keys.chunks(1 << 20) {
+        if interrupted() {
+            return false;
+        }
+        for key in part {
+            ends[key.digit(shift)] += 1;
+        }
+    }
+    // The next free position of every part, and its end.
+    let mut next = Vec::with_capacity(ends.len());
+    let mut sum = 0;
+    for end in &mut ends {
+        next.push(sum);
+        sum += *end;
+        *end = sum;
+    }
+    // Every swap brings one key into its part.
+    let mut steps = 0u32;
+    for part in 0..ends.len() {
+        while next[part] < ends[part] {
+            steps = steps.wrapping_add(1);
+            if steps.trailing_zeros() >= 20 && interrupted() {
+                return false;
+            }
+            let position = next[part];
+            let digit = keys[position].digit(shift);
+            keys.swap(position, next[digit]);
+            next[digit] += 1;
+        }
+    }
+    let mut start = 0;
+    let mut unchecked = 0;
+    for end in ends {
+        unchecked += end - start;
+        if unchecked >= LONG {
+            unchecked = 0;
+            if interrupted() {
+                return false;
+            }
+        }
+        sort(&mut keys[start..end]);
+        start = end;
+    }
+    true
 }
 
 /// A sort key: an unsigned integer filled from the low end.
@@ -361,6 +454,8 @@ trait Key: Copy + Default + Ord + Send {
     /// The part above the low `bits` bits, as a number that differs between
     /// neighbours exactly when the parts do, and the low `bits <= 32` bits.
     fn split(self, bits: u32) -> Option<(Self, u32)>;
+    /// `self / 2^shift`, which must fit.
+    fn digit(self, shift: u32) -> usize;
 }
 
 macro_rules! key {
@@ -375,6 +470,10 @@ macro_rules! key {
                 let high = self.wrapping_shr(bits);
                 let low = u32::try_from(self ^ high.wrapping_shl(bits)).ok()?;
                 Some((high, low))
+            }
+            #[inline]
+            fn digit(self, shift: u32) -> usize {
+                usize::try_from(self.wrapping_shr(shift)).unwrap_or(usize::MAX)
             }
         }
     };

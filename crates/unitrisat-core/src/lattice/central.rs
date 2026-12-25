@@ -110,16 +110,35 @@ impl Central {
 /// by [`crate::lattice::faces`] for the same simplices), for the lattice
 /// `points` of the polytope, each given once.
 pub fn central(points: &Matrix, simplices: &[u32], faces: &Faces) -> Result<Central, CentralError> {
-    let input = Input::new(points, simplices, faces)?;
-    let machine = match compute::<i64>(&input, SEEDED_ATTEMPTS, false) {
-        Err(Failure::Overflow) => compute::<i128>(&input, SEEDED_ATTEMPTS, false),
+    central_until(points, simplices, faces, &|| false)?.ok_or(CentralError::Internal)
+}
+
+/// [`central`], or `None` if `interrupted` returned `true`. It is asked every
+/// few thousand faces.
+pub fn central_until(
+    points: &Matrix,
+    simplices: &[u32],
+    faces: &Faces,
+    interrupted: &(dyn Fn() -> bool + Sync),
+) -> Result<Option<Central>, CentralError> {
+    match attempt(&Input::new(points, simplices, faces, interrupted)?) {
+        Ok(central) => Ok(Some(central)),
+        Err(Failure::Interrupted) => Ok(None),
+        Err(failure) => Err(failure.into_error()),
+    }
+}
+
+/// [`central_until`] in growing integers.
+fn attempt(input: &Input<'_>) -> Result<Central, Failure> {
+    let machine = match compute::<i64>(input, SEEDED_ATTEMPTS, false) {
+        Err(Failure::Overflow) => compute::<i128>(input, SEEDED_ATTEMPTS, false),
         other => other,
     };
     match machine {
         Err(Failure::Overflow | Failure::NotGeneric) => {
-            compute::<Integer>(&input, SEEDED_ATTEMPTS, true).map_err(Failure::into_error)
+            compute::<Integer>(input, SEEDED_ATTEMPTS, true)
         }
-        other => other.map_err(Failure::into_error),
+        other => other,
     }
 }
 
@@ -143,6 +162,7 @@ struct Input<'a> {
     d: usize,
     /// Vertices per simplex, `d + 1`.
     width: usize,
+    interrupted: &'a (dyn Fn() -> bool + Sync),
 }
 
 impl<'a> Input<'a> {
@@ -150,6 +170,7 @@ impl<'a> Input<'a> {
         points: &'a Matrix,
         simplices: &'a [u32],
         faces: &'a Faces,
+        interrupted: &'a (dyn Fn() -> bool + Sync),
     ) -> Result<Self, CentralError> {
         let d = points.columns();
         let shape = CentralError::Shape(d);
@@ -176,6 +197,7 @@ impl<'a> Input<'a> {
             faces,
             d,
             width,
+            interrupted,
         })
     }
 
@@ -223,6 +245,8 @@ enum Failure {
     Overflow,
     /// No weights tried avoid every hyperplane.
     NotGeneric,
+    /// The caller asked to give up.
+    Interrupted,
     /// The input is invalid.
     Error(CentralError),
 }
@@ -233,7 +257,7 @@ impl Failure {
     fn into_error(self) -> CentralError {
         match self {
             Self::Error(error) => error,
-            Self::Overflow | Self::NotGeneric => CentralError::Internal,
+            Self::Overflow | Self::NotGeneric | Self::Interrupted => CentralError::Internal,
         }
     }
 }
@@ -491,6 +515,9 @@ fn split<R: Ring>(
 ) -> Result<Option<Central>, Failure> {
     let faces = input.faces.len();
     let task = |start: usize| {
+        if (input.interrupted)() {
+            return Err(Failure::Interrupted);
+        }
         let end = start.saturating_add(CHUNK).min(faces);
         sides(input, minors, points, start..end)
     };

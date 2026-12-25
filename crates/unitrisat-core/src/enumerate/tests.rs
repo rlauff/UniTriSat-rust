@@ -752,3 +752,39 @@ fn deadlines_and_cancellation_end_loading() {
     assert_eq!((found.outcome, found.found), (Outcome::Cancelled, 0));
     assert_eq!(formula.generated.into_inner(), 2 * LOAD_INTERVAL);
 }
+
+#[test]
+fn only_a_cap_lets_a_running_classification_finish() {
+    let vertices = hypercube(3).unwrap();
+    let p = polytope(&vertices, Restriction::Unimodular);
+    let faces = faces(&p.points, &facets(&vertices).unwrap(), &p.labels).unwrap();
+    let regular = crate::regular::Regularity::new(&p.points, &p.labels, &faces).unwrap();
+    let options = Options {
+        backend: Backend::Cadical,
+        goal: Goal::All,
+        keep: Keep::First,
+        max_solutions: None,
+        deadline: None,
+        cancel: Some(Arc::new(Cancel::new())),
+    };
+    let first = serial(&p.full, &options, &regular).unwrap();
+    let model: Vec<u32> = first.triangulations[0].iter().map(|s| s + 1).collect();
+    let record = |end: &dyn Fn(&Search<'_, crate::regular::Regularity<'_>>)| {
+        let search = Search::new(&options, &regular);
+        end(&search);
+        let (mut simplices, mut kept, mut conflict) = (Vec::new(), Vec::new(), Vec::new());
+        let on = search.record(&model, &mut simplices, &mut kept, &mut conflict);
+        (on.unwrap(), search.targets.load(Ordering::SeqCst))
+    };
+    assert_eq!(record(&|_| {}), (true, 1));
+    // Another solver reached the cap: this triangulation is counted already.
+    assert_eq!(record(&|search| search.end(&search.capped)), (true, 1));
+    // The rest makes further answers pointless.
+    assert_eq!(
+        record(&|search| search.end(&search.target_found)),
+        (false, 0)
+    );
+    assert_eq!(record(&|search| search.end(&search.timed_out)), (false, 0));
+    let cancel = options.cancel.clone().unwrap();
+    assert_eq!(record(&|_| cancel.cancel()), (false, 0));
+}

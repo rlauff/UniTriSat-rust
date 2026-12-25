@@ -55,8 +55,11 @@ use std::{
     },
     time::Instant,
 };
+use unitrisat_cdd::{Limits, limited};
 
 mod incremental;
+
+pub use unitrisat_cdd::unlimited;
 
 pub use incremental::{
     IncrementalProgress, incremental, incremental_with_pairs, incremental_with_pairs_and_progress,
@@ -264,7 +267,9 @@ pub trait Classify: Sync {
     /// simplex indices) is a target.
     fn is_target(&self, simplices: &[u32]) -> Result<bool, Self::Error>;
 
-    /// Classifies one model, optionally returning a certified conflict that
+    /// Classifies one model within the deadline and the cancellation of the
+    /// search: these also end exact linear programs on the calling thread
+    /// ([`unlimited`] lifts that). May return a certified conflict that
     /// excludes other non-target models. The default preserves ordinary exact
     /// enumeration. With conflicts, `found` counts only encountered candidates.
     fn classify(&self, simplices: &[u32]) -> Result<Classification, Self::Error> {
@@ -431,23 +436,29 @@ struct Search<'a, C: Classify> {
     timed_out: AtomicBool,
     /// Some solver was interrupted by `stop`.
     interrupted: AtomicBool,
-    /// Keeps `stop` registered with [`Options::cancel`].
-    _cancel: Option<Registration<'a>>,
+    /// Ends the linear programs of the classifier. Unlike `stop` it stays
+    /// false when another solver reaches the cap: the triangulations that are
+    /// already counted still have to be classified.
+    abandon: Arc<AtomicBool>,
+    /// Keeps `stop` and `abandon` registered with [`Options::cancel`].
+    _cancel: Option<[Registration<'a>; 2]>,
 }
 
 impl<'a, C: Classify> Search<'a, C> {
     fn new(options: &'a Options, classify: &'a C) -> Self {
         let stop = Arc::default();
         classify.register_stop(&stop);
+        let abandon = Arc::default();
         let cancel = options
             .cancel
             .as_deref()
-            .map(|cancel| cancel.register(&stop));
+            .map(|cancel| [cancel.register(&stop), cancel.register(&abandon)]);
         Self {
             options,
             classify,
             _cancel: cancel,
             stop,
+            abandon,
             found: AtomicU64::new(0),
             targets: AtomicU64::new(0),
             target_found: AtomicBool::new(false),
@@ -462,6 +473,9 @@ impl<'a, C: Classify> Search<'a, C> {
     fn end(&self, reason: &AtomicBool) {
         reason.store(true, Ordering::SeqCst);
         self.stop.store(true, Ordering::SeqCst);
+        if !std::ptr::eq(reason, &self.capped) {
+            self.abandon.store(true, Ordering::SeqCst);
+        }
     }
 
     /// Whether external cancellation was requested.
@@ -515,10 +529,25 @@ impl<'a, C: Classify> Search<'a, C> {
             self.end(&self.capped);
             return Ok(false);
         };
-        let answer = self.classify.classify(simplices).map_err(|error| {
-            self.end(&self.failed);
-            EnumerateError::Check(error)
-        })?;
+        let limits = Limits {
+            deadline: self.options.deadline,
+            stop: Some(Arc::clone(&self.abandon)),
+        };
+        let answer = match limited(limits, || self.classify.classify(simplices)) {
+            (Ok(answer), _) => answer,
+            // The limits ended a linear program, so nothing is known about
+            // this triangulation, and the search has to end.
+            (Err(_), true) => {
+                if !self.halted() {
+                    self.interrupted.store(true, Ordering::SeqCst);
+                }
+                return Ok(false);
+            }
+            (Err(error), false) => {
+                self.end(&self.failed);
+                return Err(EnumerateError::Check(error));
+            }
+        };
         if let Some(mut selected) = answer.conflict {
             if answer.target
                 || selected.is_empty()

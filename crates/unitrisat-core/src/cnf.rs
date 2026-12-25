@@ -45,7 +45,7 @@ mod flag_sat;
 mod symmetry_sat;
 pub use compact::{Compact, compact};
 pub use flag_carrier::with_flag_carriers;
-pub use flag_sat::with_flag;
+pub use flag_sat::{with_flag, with_flag_until};
 pub use symmetry_sat::with_symmetries;
 
 /// Failure of [`formula`].
@@ -57,6 +57,9 @@ pub enum CnfError {
     /// Simplex and auxiliary variables exceed the solver index limit.
     #[error("{0} total variables exceed the solver limit of {MAX_VARIABLES}")]
     TooManyVariables(usize),
+    /// The construction was interrupted, although nothing asked for it.
+    #[error("the construction of the formula was interrupted")]
+    Interrupted,
     /// The flag encoding needs one whole simplex per primary variable.
     #[error("{labels} labels of width {width} do not describe {simplices} simplices")]
     FlagShape {

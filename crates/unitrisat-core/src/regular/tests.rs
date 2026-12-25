@@ -750,3 +750,59 @@ fn trusted_construction_and_facts_match_the_checked_test() {
         Err(crate::flag::FlagError::TooManyPoints(1025))
     ));
 }
+
+/// Runs a regularity test only after the deadline or the cancellation.
+struct Late<'a> {
+    test: Regularity<'a>,
+    cancel: Option<&'a crate::enumerate::Cancel>,
+}
+
+impl Classify for Late<'_> {
+    type Error = RegularError;
+
+    fn is_target(&self, simplices: &[u32]) -> Result<bool, RegularError> {
+        match self.cancel {
+            Some(cancel) => cancel.cancel(),
+            None => std::thread::sleep(std::time::Duration::from_millis(400)),
+        }
+        let found = self.test.is_regular(simplices);
+        // An interrupted test is an error, never "not regular".
+        assert!(matches!(
+            found,
+            Err(RegularError::Cdd(CddError::Interrupted))
+        ));
+        assert_eq!(
+            crate::enumerate::unlimited(|| self.test.is_regular(simplices)),
+            Ok(true)
+        );
+        found
+    }
+}
+
+#[test]
+fn an_interrupted_test_ends_the_search_without_an_error() {
+    let setup = Setup::of_points(hypercube(3).unwrap(), Restriction::Unimodular);
+    let cancel = std::sync::Arc::new(crate::enumerate::Cancel::new());
+    for cancelled in [false, true] {
+        let options = Options {
+            goal: Goal::All,
+            deadline: (!cancelled)
+                .then(|| std::time::Instant::now() + std::time::Duration::from_millis(300)),
+            cancel: cancelled.then(|| cancel.clone()),
+            backend: Backend::Cadical,
+            keep: Keep::None,
+            max_solutions: None,
+        };
+        let late = Late {
+            test: setup.check(),
+            cancel: cancelled.then_some(&*cancel),
+        };
+        let found = serial(&setup.cnf, &options, &late).unwrap();
+        let expected = if cancelled {
+            Outcome::Cancelled
+        } else {
+            Outcome::TimedOut
+        };
+        assert_eq!((found.outcome, found.targets), (expected, 0));
+    }
+}

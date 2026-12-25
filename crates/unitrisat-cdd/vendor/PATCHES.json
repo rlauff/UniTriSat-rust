@@ -28,6 +28,24 @@
     }
    },
    "verification": "tsan/run.sh (2026-10-15): ThreadSanitizer on 8 threads computing hulls and solving LPs concurrently through shim/ucdd.c after one ucdd_init: pristine sources report 10 data races, all on the pivot counter updates (cddlp_f.c:1069, 1373, 1553, 1554; cddlp.c:3677); patched sources report none; both give correct results. tests/concurrency.rs runs 16 threads x 200 rounds through the Rust API without a lock and compares every result with a sequential run."
+  },
+  {
+   "path": "patches/0002-interruptible-lp.patch",
+   "sha256": "9b4159d3de8cd43665cbf4f5289be7e3098bed6deb3ef27413b2d0b6f0a79804",
+   "purpose": "Let the caller end a running LP. The pivot loops of dd_FindLPBasis, dd_FindLPBasis2, dd_FindDualFeasibleBasis, dd_DualSimplexMaximize and dd_CrissCrossMaximize (and their ddf_ twins) call ucdd_interrupted() of shim/ucdd.c before each pivot and leave through their existing exits. shim/ucdd.c then discards the LP and reports an error of its own, whatever status cddlib left. While the function returns 0, no result changes.",
+   "apply": "cd vendor && patch -p1 --fuzz=0 < patches/0002-interruptible-lp.patch (after 0001; the two change different files)",
+   "recover_original": "cd vendor && patch -R -p1 --fuzz=0 < patches/0002-interruptible-lp.patch",
+   "generated_units": "generated/cddlp_f.c was regenerated from the patched lib-src with python3 -I -B generate_float_sources.py lib-src OUT; the renaming keeps ucdd_interrupted, so both twins share it; the other eight files came out unchanged",
+   "files": {
+    "cddlib/lib-src/cddlp.c": {
+     "original_sha256": "74efb77ca8aff1dffb265483e48ba45482fb5300503e54b52105f5c9c2de06e2",
+     "patched_sha256": "773a4a0405fc1b398e79ef5a6bb73d56f0b1fe28b436ca2901733fc2d3a6533b"
+    },
+    "cddlib/generated/cddlp_f.c": {
+     "original_sha256": "c06117435b00c303a4170dd99abe20df43fb8c44f9081fb1b9d181dc666c9c0f",
+     "patched_sha256": "7a38c0e069ed7becc808e6b1e64d5e767d242dfceaf06802de42aa15584d9a08"
+    }
+   }
   }
  ]
 }

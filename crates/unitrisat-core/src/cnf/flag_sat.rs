@@ -26,12 +26,22 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 /// (and deterministic sorting of the face table). At fixed dimension this
 /// is quadratic in S since at most wS vertices occur. Dependence on dimension
 /// is exponential; no triples of simplices are enumerated.
-pub fn with_flag(
+pub fn with_flag(cnf: Cnf, labels: &[u32], width: usize, points: usize) -> Result<Cnf, CnfError> {
+    let whole = with_flag_until(cnf, labels, width, points, &|| false)?;
+    // Never interrupted.
+    whole.ok_or(CnfError::Interrupted)
+}
+
+/// [`with_flag`], or `None` if `interrupted` returned `true`. It is asked every
+/// few thousand simplices and faces.
+pub fn with_flag_until(
     mut cnf: Cnf,
     labels: &[u32],
     width: usize,
     points: usize,
-) -> Result<Cnf, CnfError> {
+    interrupted: &(dyn Fn() -> bool + Sync),
+) -> Result<Option<Cnf>, CnfError> {
+    let stop = |step: usize| step.is_multiple_of(4096) && interrupted();
     if width == 0
         || usize::try_from(cnf.simplex_variables)
             .ok()
@@ -46,6 +56,9 @@ pub fn with_flag(
     }
     let mut supports: BTreeMap<Vec<u32>, Vec<i32>> = BTreeMap::new();
     for (simplex, vertices) in (1_i32..).zip(labels.chunks_exact(width)) {
+        if stop(simplex.unsigned_abs() as usize) {
+            return Ok(None);
+        }
         let mut vertices = vertices.to_vec();
         vertices.sort_unstable();
         for &label in &vertices {
@@ -67,7 +80,10 @@ pub fn with_flag(
     let mut faces = Vec::with_capacity(supports.len());
     let mut presence = HashMap::with_capacity(supports.len());
     let mut neighbours: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
-    for (face, support) in supports {
+    for (step, (face, support)) in supports.into_iter().enumerate() {
+        if stop(step) {
+            return Ok(None);
+        }
         let literal = if support.len() == 1 {
             support.first().copied().unwrap_or(0)
         } else {
@@ -100,7 +116,10 @@ pub fn with_flag(
 
     let mut clause = Vec::with_capacity(width.saturating_add(2));
     let mut extension = Vec::with_capacity(width.saturating_add(1));
-    for (face, literal) in &faces {
+    for (step, (face, literal)) in faces.iter().enumerate() {
+        if stop(step) {
+            return Ok(None);
+        }
         // Pick the shortest candidate-neighbour list. A missing list means
         // that no vertex above max(F) can be adjacent to every vertex of F.
         let candidates = face
@@ -143,7 +162,7 @@ pub fn with_flag(
             cnf.end_clause();
         }
     }
-    Ok(cnf)
+    Ok(Some(cnf))
 }
 
 /// Enumerates subsets without a machine-word mask or a dimension bound.

@@ -20,8 +20,8 @@ called from many threads at once.
 
 A C compiler. GMP comes from `gmp-mpfr-sys` (built from source, shared with
 `rug`), so only one GMP is built. The vendored cddlib (`vendor/cddlib`)
-carries one patch (`vendor/patches`) that makes LP statistics counters
-thread-local. The floating-point variants in `vendor/cddlib/generated` were
+carries two patches (`vendor/patches`): one makes LP statistics counters
+thread-local, the other lets a caller end a running LP (`limited`). The floating-point variants in `vendor/cddlib/generated` were
 produced by `vendor/generate_float_sources.py` from the upstream sources.
 `vendor/PROVENANCE.json`, `vendor/PATCHES.json` and
 `vendor/GENERATION_RECEIPT.json` record the origin and hashes;

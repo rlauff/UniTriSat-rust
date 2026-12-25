@@ -57,6 +57,9 @@ pub use rug::Rational;
 
 #[allow(unsafe_code, reason = "the only module that calls into C")]
 mod ffi;
+mod limits;
+
+pub use limits::{Limits, limited, unlimited};
 
 use ffi::{Matrix, Representation};
 
@@ -75,6 +78,9 @@ pub enum CddError {
     /// cddlib reported an error (its `dd_ErrorType` code).
     #[error("cddlib reported error code {0}")]
     Cdd(i32),
+    /// The LP was ended by the [`Limits`] in force; it says nothing.
+    #[error("the linear program was interrupted")]
+    Interrupted,
     /// cddlib returned no result but reported no error.
     #[error("cddlib returned no result without reporting an error")]
     NoResult,
@@ -227,7 +233,8 @@ pub struct LpSolution {
     pub point: Vec<Rational>,
 }
 
-/// Solves `lp` exactly with cddlib's dual simplex.
+/// Solves `lp` exactly with cddlib's dual simplex. Within [`limited`] it ends
+/// with [`CddError::Interrupted`] soon after a limit is reached.
 pub fn solve_lp(lp: &Lp<'_>) -> Result<LpSolution, CddError> {
     let cols = long(lp.objective.len())?;
     if cols < 1 {

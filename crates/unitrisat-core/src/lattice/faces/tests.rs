@@ -232,12 +232,12 @@ fn keys_and_slices_give_the_same_order() {
     expected.sort_by_key(|&s| (face(s), s));
     assert_eq!(slots.order(count), expected);
     let low = |k: Option<(u64, u32)>| k.unwrap().1;
-    let narrow: Vec<u64> = slots.keys(7, 11).unwrap();
+    let narrow: Vec<u64> = slots.keys(7, 11, &|| false).unwrap().unwrap();
     assert_eq!(
         narrow.iter().map(|k| low(k.split(11))).collect::<Vec<_>>(),
         expected
     );
-    let wide: Vec<u128> = slots.keys(30, 32).unwrap();
+    let wide: Vec<u128> = slots.keys(30, 32, &|| false).unwrap().unwrap();
     assert_eq!(
         wide.iter()
             .map(|k| k.split(32).unwrap().1)
@@ -279,4 +279,48 @@ fn interrupted_faces_are_none() {
         faces_until(&points, &facets, &simplices, &|| false),
         faces(&points, &facets, &simplices).map(Some)
     );
+}
+
+#[test]
+fn a_long_sort_is_a_sort_and_can_be_interrupted_everywhere() {
+    let mut state = 1u64;
+    let mut random = || {
+        state = state.wrapping_mul(0x5851_F42D_4C95_7F2D).wrapping_add(1);
+        state >> 32
+    };
+    for (count, bits) in [
+        (0usize, 4),
+        (63, 4),
+        (64, 12),
+        (5000, 12),
+        (5000, 3),
+        (3000, 1),
+    ] {
+        // Uneven parts, distinct keys: the low 16 bits are the position.
+        let keys: Vec<u64> = (0..count as u64)
+            .map(|i| {
+                let digit = (random() % (1 << bits)).min(random() % (1 << bits));
+                (digit << 32) | ((random() & 0xffff) << 16) | i
+            })
+            .collect();
+        let mut expected = keys.clone();
+        expected.sort_unstable();
+        let polls = std::sync::atomic::AtomicUsize::new(0);
+        let mut limit = 0;
+        loop {
+            polls.store(0, std::sync::atomic::Ordering::Relaxed);
+            let stop = || polls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == limit;
+            let mut sorted = keys.clone();
+            if sort_until(&mut sorted, 32, bits, &stop) {
+                assert_eq!(sorted, expected);
+                let wide: Vec<u128> = keys.iter().map(|&k| u128::from(k) << 60).collect();
+                let mut sorted = wide.clone();
+                assert!(sort_until(&mut sorted, 92, bits, &|| false));
+                assert!(sorted.iter().map(|k| (k >> 60) as u64).eq(expected));
+                break;
+            }
+            limit += 1;
+        }
+        assert_eq!(limit > 0, count >= 64);
+    }
 }

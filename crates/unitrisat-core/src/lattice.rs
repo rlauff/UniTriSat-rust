@@ -24,7 +24,7 @@ mod near;
 mod points;
 mod simplices;
 
-pub use central::{Central, CentralError, central};
+pub use central::{Central, CentralError, central, central_until};
 pub use faces::{Face, Faces, FacesError, faces, faces_until};
 pub use near::{Near, NearError, NearSimplices};
 pub use points::{PointsError, lattice_points};

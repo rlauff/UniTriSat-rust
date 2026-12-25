@@ -15,7 +15,7 @@ void ucdd_matrix_set(M *, long, long, mpq_srcptr);
 void ucdd_matrix_set_objective(M *, int);
 void ucdd_matrix_set_objective_entry(M *, long, mpq_srcptr);
 M *ucdd_inequalities(M *, int *);
-L *ucdd_lp_solve(M *, int *);
+L *ucdd_lp_solve(M *, int (*)(void), int *);
 void ucdd_lp_free(L *);
 int ucdd_lp_status(L *);
 
@@ -44,7 +44,7 @@ static void *work(void *arg) {
     }
     ucdd_matrix_set_objective(m, 1);
     for (long k = 0; k < 7; k++) { mpq_set_si(v, k, 1); ucdd_matrix_set_objective_entry(m, k, v); }
-    L *lp = ucdd_lp_solve(m, &err);
+    L *lp = ucdd_lp_solve(m, NULL, &err);
     if (lp == NULL || ucdd_lp_status(lp) != 1) bad[t]++;
     if (lp) ucdd_lp_free(lp);
     ucdd_matrix_free(m);

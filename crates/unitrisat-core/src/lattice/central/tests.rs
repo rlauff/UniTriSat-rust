@@ -76,7 +76,7 @@ fn central_simplices_overlap_pairwise_in_every_lane() {
                 assert!(case.pairs.contains(&(s, t)), "{s} and {t} are disjoint");
             }
         }
-        let input = Input::new(&case.points, &case.labels, &case.faces).unwrap();
+        let input = Input::new(&case.points, &case.labels, &case.faces, &|| false).unwrap();
         let small = compute::<i64>(&input, SEEDED_ATTEMPTS, false).ok().unwrap();
         assert_eq!(small, result);
         let narrow = compute::<i128>(&input, SEEDED_ATTEMPTS, false)
@@ -132,7 +132,7 @@ fn large_coordinates_fall_back_to_big_integers() {
     let points = Matrix::new(2, vec![-big, 0, big, 1, 0, big]).unwrap();
     let labels = vec![0, 1, 2];
     let faces = faces(&points, &[], &labels).unwrap();
-    let input = Input::new(&points, &labels, &faces).unwrap();
+    let input = Input::new(&points, &labels, &faces, &|| false).unwrap();
     assert!(matches!(
         compute::<i128>(&input, SEEDED_ATTEMPTS, false),
         Err(Failure::Overflow)
@@ -168,4 +168,18 @@ fn rejects_mismatched_and_flat_input() {
         central(&points, &[], &none).unwrap().simplices(),
         &[] as &[u32]
     );
+}
+
+#[test]
+fn an_interruption_gives_no_set() {
+    for case in cases() {
+        let run = |stop: bool| {
+            central_until(&case.points, &case.labels, &case.faces, &|| stop)
+                .unwrap()
+                .map(|central| central.simplices().to_vec())
+        };
+        assert_eq!(run(true), None);
+        let whole = central(&case.points, &case.labels, &case.faces).unwrap();
+        assert_eq!(run(false), Some(whole.simplices().to_vec()));
+    }
 }

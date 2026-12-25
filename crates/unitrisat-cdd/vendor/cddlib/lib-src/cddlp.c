@@ -19,6 +19,10 @@
 #include <math.h>
 #include <string.h>
 
+/* Defined in shim/ucdd.c: whether the caller wants the current LP to end.
+   Once true it stays true until the LP has ended. */
+int ucdd_interrupted(void);
+
 #if defined GMPRATIONAL
 #include "cdd_f.h"
 #endif
@@ -1034,6 +1038,7 @@ void dd_FindLPBasis(dd_rowrange m_size,dd_colrange d_size,
 
   stop=dd_FALSE;
   do {   /* Find a LP basis */
+    if (ucdd_interrupted()) {*found=dd_FALSE; break;}
     dd_SelectPivot2(m_size,d_size,A,T,dd_MinIndex,OV,equalityset,
       m_size,RowSelected,ColSelected,&r,&s,&chosen);
     if (chosen) {
@@ -1115,6 +1120,7 @@ void dd_FindLPBasis2(dd_rowrange m_size,dd_colrange d_size,
 
   stop=dd_FALSE;
   do {   /* Find a LP basis */
+    if (ucdd_interrupted()) {*found=dd_FALSE; break;}
     dd_SelectPivot2(m_size,d_size,A,T,dd_MinIndex,OV,equalityset, m_size,RowSelected,ColSelected,&r,&s,&chosen);
     if (chosen) {
       set_addelem(RowSelected,r);
@@ -1289,6 +1295,7 @@ void dd_FindDualFeasibleBasis(dd_rowrange m_size,dd_colrange d_size,
 
     phase1=dd_TRUE; stop=dd_FALSE;
     do {   /* Dual Simplex Phase I */
+      if (ucdd_interrupted()) {*err=dd_LPCycling; goto _L99;}
       chosen=dd_FALSE; LPSphase1=dd_LPSundecided;
       if (pivots_p1>maxpivots) {
         *err=dd_LPCycling;
@@ -1486,6 +1493,7 @@ When LP is dual-inconsistent then lp->se returns the evidence column.
   /* Dual Simplex Method */
   stop=dd_FALSE;
   do {
+    if (ucdd_interrupted()) {lp->LPS=dd_LPSundecided; break;}
     chosen=dd_FALSE; lp->LPS=dd_LPSundecided; phase1=dd_FALSE;
     if (pivots_ds<maxpivots) {
       dd_SelectDualSimplexPivot(lp->m,lp->d,phase1,lp->A,lp->B,OrderVector,nbindex_ref,lp->nbindex,bflag,
@@ -1636,6 +1644,7 @@ When LP is dual-inconsistent then lp->se returns the evidence column.
 
   stop=dd_FALSE;
   do {   /* Criss-Cross Method */
+    if (ucdd_interrupted()) {lp->LPS=dd_LPSundecided; break;}
 #if !defined GMPRATIONAL
     if (pivots1>maxpivots) {
       *err=dd_LPCycling;

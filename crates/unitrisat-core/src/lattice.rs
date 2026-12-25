@@ -7,7 +7,8 @@
 //! [`lattice_points`] lists the lattice points of a full-dimensional polytope
 //! (Julia's `lattice_points_via_CDDLib`). [`simplices`] lists the
 //! full-dimensional simplices spanned by those points (Julia's
-//! `all_simplices`). [`faces`] lists the codimension-1 faces of those
+//! `all_simplices`), and [`Near`] only the unimodular ones with short edges.
+//! [`faces`] lists the codimension-1 faces of those
 //! simplices, each marked internal or boundary as in Julia's `internal_faces`,
 //! with the simplices containing it. [`central`] finds the simplices that
 //! contain one generic point (Julia's `compute_central_indices`).
@@ -19,11 +20,13 @@ mod central;
 mod exact;
 mod faces;
 mod minors;
+mod near;
 mod points;
 mod simplices;
 
 pub use central::{Central, CentralError, central};
 pub use faces::{Face, Faces, FacesError, faces};
+pub use near::{Near, NearError, NearSimplices};
 pub use points::{PointsError, lattice_points};
 pub use simplices::{Restriction, SimplicesError, simplices};
 

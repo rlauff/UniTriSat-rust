@@ -42,7 +42,7 @@
 //! triangulation is found first may differ between modes and runs, as in
 //! Julia.
 
-use crate::cnf::Cnf;
+use crate::cnf::{Clauses, Cnf, CnfError};
 use crate::intersect::IntersectError;
 use crate::solve::{Backend, Control, SolveError, Solver, Status};
 use rayon::prelude::*;
@@ -307,6 +307,9 @@ pub enum EnumerateError<E: std::error::Error + 'static> {
     /// A solver call failed.
     #[error(transparent)]
     Solve(#[from] SolveError),
+    /// The formula could not be generated.
+    #[error(transparent)]
+    Formula(#[from] CnfError),
     /// The intersection clauses of incremental solving could not be
     /// computed.
     #[error(transparent)]
@@ -325,13 +328,30 @@ pub enum EnumerateError<E: std::error::Error + 'static> {
     Internal,
 }
 
+/// Clauses loaded into a solver between two checks of the deadline and of
+/// cancellation: some milliseconds.
+const LOAD_INTERVAL: usize = 1 << 16;
+
+/// Why loading a formula into a solver ended early.
+enum LoadError<E: std::error::Error + 'static> {
+    /// The deadline passed or the search was stopped.
+    Halted,
+    Failed(EnumerateError<E>),
+}
+
+impl<E: std::error::Error + 'static> From<CnfError> for LoadError<E> {
+    fn from(error: CnfError) -> Self {
+        Self::Failed(error.into())
+    }
+}
+
 /// The result type of the searches.
 type EnumResult<T, C> = Result<T, EnumerateError<<C as Classify>::Error>>;
 
-/// All triangulations of `cnf` (the formula of [`crate::cnf::formula`]) with
-/// one solver.
+/// All triangulations of `cnf` (the formula of [`crate::cnf::formula`] or
+/// [`crate::cnf::Compact`]) with one solver.
 pub fn serial<C: Classify>(
-    cnf: &Cnf,
+    cnf: &impl Clauses,
     options: &Options,
     classify: &C,
 ) -> EnumResult<Enumeration, C> {
@@ -538,7 +558,7 @@ impl<'a, C: Classify> Search<'a, C> {
 
     /// Enumerates the models of `cnf`, plus the clause `group` if given,
     /// with a new solver. Returns the kept triangulations.
-    fn run(&self, cnf: &Cnf, group: Option<&[i32]>) -> EnumResult<Vec<Vec<u32>>, C> {
+    fn run(&self, cnf: &impl Clauses, group: Option<&[i32]>) -> EnumResult<Vec<Vec<u32>>, C> {
         let result = self.solve(cnf, group);
         if result.is_err() {
             self.end(&self.failed);
@@ -546,7 +566,39 @@ impl<'a, C: Classify> Search<'a, C> {
         result
     }
 
-    fn solve(&self, cnf: &Cnf, group: Option<&[i32]>) -> EnumResult<Vec<Vec<u32>>, C> {
+    /// Whether the search must end now; records the reason.
+    fn halted(&self) -> bool {
+        if self.deadline_passed() {
+            return true;
+        }
+        let stopped = self.cancelled() || self.stop.load(Ordering::SeqCst);
+        if stopped {
+            self.interrupted.store(true, Ordering::SeqCst);
+        }
+        stopped
+    }
+
+    /// Adds the clauses of `cnf` to `solver`, or returns `false` if the
+    /// search must end meanwhile.
+    fn load(&self, cnf: &impl Clauses, solver: &mut Solver) -> EnumResult<bool, C> {
+        let mut added = 0_usize;
+        let result = cnf.try_for_each(|clause| {
+            added = added.wrapping_add(1);
+            if added.is_multiple_of(LOAD_INTERVAL) && self.halted() {
+                return Err(LoadError::Halted);
+            }
+            solver
+                .add_clause(clause)
+                .map_err(|error| LoadError::Failed(error.into()))
+        });
+        match result {
+            Ok(()) => Ok(true),
+            Err(LoadError::Halted) => Ok(false),
+            Err(LoadError::Failed(error)) => Err(error),
+        }
+    }
+
+    fn solve(&self, cnf: &impl Clauses, group: Option<&[i32]>) -> EnumResult<Vec<Vec<u32>>, C> {
         let mut kept = Vec::new();
         if self.stop.load(Ordering::SeqCst) {
             // Another solver already ended the search.
@@ -555,8 +607,11 @@ impl<'a, C: Classify> Search<'a, C> {
         }
         let variables = usize::try_from(cnf.variables()).map_err(|_| EnumerateError::Internal)?;
         let mut solver = Solver::new(self.options.backend, variables)?;
-        for clause in cnf.iter().chain(group) {
-            solver.add_clause(clause)?;
+        if !self.load(cnf, &mut solver)? {
+            return Ok(kept);
+        }
+        if let Some(group) = group {
+            solver.add_clause(group)?;
         }
         let control = Control {
             stop: Arc::clone(&self.stop),

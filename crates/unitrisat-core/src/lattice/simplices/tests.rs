@@ -418,3 +418,60 @@ fn errors_display() {
         "8589934592 points exceed the supported maximum of 2^32 - 1"
     );
 }
+
+#[test]
+fn minors_and_elimination_agree_for_every_word_width() {
+    // Spans that need 16, 32 and 64 bit words in the scan, and more than one
+    // block of points; the shift must not matter.
+    let mut rng = Lcg(7);
+    for (d, n, span, shift) in [
+        (1, 80, 60, 5),
+        (2, 90, 9, 1 << 40),
+        (2, 75, 1 << 14, 0),
+        (2, 20, 1 << 30, 0),
+        (3, 70, 3, 0),
+        (3, 16, 900, -7),
+        (3, 14, 1 << 18, 0),
+        (4, 14, 2, 0),
+        (5, 10, 1, 3),
+    ] {
+        let values = (0..n * d).map(|_| rng.coordinate(span) + shift).collect();
+        let points = Matrix::new(d, values).unwrap();
+        for restriction in [Restriction::Unimodular, Restriction::Nondegenerate] {
+            let walk = Walk {
+                points: points.values(),
+                d,
+                last: n - d,
+                restriction,
+                minors: Minors::new(d),
+                columns: Columns::new(&points),
+            };
+            for base in 0..n - d {
+                let (mut fast, mut slow) = (Vec::new(), Vec::new());
+                walk.expand(walk.minors.as_ref().unwrap(), base, &mut fast)
+                    .unwrap();
+                walk.walk(base, &mut Elimination::<Integer>::new(d), &mut slow)
+                    .unwrap();
+                assert_eq!(fast, slow, "{d} {n} {span} {restriction:?} {base}");
+            }
+        }
+    }
+}
+
+#[test]
+fn minors_that_overflow_are_left_to_the_elimination() {
+    let far = 1i64 << 40;
+    let points = Matrix::new(2, vec![0, 0, far, 1, 1, far, far, far]).unwrap();
+    let walk = Walk {
+        points: points.values(),
+        d: 2,
+        last: 2,
+        restriction: Restriction::Nondegenerate,
+        minors: Minors::new(2),
+        columns: Columns::new(&points),
+    };
+    let expanded = walk.expand(walk.minors.as_ref().unwrap(), 0, &mut Vec::new());
+    assert!(expanded.is_none());
+    let all = simplices(&points, Restriction::Nondegenerate).unwrap();
+    assert_eq!(all, [0, 1, 2, 0, 1, 3, 0, 2, 3, 1, 2, 3]);
+}

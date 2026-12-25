@@ -45,26 +45,17 @@ fn cases() -> Vec<Case> {
     cases
 }
 
-fn slot(faces: &Faces, simplex: u32, face: u32) -> usize {
-    faces
-        .of_simplex(simplex)
-        .unwrap()
-        .iter()
-        .position(|&f| f == face)
-        .unwrap()
-}
-
 #[test]
 fn vertices_opposite_a_shared_face_are_on_one_side_exactly_when_the_simplices_overlap() {
     for case in cases() {
         let central = central(&case.points, &case.labels, &case.faces).unwrap();
         let mut shared = 0;
         for (f, face) in (0u32..).zip(case.faces.iter()) {
+            let sides = central.sides(&case.faces, f).unwrap();
+            assert_eq!(sides.len(), face.simplices.len());
             for (a, &s) in face.simplices.iter().enumerate() {
-                for &t in &face.simplices[a + 1..] {
-                    let side_s = central.apex_positive(s, slot(&case.faces, s, f)).unwrap();
-                    let side_t = central.apex_positive(t, slot(&case.faces, t, f)).unwrap();
-                    assert_eq!(side_s == side_t, case.pairs.contains(&(s, t)));
+                for (b, &t) in face.simplices.iter().enumerate().skip(a + 1) {
+                    assert_eq!(sides[a] == sides[b], case.pairs.contains(&(s, t)));
                     shared += 1;
                 }
             }
@@ -86,6 +77,8 @@ fn central_simplices_overlap_pairwise_in_every_lane() {
             }
         }
         let input = Input::new(&case.points, &case.labels, &case.faces).unwrap();
+        let small = compute::<i64>(&input, SEEDED_ATTEMPTS, false).ok().unwrap();
+        assert_eq!(small, result);
         let narrow = compute::<i128>(&input, SEEDED_ATTEMPTS, false)
             .ok()
             .unwrap();

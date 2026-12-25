@@ -16,7 +16,9 @@ use crate::matrix::Matrix;
 use rug::Integer;
 
 mod central;
+mod exact;
 mod faces;
+mod minors;
 mod points;
 mod simplices;
 

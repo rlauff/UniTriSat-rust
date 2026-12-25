@@ -1,5 +1,5 @@
 use super::*;
-use crate::cnf::{formula, reduced};
+use crate::cnf::{compact, formula, reduced};
 use crate::families::{cross_polytope, hypercube, scaled_simplex};
 use crate::hull::facets;
 use crate::intersect::intersecting_pairs;
@@ -13,6 +13,7 @@ pub(super) struct Polytope {
     pub(super) labels: Vec<u32>,
     pub(super) full: Cnf,
     pub(super) reduced: Cnf,
+    pub(super) compact: Cnf,
     pub(super) central: Central,
 }
 
@@ -27,6 +28,7 @@ pub(super) fn polytope(vertices: &Matrix, restriction: Restriction) -> Polytope 
     Polytope {
         full: formula(count, &pairs, &faces).unwrap(),
         reduced: reduced(count, &faces, &central).unwrap(),
+        compact: compact(count, &faces, &central).unwrap(),
         points,
         labels,
         central,
@@ -147,9 +149,15 @@ enum Mode {
     Serial,
     ParallelSplit,
     Incremental,
+    Compact,
 }
 
-const MODES: [Mode; 3] = [Mode::Serial, Mode::ParallelSplit, Mode::Incremental];
+const MODES: [Mode; 4] = [
+    Mode::Serial,
+    Mode::ParallelSplit,
+    Mode::Incremental,
+    Mode::Compact,
+];
 
 pub(super) fn all(backend: Backend) -> Options {
     Options {
@@ -172,6 +180,7 @@ fn run<C: Classify>(
         Mode::Serial => serial(&p.full, options, classify),
         Mode::ParallelSplit => parallel_split(&p.full, p.central.simplices(), options, classify),
         Mode::Incremental => incremental(&p.reduced, &p.points, &p.labels, options, classify),
+        Mode::Compact => serial(&p.compact, options, classify),
     }
 }
 
@@ -678,4 +687,68 @@ fn cancellation_stops_kissat_first_searches() {
         let result = result.unwrap();
         assert_eq!((result.outcome, result.found), (Outcome::Cancelled, 0));
     }
+}
+
+/// Unit clauses on one variable that cancel the search on the way.
+struct Long<'a> {
+    cancel: Option<(&'a Cancel, usize)>,
+    generated: AtomicUsize,
+}
+
+impl crate::cnf::Clauses for Long<'_> {
+    fn variables(&self) -> u32 {
+        1
+    }
+
+    fn simplex_variables(&self) -> u32 {
+        1
+    }
+
+    fn try_for_each<E: From<crate::cnf::CnfError>>(
+        &self,
+        mut clause: impl FnMut(&[i32]) -> Result<(), E>,
+    ) -> Result<(), E> {
+        for i in 0..10 * LOAD_INTERVAL {
+            self.generated.fetch_add(1, Ordering::SeqCst);
+            if let Some((cancel, at)) = self.cancel
+                && at == i
+            {
+                cancel.cancel();
+            }
+            clause(&[1])?;
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn deadlines_and_cancellation_end_loading() {
+    let cancel = Arc::new(Cancel::new());
+    let options = Options {
+        backend: Backend::PicoSat,
+        goal: Goal::First,
+        keep: Keep::None,
+        max_solutions: None,
+        deadline: None,
+        cancel: Some(Arc::clone(&cancel)),
+    };
+    let long = |cancel| Long {
+        cancel,
+        generated: AtomicUsize::new(0),
+    };
+    let formula = long(None);
+    let found = serial(&formula, &options, &AnyTriangulation).unwrap();
+    assert_eq!(found.outcome, Outcome::Found);
+    let late = Options {
+        deadline: Some(Instant::now()),
+        ..options.clone()
+    };
+    let formula = long(None);
+    let found = serial(&formula, &late, &AnyTriangulation).unwrap();
+    assert_eq!(found.outcome, Outcome::TimedOut);
+    assert_eq!(formula.generated.into_inner(), LOAD_INTERVAL);
+    let formula = long(Some((&*cancel, LOAD_INTERVAL + 5)));
+    let found = serial(&formula, &options, &AnyTriangulation).unwrap();
+    assert_eq!((found.outcome, found.found), (Outcome::Cancelled, 0));
+    assert_eq!(formula.generated.into_inner(), 2 * LOAD_INTERVAL);
 }

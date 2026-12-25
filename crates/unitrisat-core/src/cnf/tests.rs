@@ -43,6 +43,12 @@ impl Pipeline {
         let central = central(&self.points, &self.labels, &faces).unwrap();
         reduced(self.simplex_count(), &faces, &central)
     }
+
+    fn compact(&self) -> Result<Cnf, CnfError> {
+        let faces = faces(&self.points, &self.facets, &self.labels).unwrap();
+        let central = central(&self.points, &self.labels, &faces).unwrap();
+        compact(self.simplex_count(), &faces, &central)
+    }
 }
 
 fn clauses(cnf: &Cnf) -> Vec<Vec<i32>> {
@@ -499,4 +505,62 @@ fn primary_models(cnf: &Cnf) -> BTreeSet<Vec<u32>> {
         assert!(found.insert(model.iter().map(|&variable| variable - 1).collect()));
     }
     found
+}
+
+/// The distinct models restricted to the simplex variables.
+fn prefix_models(backend: Backend, cnf: &Cnf) -> BTreeSet<Vec<u32>> {
+    let mut solver = Solver::new(backend, cnf.variables() as usize).unwrap();
+    for clause in cnf.iter() {
+        solver.add_clause(clause).unwrap();
+    }
+    let mut model = Vec::new();
+    let mut found = BTreeSet::new();
+    while solver.solve(&[], &Control::default()).unwrap() == Status::Sat {
+        solver
+            .model_prefix(cnf.simplex_variables(), &mut model)
+            .unwrap();
+        solver.block(&model).unwrap();
+        assert!(found.insert(model.clone()));
+    }
+    found
+}
+
+#[test]
+fn compact_formula_has_the_same_triangulations() {
+    let mut cases = polytopes();
+    cases.push(("4-cross-polytope", cross_polytope(4).unwrap()));
+    cases.push((
+        "4D two simplices",
+        matrix(
+            4,
+            &[
+                0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 1, 1, 1, 1,
+            ],
+        ),
+    ));
+    // No unimodular triangulation.
+    cases.push((
+        "Reeve tetrahedron",
+        matrix(3, &[0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 2]),
+    ));
+    for (name, vertices) in cases {
+        for restriction in [Restriction::Unimodular, Restriction::Nondegenerate] {
+            let p = Pipeline::new(&vertices, restriction);
+            let full = p.formula().unwrap();
+            let compact = p.compact().unwrap();
+            assert_eq!(compact.simplex_variables() as usize, p.simplex_count());
+            let n = i32::try_from(compact.variables()).unwrap();
+            assert!(
+                compact.iter().flatten().all(|&l| l != 0 && l.abs() <= n),
+                "{name}"
+            );
+            for backend in [Backend::PicoSat, Backend::Cadical] {
+                assert_eq!(
+                    prefix_models(backend, &compact),
+                    models(backend, &full),
+                    "{name}, {restriction:?}, {backend:?}"
+                );
+            }
+        }
+    }
 }

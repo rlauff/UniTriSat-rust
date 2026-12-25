@@ -206,12 +206,12 @@ fn reports_overflow() {
 }
 
 #[test]
-fn packed_and_slice_sorts_agree() {
-    // Pseudo-random slots of 4 labels below 100, with repeats.
+fn keys_and_slices_give_the_same_order() {
+    // Pseudo-random simplices of 4 labels below 100, with repeated faces.
     let mut x = 12345u64;
     let mut labels = Vec::new();
     for _ in 0..500 {
-        let mut slot: Vec<u32> = (0..4)
+        let mut simplex: Vec<u32> = (0..4)
             .map(|_| {
                 x = x
                     .wrapping_mul(6364136223846793005)
@@ -219,15 +219,48 @@ fn packed_and_slice_sorts_agree() {
                 ((x >> 33) % 7) as u32 * 14 + ((x >> 20) % 3) as u32
             })
             .collect();
-        slot.sort_unstable();
-        labels.extend(slot);
+        simplex.sort_unstable();
+        labels.extend(simplex);
     }
-    let count = 500;
-    // 100 points: 7 bits per label, packed. 2^30 points: 120 bits, slices.
-    let packed = sorted_slots(&labels, 4, count, 100).unwrap();
-    let sliced = sorted_slots(&labels, 4, count, 1 << 30).unwrap();
-    assert_eq!(packed, sliced);
+    let slots = Slots {
+        simplices: &labels,
+        per_simplex: 4,
+    };
+    let count = 2000;
+    let face = |s: u32| slots.get(s).unwrap().1.collect::<Vec<u32>>();
     let mut expected: Vec<u32> = (0..count).collect();
-    expected.sort_by_key(|&s| (labels[s as usize * 4..s as usize * 4 + 4].to_vec(), s));
-    assert_eq!(packed, expected);
+    expected.sort_by_key(|&s| (face(s), s));
+    assert_eq!(slots.order(count), expected);
+    let low = |k: Option<(u64, u32)>| k.unwrap().1;
+    let narrow: Vec<u64> = slots.keys(7, 11).unwrap();
+    assert_eq!(
+        narrow.iter().map(|k| low(k.split(11))).collect::<Vec<_>>(),
+        expected
+    );
+    let wide: Vec<u128> = slots.keys(30, 32).unwrap();
+    assert_eq!(
+        wide.iter()
+            .map(|k| k.split(32).unwrap().1)
+            .collect::<Vec<_>>(),
+        expected
+    );
+}
+
+#[test]
+fn slots_on_demand_equal_the_faces_without_each_vertex() {
+    // Increasing labels fill the slots on demand, others at once.
+    let points = Matrix::new(2, vec![0, 0, 0, 1, 1, 0, 1, 1]).unwrap();
+    let facets = crate::hull::facets(&points).unwrap();
+    for simplices in [[0u32, 1, 2, 1, 2, 3], [2, 0, 1, 3, 1, 2]] {
+        let faces = faces(&points, &facets, &simplices).unwrap();
+        assert_eq!(faces.simplex_count(), 2);
+        for (s, simplex) in simplices.chunks(3).enumerate() {
+            let slots = faces.of_simplex(s as u32).unwrap();
+            for (k, &f) in slots.iter().enumerate() {
+                let mut expected = simplex.to_vec();
+                expected.remove(k);
+                assert_eq!(faces.get(f).unwrap().labels, expected);
+            }
+        }
+    }
 }

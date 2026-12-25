@@ -31,15 +31,19 @@
 //! [`reduced`] is the smaller formula of Julia's incremental mode
 //! (`compute_intersections_incremental`), which replaces the intersection
 //! clauses by clauses that only need the central simplices and the faces.
+//! [`compact`] is a formula linear in the number of simplices, with auxiliary
+//! variables, that needs no intersecting pairs at all.
 //! The central-simplex split of the parallel mode adds one clause to
 //! [`formula`] per subproblem (see [`crate::enumerate`]).
 
 use crate::lattice::{Central, Faces};
 use crate::solve::MAX_VARIABLES;
 
+mod compact;
 mod flag_carrier;
 mod flag_sat;
 mod symmetry_sat;
+pub use compact::{Compact, compact};
 pub use flag_carrier::with_flag_carriers;
 pub use flag_sat::with_flag;
 pub use symmetry_sat::with_symmetries;
@@ -121,10 +125,11 @@ pub struct Cnf {
     variables: u32,
     /// Primary simplex variables; auxiliary variables follow this prefix.
     simplex_variables: u32,
-    /// The literals of all clauses, one clause after the other.
+    /// The literals of all clauses, one clause after the other, each clause
+    /// followed by 0.
     literals: Vec<i32>,
-    /// Clause `c` ends at `ends[c]` (exclusive) in `literals`.
-    ends: Vec<usize>,
+    /// Number of clauses.
+    clauses: usize,
 }
 
 impl Cnf {
@@ -142,20 +147,20 @@ impl Cnf {
 
     /// Number of clauses.
     pub fn len(&self) -> usize {
-        self.ends.len()
+        self.clauses
     }
 
     /// Whether there are no clauses.
     pub fn is_empty(&self) -> bool {
-        self.ends.is_empty()
+        self.clauses == 0
     }
 
     /// The clauses in order.
     pub fn iter(&self) -> impl Iterator<Item = &[i32]> {
-        let starts = std::iter::once(0).chain(self.ends.iter().copied());
-        starts
-            .zip(&self.ends)
-            .map(|(start, &end)| self.literals.get(start..end).unwrap_or_default())
+        // The part after the last 0 is not a clause.
+        self.literals
+            .split(|&literal| literal == 0)
+            .take(self.clauses)
     }
 
     /// Builds a synthetic solver-control fixture without geometric preprocessing.
@@ -165,7 +170,7 @@ impl Cnf {
             variables,
             simplex_variables: variables,
             literals: Vec::new(),
-            ends: Vec::new(),
+            clauses: 0,
         };
         for clause in clauses {
             result.literals.extend_from_slice(clause);
@@ -176,7 +181,42 @@ impl Cnf {
 
     /// Ends the clause made of the literals pushed since the previous one.
     fn end_clause(&mut self) {
-        self.ends.push(self.literals.len());
+        self.literals.push(0);
+        self.clauses = self.clauses.saturating_add(1);
+    }
+}
+
+/// Clauses that can be handed to a solver one by one: a stored [`Cnf`], or a
+/// [`Compact`] formula that is generated on the way and never stored.
+pub trait Clauses: Sync {
+    /// Number of variables.
+    fn variables(&self) -> u32;
+
+    /// Number of simplex variables, the prefix of the variables; see
+    /// [`Cnf::simplex_variables`].
+    fn simplex_variables(&self) -> u32;
+
+    /// Calls `clause` with each clause in order, until it fails.
+    fn try_for_each<E: From<CnfError>>(
+        &self,
+        clause: impl FnMut(&[i32]) -> Result<(), E>,
+    ) -> Result<(), E>;
+}
+
+impl Clauses for Cnf {
+    fn variables(&self) -> u32 {
+        self.variables
+    }
+
+    fn simplex_variables(&self) -> u32 {
+        self.simplex_variables
+    }
+
+    fn try_for_each<E: From<CnfError>>(
+        &self,
+        clause: impl FnMut(&[i32]) -> Result<(), E>,
+    ) -> Result<(), E> {
+        self.iter().try_for_each(clause)
     }
 }
 
@@ -230,12 +270,8 @@ pub fn reduced(simplices: usize, faces: &Faces, central: &Central) -> Result<Cnf
     let mut sides = [Vec::new(), Vec::new()];
     for (f, face) in (0u32..).zip(faces.iter()) {
         sides.iter_mut().for_each(Vec::clear);
-        for &s in face.simplices {
-            let slot = faces
-                .of_simplex(s)
-                .and_then(|slots| slots.iter().position(|&g| g == f))
-                .ok_or(mismatch)?;
-            let positive = central.apex_positive(s, slot).ok_or(mismatch)?;
+        let positive = central.sides(faces, f).ok_or(mismatch)?;
+        for (&s, &positive) in face.simplices.iter().zip(positive) {
             sides
                 .get_mut(usize::from(positive))
                 .ok_or(mismatch)?
@@ -321,18 +357,15 @@ impl Builder {
             .ok()
             .filter(|&n| n <= MAX_VARIABLES)
             .ok_or(CnfError::TooManySimplices(simplices))?;
-        let last = variables.checked_sub(1);
-        if last.is_some_and(|s| faces.of_simplex(s).is_none())
-            || faces.of_simplex(variables).is_some()
-        {
+        if faces.simplex_count() != simplices {
             return Err(CnfError::Faces(simplices));
         }
         Ok(Self {
             cnf: Cnf {
                 variables,
                 simplex_variables: variables,
-                literals: Vec::with_capacity(literals),
-                ends: Vec::with_capacity(clauses),
+                literals: Vec::with_capacity(literals.saturating_add(clauses)),
+                clauses: 0,
             },
             simplices,
         })

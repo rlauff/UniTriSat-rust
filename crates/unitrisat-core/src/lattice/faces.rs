@@ -18,6 +18,10 @@
 
 use crate::hull::Facet;
 use crate::matrix::Matrix;
+use rayon::prelude::*;
+use std::cmp::Ordering;
+use std::ops::Range;
+use std::sync::OnceLock;
 
 /// Failure of [`faces`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -58,22 +62,40 @@ pub enum FacesError {
 /// Faces are numbered `0..len()` in lexicographic order of their point
 /// labels. Each simplex has `d + 1` face slots: slot `k` is the face
 /// opposite its `k`-th vertex (the simplex without its `k`-th label).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct Faces {
     /// Points per face, `d`.
     width: usize,
+    /// Number of simplices.
+    count: usize,
     /// `width` increasing point labels per face.
     labels: Vec<u32>,
     /// Whether each face is internal.
     internal: Vec<bool>,
     /// The simplices containing face `f` are
     /// `simplices[offsets[f]..offsets[f + 1]]`.
-    offsets: Vec<usize>,
+    offsets: Vec<u32>,
     /// Containing simplices, increasing within each face.
     simplices: Vec<u32>,
-    /// `width + 1` face numbers per simplex, one per slot.
-    slots: Vec<u32>,
+    /// `width + 1` face numbers per simplex, one per slot; computed on first
+    /// use if the labels of every simplex increase.
+    slots: OnceLock<Vec<u32>>,
 }
+
+impl PartialEq for Faces {
+    fn eq(&self, other: &Self) -> bool {
+        // The slots may not have been computed yet on one side.
+        self.width == other.width
+            && self.count == other.count
+            && self.labels == other.labels
+            && self.internal == other.internal
+            && self.offsets == other.offsets
+            && self.simplices == other.simplices
+            && self.slots() == other.slots()
+    }
+}
+
+impl Eq for Faces {}
 
 /// One face of [`Faces`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,14 +128,30 @@ impl Faces {
         let start = f.checked_mul(self.width)?;
         let labels = self.labels.get(start..start.checked_add(self.width)?)?;
         let internal = *self.internal.get(f)?;
-        let from = *self.offsets.get(f)?;
-        let to = *self.offsets.get(f.checked_add(1)?)?;
-        let simplices = self.simplices.get(from..to)?;
+        let simplices = self.simplices.get(self.range(f)?)?;
         Some(Face {
             labels,
             internal,
             simplices,
         })
+    }
+
+    /// Where the simplices of face `f` lie in the list of all faces'
+    /// simplices, one face after the other.
+    pub(super) fn range(&self, f: usize) -> Option<Range<usize>> {
+        let from = usize::try_from(*self.offsets.get(f)?).ok()?;
+        let to = usize::try_from(*self.offsets.get(f.checked_add(1)?)?).ok()?;
+        Some(from..to)
+    }
+
+    /// Number of simplices the faces were computed from.
+    pub(crate) fn simplex_count(&self) -> usize {
+        self.count
+    }
+
+    /// Points per face.
+    pub(super) fn width(&self) -> usize {
+        self.width
     }
 
     /// All faces in order.
@@ -126,7 +164,36 @@ impl Faces {
     pub fn of_simplex(&self, simplex: u32) -> Option<&[u32]> {
         let per_simplex = self.width.checked_add(1)?;
         let start = usize::try_from(simplex).ok()?.checked_mul(per_simplex)?;
-        self.slots.get(start..start.checked_add(per_simplex)?)
+        self.slots().get(start..start.checked_add(per_simplex)?)
+    }
+
+    /// The face numbers of all simplices.
+    ///
+    /// For increasing labels, dropping an earlier label gives a
+    /// lexicographically larger face, so the faces of one simplex, met in
+    /// increasing order, fill its slots from the last to the first.
+    fn slots(&self) -> &[u32] {
+        self.slots.get_or_init(|| {
+            let per_simplex = self.width.saturating_add(1);
+            let mut slots = vec![0u32; self.simplices.len()];
+            let mut open = vec![per_simplex; self.count];
+            for (f, face) in (0u32..).zip(self.iter()) {
+                for &s in face.simplices {
+                    let Some((s, open)) = usize::try_from(s)
+                        .ok()
+                        .and_then(|s| Some((s, open.get_mut(s)?)))
+                    else {
+                        continue;
+                    };
+                    *open = open.saturating_sub(1);
+                    let index = s.saturating_mul(per_simplex).saturating_add(*open);
+                    if let Some(slot) = slots.get_mut(index) {
+                        *slot = f;
+                    }
+                }
+            }
+            slots
+        })
     }
 }
 
@@ -162,94 +229,226 @@ pub fn faces(points: &Matrix, facets: &[Facet], simplices: &[u32]) -> Result<Fac
     let words = facets.len().div_ceil(64).max(1);
     let on_facets = incidence(points, facets, words)?;
 
-    // The labels of every face slot: slot `k` of a simplex drops label `k`.
-    let mut slot_labels =
-        Vec::with_capacity(slot_count.checked_mul(d).ok_or(FacesError::Internal)?);
-    for simplex in simplices.chunks_exact(per_simplex) {
-        for k in 0..per_simplex {
-            slot_labels.extend(
-                simplex
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, &l)| (i != k).then_some(l)),
-            );
-        }
-    }
-    // Slots by face, and by slot number (so by simplex) within a face.
-    let order =
-        sorted_slots(&slot_labels, d, slot_count_u32, points.rows()).ok_or(FacesError::Internal)?;
-
-    let per_simplex_u32 = u32::try_from(per_simplex).map_err(|_| FacesError::Internal)?;
-    let mut faces = Faces {
-        width: d,
-        labels: Vec::new(),
-        internal: Vec::new(),
-        offsets: vec![0],
-        simplices: Vec::with_capacity(slot_count),
-        slots: vec![0; slot_count],
+    let slots = Slots {
+        simplices,
+        per_simplex,
     };
-    let mut previous: Option<&[u32]> = None;
-    let mut face = 0u32;
-    for &s in &order {
-        let labels = row(&slot_labels, d, s).ok_or(FacesError::Internal)?;
-        if previous != Some(labels) {
-            if previous.is_some() {
-                faces.offsets.push(faces.simplices.len());
-                face = face.checked_add(1).ok_or(FacesError::Internal)?;
+    let bits = usize::BITS
+        .checked_sub(points.rows().saturating_sub(1).leading_zeros())
+        .ok_or(FacesError::Internal)?;
+    let slot_bits = u32::BITS
+        .checked_sub(slot_count_u32.leading_zeros())
+        .ok_or(FacesError::Internal)?;
+    let key_bits = u32::try_from(d)
+        .ok()
+        .and_then(|d| d.checked_mul(bits))
+        .and_then(|b| b.checked_add(slot_bits))
+        .unwrap_or(u32::MAX);
+    let group = Group {
+        slots,
+        width: d,
+        on_facets: &on_facets,
+        words,
+    };
+    // The slots by face, and by slot number (so by simplex) within a face.
+    if key_bits <= u64::BITS {
+        let keys: Vec<u64> = slots.keys(bits, slot_bits).ok_or(FacesError::Internal)?;
+        group.faces(keys.into_iter().map(|key| key.split(slot_bits)))
+    } else if key_bits <= u128::BITS {
+        let keys: Vec<u128> = slots.keys(bits, slot_bits).ok_or(FacesError::Internal)?;
+        group.faces(keys.into_iter().map(|key| key.split(slot_bits)))
+    } else {
+        let order = slots.order(slot_count_u32);
+        let mut previous = None;
+        let mut face = 0u32;
+        group.faces(order.into_iter().map(|s| {
+            if previous.is_some_and(|p| slots.compare(p, s) != Ordering::Equal) {
+                face = face.wrapping_add(1);
             }
-            faces.labels.extend_from_slice(labels);
-            faces
-                .internal
-                .push(!on_common_facet(&on_facets, words, labels).ok_or(FacesError::Internal)?);
-            previous = Some(labels);
-        }
-        faces
+            previous = Some(s);
+            Some((face, s))
+        }))
+    }
+}
+
+/// The face slots of the simplices: slot `s` drops label `s % per_simplex` of
+/// simplex `s / per_simplex`.
+#[derive(Clone, Copy)]
+struct Slots<'a> {
+    simplices: &'a [u32],
+    per_simplex: usize,
+}
+
+impl<'a> Slots<'a> {
+    /// The simplex number and the labels of slot `slot`.
+    fn get(self, slot: u32) -> Option<(usize, impl Iterator<Item = u32> + 'a)> {
+        let slot = usize::try_from(slot).ok()?;
+        let simplex = slot.checked_div(self.per_simplex)?;
+        let dropped = slot.checked_rem(self.per_simplex)?;
+        let start = simplex.checked_mul(self.per_simplex)?;
+        let labels = self
             .simplices
-            .push(s.checked_div(per_simplex_u32).ok_or(FacesError::Internal)?);
-        *faces
-            .slots
-            .get_mut(usize::try_from(s).map_err(|_| FacesError::Internal)?)
-            .ok_or(FacesError::Internal)? = face;
+            .get(start..start.checked_add(self.per_simplex)?)?;
+        let kept = move |(i, &l): (usize, &u32)| (i != dropped).then_some(l);
+        Some((simplex, labels.iter().enumerate().filter_map(kept)))
     }
-    if previous.is_some() {
-        faces.offsets.push(faces.simplices.len());
-    }
-    Ok(faces)
-}
 
-/// The slot numbers `0..count` sorted by their labels (`width` per slot in
-/// `slot_labels`, each below `points`), ties by slot number. When the labels
-/// of a slot fit 96 bits, they are packed with the slot number into one
-/// `u128` key, so the sort compares plain integers; otherwise it compares
-/// label slices.
-fn sorted_slots(slot_labels: &[u32], width: usize, count: u32, points: usize) -> Option<Vec<u32>> {
-    let bits = usize::BITS.checked_sub(points.saturating_sub(1).leading_zeros())?;
-    let packed_bits = u32::try_from(width).ok()?.checked_mul(bits)?;
-    if packed_bits > 96 {
-        let slot = |s: u32| -> &[u32] { row(slot_labels, width, s).unwrap_or_default() };
-        let mut order: Vec<u32> = (0..count).collect();
-        order.sort_unstable_by(|&a, &b| slot(a).cmp(slot(b)).then(a.cmp(&b)));
-        return Some(order);
-    }
-    let mut keys = Vec::with_capacity(usize::try_from(count).ok()?);
-    for (s, labels) in (0..count).zip(slot_labels.chunks_exact(width)) {
-        let mut key = 0u128;
-        for &l in labels {
-            key = key.checked_shl(bits)? | u128::from(l);
+    /// Lexicographic comparison of the labels of two slots.
+    fn compare(self, a: u32, b: u32) -> Ordering {
+        match (self.get(a), self.get(b)) {
+            (Some((_, a)), Some((_, b))) => a.cmp(b),
+            _ => Ordering::Equal,
         }
-        keys.push(key.checked_shl(32)? | u128::from(s));
     }
-    keys.sort_unstable();
-    // The low 32 bits are the slot number.
-    keys.iter()
-        .map(|&k| u32::try_from(k & u128::from(u32::MAX)).ok())
-        .collect()
+
+    /// The slot numbers `0..count` sorted by labels, ties by slot number, for
+    /// labels that do not fit a key.
+    fn order(self, count: u32) -> Vec<u32> {
+        let mut order: Vec<u32> = (0..count).collect();
+        order.par_sort_unstable_by(|&a, &b| self.compare(a, b).then(a.cmp(&b)));
+        order
+    }
+
+    /// The sorted keys of all slots: the labels, `bits` bits each, followed by
+    /// the slot number in `slot_bits` bits. The keys are distinct, so their
+    /// order does not depend on the threads.
+    fn keys<K: Key>(self, bits: u32, slot_bits: u32) -> Option<Vec<K>> {
+        let key = |(slot, dropped, simplex): (u32, usize, &[u32])| {
+            let mut key = K::default();
+            for (i, &label) in simplex.iter().enumerate() {
+                if i != dropped {
+                    key = key.append(bits, label);
+                }
+            }
+            key.append(slot_bits, slot)
+        };
+        let mut keys = Vec::with_capacity(self.simplices.len());
+        let mut slot = 0u32;
+        for simplex in self.simplices.chunks_exact(self.per_simplex) {
+            for dropped in 0..simplex.len() {
+                keys.push(key((slot, dropped, simplex)));
+                slot = slot.checked_add(1)?;
+            }
+        }
+        if rayon::current_num_threads() <= 1 {
+            keys.sort_unstable();
+        } else {
+            keys.par_sort_unstable();
+        }
+        Some(keys)
+    }
 }
 
-/// Row `index` of a row-major list with `width` entries per row.
-fn row(values: &[u32], width: usize, index: u32) -> Option<&[u32]> {
-    let start = usize::try_from(index).ok()?.checked_mul(width)?;
-    values.get(start..start.checked_add(width)?)
+/// A sort key: an unsigned integer filled from the low end.
+trait Key: Copy + Default + Ord + Send {
+    /// `self * 2^bits + value`, for `value < 2^bits` and enough free bits.
+    fn append(self, bits: u32, value: u32) -> Self;
+    /// The part above the low `bits` bits, as a number that differs between
+    /// neighbours exactly when the parts do, and the low `bits <= 32` bits.
+    fn split(self, bits: u32) -> Option<(Self, u32)>;
+}
+
+macro_rules! key {
+    ($integer:ty) => {
+        impl Key for $integer {
+            #[inline]
+            fn append(self, bits: u32, value: u32) -> Self {
+                self.wrapping_shl(bits) | Self::from(value)
+            }
+            #[inline]
+            fn split(self, bits: u32) -> Option<(Self, u32)> {
+                let high = self.wrapping_shr(bits);
+                let low = u32::try_from(self ^ high.wrapping_shl(bits)).ok()?;
+                Some((high, low))
+            }
+        }
+    };
+}
+
+key!(u64);
+key!(u128);
+
+/// Collects sorted slots into faces.
+struct Group<'a> {
+    slots: Slots<'a>,
+    /// Points per face.
+    width: usize,
+    /// The facets of each point ([`incidence`]).
+    on_facets: &'a [u64],
+    /// Words per point in `on_facets`.
+    words: usize,
+}
+
+impl Group<'_> {
+    /// The faces, from the slots in order, each with a value that is the same
+    /// for slots of one face and differs between neighbouring faces.
+    fn faces<T: PartialEq>(
+        &self,
+        order: impl Iterator<Item = Option<(T, u32)>>,
+    ) -> Result<Faces, FacesError> {
+        let internal_error = || FacesError::Internal;
+        let slot_count = self.slots.simplices.len();
+        let mut faces = Faces {
+            width: self.width,
+            count: slot_count
+                .checked_div(self.slots.per_simplex)
+                .ok_or_else(internal_error)?,
+            labels: Vec::new(),
+            internal: Vec::new(),
+            offsets: vec![0],
+            simplices: Vec::with_capacity(slot_count),
+            slots: OnceLock::new(),
+        };
+        // Simplices with increasing labels get their slots on demand.
+        let increasing = self
+            .slots
+            .simplices
+            .chunks_exact(self.slots.per_simplex)
+            .all(|s| s.is_sorted_by(|a, b| a < b));
+        let mut slots = vec![0u32; if increasing { 0 } else { slot_count }];
+        let mut labels = Vec::with_capacity(self.width);
+        let mut previous = None;
+        let mut face = 0u32;
+        let mut position = 0u32;
+        for item in order {
+            let (value, slot) = item.ok_or_else(internal_error)?;
+            let same = previous.as_ref() == Some(&value);
+            if !same {
+                if previous.is_some() {
+                    faces.offsets.push(position);
+                    face = face.checked_add(1).ok_or_else(internal_error)?;
+                }
+                labels.clear();
+                labels.extend(self.slots.get(slot).ok_or_else(internal_error)?.1);
+                faces.labels.extend_from_slice(&labels);
+                faces.internal.push(
+                    !on_common_facet(self.on_facets, self.words, &labels)
+                        .ok_or_else(internal_error)?,
+                );
+                previous = Some(value);
+            }
+            let index = usize::try_from(slot).map_err(|_| internal_error())?;
+            let simplex = index
+                .checked_div(self.slots.per_simplex)
+                .and_then(|s| u32::try_from(s).ok())
+                .ok_or_else(internal_error)?;
+            faces.simplices.push(simplex);
+            position = position.checked_add(1).ok_or_else(internal_error)?;
+            if !increasing {
+                *slots.get_mut(index).ok_or_else(internal_error)? = face;
+            }
+        }
+        if previous.is_some() {
+            faces.offsets.push(position);
+        }
+        if !increasing {
+            faces.slots = OnceLock::from(slots);
+        }
+        faces.labels.shrink_to_fit();
+        faces.internal.shrink_to_fit();
+        faces.offsets.shrink_to_fit();
+        Ok(faces)
+    }
 }
 
 /// For every point, `words` 64-bit words whose bit `j` is set if the point

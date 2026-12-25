@@ -108,7 +108,8 @@ fn growth_percent(dimension: usize) -> usize {
 impl Ladder {
     /// The ladder for the points of `geometry`.
     pub(super) fn new(geometry: &Geometry) -> Self {
-        let small = simplex_bound(geometry) <= COMPLETE_BELOW;
+        // A segment has fewer unimodular simplices than points.
+        let small = geometry.dimension() <= 1 || simplex_bound(geometry) <= COMPLETE_BELOW;
         #[cfg(test)]
         let small = super::tests::instrument::small(small);
         let fronts = FRONTS;
@@ -401,6 +402,9 @@ mod tests {
         }
         let segment = Matrix::new(1, vec![0, 5]).unwrap();
         assert_eq!(simplex_bound(&geometry(&segment)), 15);
+        let long = geometry(&Matrix::new(1, vec![0, 500]).unwrap());
+        assert!(simplex_bound(&long) > COMPLETE_BELOW);
+        assert_eq!(Ladder::new(&long).rung, Rung::Complete);
     }
 
     #[test]

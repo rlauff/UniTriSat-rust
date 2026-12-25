@@ -1,15 +1,22 @@
 //! Searches for a flag or quadratic (regular and flag) triangulation that list
-//! no simplices, before the [`ladder`](super::ladder) of candidate sets.
+//! no simplices, before and between the candidate sets of the
+//! [`ladder`](super::ladder).
 //!
 //! Two searches take turns, short attempts of both before long ones:
 //!
 //! - [`heights`] changes heights until they induce a quadratic triangulation,
 //!   which it certifies exactly. It finds most triangulations within
-//!   milliseconds, but never shows that there is none.
+//!   milliseconds, but never shows that there is none. Two sessions with
+//!   different start heights alternate.
 //! - [`fibre`] is a SAT search over the edges, for small point sets. It is
 //!   complete: its [`fibre::Answer::None`] holds for all triangulations. One
 //!   solver without symmetry breaking, which is better at finding, alternates
 //!   with one that breaks the symmetries, which is better at refuting.
+//!
+//! All of them can be interrupted and go on, so no limit on their time is
+//! needed: after [`Direct::begin`] they alternate with the ladder in growing
+//! turns ([`Direct::turn`]), and whichever would answer first does so after a
+//! constant multiple of its own time.
 //!
 //! A triangulation is returned as a candidate set like those of the ladder,
 //! so that it passes the same formula, classifiers and visitors. Failures and
@@ -30,17 +37,29 @@ use std::{
 };
 use unitrisat_core::{enumerate::Cancel, fibre, front, heights};
 
-/// Rays of the first and the second attempt with [`heights`]. The first
-/// suffices for most inputs that need no more than the second.
-const RAYS: [u64; 2] = [2_000, 100_000];
+/// Rays of the first attempt with [`heights`], which suffice for most inputs.
+const FIRST_RAYS: u64 = 2_000;
 
-/// Time of one attempt with [`heights`]; all measured inputs that need more
-/// have 150 points or more in dimension 5 or 6.
+/// Time for [`heights`] in [`Direct::begin`]. Inputs that need more have 150
+/// points or more in dimension 5 or 6, as far as measured.
 const HEIGHTS_TIME: Duration = Duration::from_secs(1);
 
-/// Time of [`fibre`] before and after the second attempt with [`heights`].
-/// The limit is for inputs that the ladder solves and [`fibre`] does not.
+/// Time of [`fibre`] before and after the longer attempt with [`heights`].
 const FIBRE_TIMES: [Duration; 2] = [Duration::from_millis(250), Duration::from_secs(30)];
+
+/// The first turn of the ladder, with and without [`fibre`]. What [`fibre`]
+/// did not answer in its longer time is slow for all searches.
+const LADDER_TIMES: [Duration; 2] = [Duration::from_secs(30), Duration::from_secs(2)];
+
+/// Growth of the turns of the ladder. What it does in an interrupted turn is
+/// lost, at most a third of the next one.
+const GROWTH: u32 = 4;
+
+/// Turns of the two sessions of [`heights`].
+const START_TURN: Duration = Duration::from_millis(250);
+
+/// The share of [`heights`] in a turn with [`fibre`].
+const HEIGHTS_SHARE: u32 = 4;
 
 /// Largest point set for [`fibre`].
 const FIBRE_POINTS: usize = 100;
@@ -83,66 +102,184 @@ pub(super) fn applies(settings: &Settings) -> bool {
         && settings.max_regularity_tests.is_none()
 }
 
-/// Runs the searches until one has an answer, their time is over (at most
-/// half of what is left until `deadline`), or `interrupted` returns true.
-/// `regular` asks for a quadratic triangulation, otherwise for a flag one.
-/// `interrupted` must become true with `cancel`, which stops the SAT solver.
-pub(super) fn search(
-    geometry: &Geometry,
-    regular: bool,
-    deadline: Option<Instant>,
-    cancel: Option<&Cancel>,
-    interrupted: &dyn Fn() -> bool,
-) -> Answer {
-    let points = geometry.projected_points();
-    let facets = geometry.hull_facets();
-    if points.columns() == 0 {
-        return Answer::Unknown;
+/// The limits of the whole search.
+#[derive(Clone, Copy)]
+pub(super) struct Bounds<'s> {
+    pub(super) deadline: Option<Instant>,
+    /// Must become true with `cancel`, which stops the SAT solver, and at the
+    /// deadline.
+    pub(super) interrupted: &'s dyn Fn() -> bool,
+    pub(super) cancel: Option<&'s Cancel>,
+}
+
+impl Bounds<'_> {
+    /// The end of a part that takes at most `time`.
+    fn end(&self, time: Duration) -> Option<Instant> {
+        match (Instant::now().checked_add(time), self.deadline) {
+            (Some(end), Some(deadline)) => Some(end.min(deadline)),
+            (end, deadline) => end.or(deadline),
+        }
     }
-    let half = deadline.map(|deadline| {
-        let now = Instant::now();
-        let left = deadline.saturating_duration_since(now);
-        now.checked_add(left.checked_div(2).unwrap_or_default())
-            .unwrap_or(now)
-    });
-    // The end of a part that takes at most `time`.
-    let end = |time: Duration| {
-        let end = Instant::now().checked_add(time);
-        match (end, half) {
-            (Some(end), Some(half)) => Some(end.min(half)),
-            (end, half) => end.or(half),
+}
+
+/// The searches with their state.
+pub(super) struct Direct<'g> {
+    geometry: &'g Geometry,
+    /// Whether a quadratic triangulation is asked for, not only a flag one.
+    regular: bool,
+    heights: [heights::Session<'g>; 2],
+    /// Made when first needed; `None` in the end for large point sets.
+    arms: Option<Arms<'g>>,
+    /// The next turn of the ladder.
+    ladder: Duration,
+}
+
+impl<'g> Direct<'g> {
+    /// The searches for a quadratic triangulation if `regular`, otherwise for
+    /// a flag one.
+    pub(super) fn new(geometry: &'g Geometry, regular: bool) -> Self {
+        let session = |start| {
+            let (points, facets) = (geometry.projected_points(), geometry.hull_facets());
+            heights::Session::new(points, facets, start, 1)
+        };
+        let [small, large] = LADDER_TIMES;
+        let mut direct = Self {
+            geometry,
+            regular,
+            heights: [heights::Start::Norm, heights::Start::Forms].map(session),
+            arms: None,
+            ladder: large,
+        };
+        if direct.has_fibre() {
+            direct.ladder = small;
         }
-    };
-    let passed = |end: Option<Instant>| end.is_some_and(|end| Instant::now() >= end);
-    let stop = Arc::new(AtomicBool::new(false));
-    let _registration = cancel.map(|cancel| cancel.register(&stop));
-    let mut arms = None;
-    for (attempt, (rays, time)) in (1u64..).zip(RAYS.into_iter().zip(FIBRE_TIMES)) {
-        let limit = end(HEIGHTS_TIME);
-        let mut stopped = || interrupted() || passed(limit);
-        if let Some(found) = heights::search(points, facets, rays, attempt, &mut stopped) {
-            return Answer::Found(candidates(found.simplices, Some(found.heights)));
+        direct
+    }
+
+    fn has_fibre(&self) -> bool {
+        let points = self.geometry.projected_points();
+        points.columns() > 0 && points.rows() <= FIBRE_POINTS
+    }
+
+    /// Whether further turns are useless.
+    fn is_over(&self) -> bool {
+        self.heights.iter().all(heights::Session::is_over)
+            && (!self.has_fibre() || self.arms.as_ref().is_some_and(Arms::is_empty))
+    }
+
+    /// The searches before the ladder, for at most half of what is left until
+    /// the deadline.
+    pub(super) fn begin(&mut self, bounds: Bounds<'_>) -> Answer {
+        #[cfg(test)]
+        if let Some(first) = super::tests::instrument::first_turn() {
+            self.ladder = first;
+            return Answer::Unknown;
         }
-        if points.rows() > FIBRE_POINTS {
-            continue;
+        let half = bounds.deadline.map(|deadline| {
+            let now = Instant::now();
+            let left = deadline.saturating_duration_since(now);
+            now.checked_add(left.checked_div(2).unwrap_or_default())
+                .unwrap_or(now)
+        });
+        let bounds = Bounds {
+            deadline: half,
+            ..bounds
+        };
+        let [first, second] = FIBRE_TIMES;
+        self.heights(HEIGHTS_TIME, FIRST_RAYS, bounds)
+            .or_else(|| self.fibre(first, bounds))
+            .or_else(|| self.heights(HEIGHTS_TIME, u64::MAX, bounds))
+            .or_else(|| self.fibre(second, bounds))
+            .unwrap_or(Answer::Unknown)
+    }
+
+    /// How long the ladder may take before the next [`Self::turn`]; `None` if
+    /// there is none.
+    pub(super) fn ladder_time(&self) -> Option<Duration> {
+        (!self.is_over()).then_some(self.ladder)
+    }
+
+    /// Goes on after the ladder has taken a turn.
+    pub(super) fn turn(&mut self, bounds: Bounds<'_>) -> Answer {
+        let last = self.ladder;
+        self.ladder = last.saturating_mul(GROWTH);
+        #[cfg(test)]
+        if super::tests::instrument::first_turn().is_some() {
+            return Answer::Unknown;
         }
-        let limit = end(time);
-        let arms = arms.get_or_insert_with(|| Arms::new(geometry, regular));
-        while !passed(limit) && !interrupted() {
-            match arms.turn(&stop, limit) {
-                Some(fibre::Answer::Found(found)) => {
+        if self.has_fibre() {
+            // As long as the ladder, so that it loses little.
+            let heights = last.checked_div(HEIGHTS_SHARE).unwrap_or_default();
+            self.heights(heights, u64::MAX, bounds)
+                .or_else(|| self.fibre(last.saturating_sub(heights), bounds))
+        } else {
+            // As long as the next turn of the ladder: on large point sets it
+            // rarely finds a flag triangulation.
+            self.heights(self.ladder, u64::MAX, bounds)
+        }
+        .unwrap_or(Answer::Unknown)
+    }
+
+    /// The sessions of [`heights`] in turns for `time`, or the first one along
+    /// `rays` rays.
+    fn heights(&mut self, time: Duration, rays: u64, bounds: Bounds<'_>) -> Option<Answer> {
+        let limit = bounds.end(time);
+        let mut length = START_TURN;
+        while !passed(limit) && !(bounds.interrupted)() {
+            let mut active = false;
+            for session in &mut self.heights {
+                let turn = bounds.end(length);
+                let mut stopped = || (bounds.interrupted)() || passed(limit) || passed(turn);
+                if let Some(found) = session.advance(rays, &mut stopped) {
+                    return Some(Answer::Found(candidates(
+                        found.simplices,
+                        Some(found.heights),
+                    )));
+                }
+                if rays != u64::MAX {
+                    return None;
+                }
+                active |= !session.is_over();
+            }
+            if !active {
+                break;
+            }
+            // A certificate has to fit into one turn.
+            length = length.saturating_mul(2);
+        }
+        None
+    }
+
+    /// The solvers of [`fibre`] in turns for `time`.
+    fn fibre(&mut self, time: Duration, bounds: Bounds<'_>) -> Option<Answer> {
+        if !self.has_fibre() || (bounds.interrupted)() {
+            return None;
+        }
+        let limit = bounds.end(time);
+        let stop = Arc::new(AtomicBool::new(false));
+        let _registration = bounds.cancel.map(|cancel| cancel.register(&stop));
+        let (geometry, regular) = (self.geometry, self.regular);
+        let arms = self
+            .arms
+            .get_or_insert_with(|| Arms::new(geometry, regular));
+        while !passed(limit) && !(bounds.interrupted)() {
+            match arms.turn(&stop, limit)? {
+                fibre::Answer::Found(found) => {
                     let heights = found
                         .heights
                         .and_then(|heights| certificate(geometry, &found.simplices, &heights));
-                    return Answer::Found(candidates(found.simplices, heights));
+                    return Some(Answer::Found(candidates(found.simplices, heights)));
                 }
-                Some(fibre::Answer::None) => return Answer::None,
-                Some(fibre::Answer::Unknown) => {}
-                None => break,
+                fibre::Answer::None => return Some(Answer::None),
+                fibre::Answer::Unknown => {}
             }
         }
+        None
     }
-    Answer::Unknown
+}
+
+fn passed(end: Option<Instant>) -> bool {
+    end.is_some_and(|end| Instant::now() >= end)
 }
 
 fn candidates(labels: Vec<u32>, heights: Option<Vec<Integer>>) -> Candidates {
@@ -192,6 +329,10 @@ impl<'g> Arms<'g> {
             }
         }
         Self { sessions }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.sessions.is_empty()
     }
 
     /// One turn of every solver, not much beyond `limit`; `None` if none is

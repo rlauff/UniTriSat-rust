@@ -8,6 +8,14 @@ fn geometry(vertices: &Matrix) -> Geometry {
     Geometry::new(vertices, Simplices::Unimodular).unwrap()
 }
 
+fn free(interrupted: &dyn Fn() -> bool) -> Bounds<'_> {
+    Bounds {
+        deadline: None,
+        interrupted,
+        cancel: None,
+    }
+}
+
 fn quadratic() -> Settings {
     Settings::default().with_regular(true).with_flag(true)
 }
@@ -95,7 +103,7 @@ fn both_searches_agree_on_small_polytopes() {
                 };
                 assert_eq!(matches!(answer, fibre::Answer::Found(_)), exists);
             }
-            match super::search(&geometry, regular, None, None, &|| false) {
+            match Direct::new(&geometry, regular).begin(free(&|| false)) {
                 Answer::Found(found) => {
                     assert!(exists && !found.complete && found.heights.is_some());
                 }
@@ -174,7 +182,11 @@ fn a_stop_interrupts_the_solvers() {
             cancel.cancel();
         });
         let interrupted = || cancel.is_cancelled();
-        let answer = super::search(&geometry, true, None, Some(&cancel), &interrupted);
+        let bounds = Bounds {
+            cancel: Some(&cancel),
+            ..free(&interrupted)
+        };
+        let answer = Direct::new(&geometry, true).begin(bounds);
         // A fast machine may be done before.
         assert!(!matches!(answer, Answer::Found(_)));
     });
@@ -194,4 +206,82 @@ fn the_fano_polytope_has_flag_but_no_quadratic_triangulations() {
     let report = Search::new(&fano, &flag).run().unwrap();
     assert_eq!(report.outcome, Outcome::Found);
     assert_eq!(report.counts.flag, Some(1));
+}
+
+#[test]
+fn turns_go_on_where_the_last_one_ended() {
+    let geometry =
+        Geometry::without_candidates::<false>(&fano(), Simplices::Unimodular, &mut |_| {}).unwrap();
+    let mut direct = Direct::new(&geometry, true);
+    assert_eq!(direct.ladder_time(), Some(LADDER_TIMES[0]));
+    direct.ladder = Duration::from_millis(40);
+    for _ in 0..2 {
+        let start = Instant::now();
+        let last = direct.ladder;
+        assert!(matches!(direct.turn(free(&|| false)), Answer::Unknown));
+        assert!(start.elapsed() >= last / 2);
+        assert_eq!(direct.ladder_time(), Some(last * GROWTH));
+        assert!(direct.arms.as_ref().is_some_and(|arms| !arms.is_empty()));
+    }
+    // Nothing is left to do for a polytope without unimodular triangulation
+    // once every solver is gone.
+    let reeve = Matrix::new(3, vec![0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 2]).unwrap();
+    let geometry = self::geometry(&reeve);
+    let mut direct = Direct::new(&geometry, true);
+    assert!(
+        direct
+            .heights(HEIGHTS_TIME, u64::MAX, free(&|| false))
+            .is_none()
+    );
+    assert!(direct.heights.iter().all(heights::Session::is_over));
+    assert!(direct.ladder_time().is_some());
+    direct.arms = Some(Arms {
+        sessions: Vec::new(),
+    });
+    assert_eq!(direct.ladder_time(), None);
+}
+
+#[test]
+fn the_ladder_answers_in_interrupted_turns() {
+    // No flag triangulation can come from the turns, only from the ladder.
+    let _ladder = instrument::ladder(false, 0);
+    let _turns = instrument::turns(Duration::from_millis(1));
+    for (vertices, exists) in [
+        (families::scaled_simplex(3, 3).unwrap(), true),
+        (families::hypercube(4).unwrap(), true),
+        (Matrix::new(2, vec![0, 0, 2, 1, 1, 2]).unwrap(), false),
+    ] {
+        for settings in [quadratic(), Settings::default().with_flag(true)] {
+            let report = Search::new(&vertices, &settings)
+                .retain(Retain::First)
+                .run()
+                .unwrap();
+            assert_eq!(report.outcome == Outcome::Found, exists);
+            assert_eq!(report.outcome == Outcome::Complete, !exists);
+            assert_eq!(report.counts.flag, Some(u64::from(exists)));
+            if exists {
+                assert!(report.retained().next().unwrap().is_flag().unwrap());
+            }
+        }
+    }
+}
+
+/// Every regularity test and pivot sees the deadline.
+#[test]
+fn a_timeout_ends_every_stage() {
+    let cube = families::hypercube(5).unwrap();
+    for settings in [
+        Settings::default().with_regular(true).with_goal(Goal::All),
+        quadratic().with_goal(Goal::All),
+        quadratic().with_regular_learn(true).with_goal(Goal::All),
+    ] {
+        let limit = Duration::from_millis(300);
+        let start = Instant::now();
+        let report = Search::new(&cube, &settings.with_timeout(Some(limit)))
+            .run()
+            .unwrap();
+        assert_eq!(report.outcome, Outcome::TimedOut);
+        // Generous: tests share the machine and are not optimized.
+        assert!(start.elapsed() < Duration::from_secs(60));
+    }
 }

@@ -20,7 +20,7 @@ use unitrisat_core::{
     cnf::{self, Clauses, Cnf, Compact},
     enumerate::{
         self, AnyTriangulation, Cancel, Classification, Classify, EnumerateError, Enumeration,
-        Keep, Options,
+        Keep, Options, unlimited,
     },
     intersect::{self, IntersectError},
     lattice::{self, Central},
@@ -35,6 +35,7 @@ mod ladder;
 #[cfg(test)]
 mod tests;
 
+use direct::Direct;
 use ladder::{Candidates, Ladder};
 
 /// A configured search for triangulations of one polytope.
@@ -697,12 +698,16 @@ pub struct Counts {
     /// [`Settings::regular_learn`], [`Settings::break_symmetries`] or a
     /// SAT-level flag restriction ([`Settings::flag_sat`],
     /// [`Settings::flag_carrier`]), triangulations excluded before being
-    /// reached are not counted.
+    /// reached are not counted. Neither are they in a search for the first
+    /// flag or quadratic triangulation in [`Mode::Auto`], which may show that
+    /// there is none without listing any triangulation: 0 then does not mean
+    /// that the polytope has no triangulation.
     pub triangulations: u64,
     /// Regular triangulations seen, with [`Settings::regular`]. With
     /// [`Settings::flag`] as well, only a lower bound even for a complete
     /// search: non-flag triangulations are no longer tested once a regular
-    /// one is seen. `None` with [`Settings::flag_sat`] or
+    /// one is seen, and usually not at all if only the first quadratic one is
+    /// sought in [`Mode::Auto`]. `None` with [`Settings::flag_sat`] or
     /// [`Settings::flag_carrier`], which test only flag triangulations: their
     /// regular ones are counted in [`quadratic`](Counts::quadratic).
     pub regular: Option<u64>,
@@ -971,7 +976,7 @@ impl Job<'_, '_> {
         if matches!(input, Input::Vertices(_)) {
             timings.lattice = clock.elapsed();
         }
-        let found = self.search::<PROGRESS>(geometry, false, &mut timings, observer)?;
+        let found = self.search::<PROGRESS>(geometry, false, None, &mut timings, observer)?;
         Ok(self.report::<PROGRESS>(found, None, timings, owned, observer))
     }
 
@@ -999,19 +1004,23 @@ impl Job<'_, '_> {
         let mut ladder = Ladder::new(&geometry);
         let interrupted = || self.interruption().is_some();
         let mut heights = None;
+        // The direct searches need the geometry while its candidates change.
         // A visitor of all candidates would miss those of a refutation.
         let direct = direct::applies(&self.settings) && !self.visitor.is_some_and(|v| v.all);
+        let base = direct.then(|| geometry.clone());
+        let mut direct = base
+            .as_ref()
+            .map(|geometry| Direct::new(geometry, self.settings.regular));
+        let bounds = direct::Bounds {
+            deadline: self.deadline(),
+            interrupted: &interrupted,
+            cancel: self.stop.map(|token| &*token.0),
+        };
         let mut first = None;
-        if direct {
+        if let Some(direct) = &mut direct {
             timings.lattice = clock.elapsed();
             clock = Instant::now();
-            let answer = direct::search(
-                &geometry,
-                self.settings.regular,
-                self.deadline(),
-                self.stop.map(|token| &*token.0),
-                &interrupted,
-            );
+            let answer = direct.begin(bounds);
             timings.search = clock.elapsed();
             clock = Instant::now();
             match answer {
@@ -1029,7 +1038,9 @@ impl Job<'_, '_> {
                 direct::Answer::Unknown => {}
             }
         }
-        let found = loop {
+        // When the current turn of the ladder began.
+        let mut turn = Instant::now();
+        let found = 'sets: loop {
             let candidates = match first.take() {
                 Some(candidates) => Some(candidates),
                 None => ladder.climb(&geometry, &interrupted)?,
@@ -1046,9 +1057,52 @@ impl Job<'_, '_> {
             geometry.set_candidates::<PROGRESS>(labels, complete, &interrupted, observer)?;
             timings.lattice = timings.lattice.saturating_add(clock.elapsed());
             let regular = certificate.is_some();
-            let found = self.search::<PROGRESS>(&geometry, regular, &mut timings, observer)?;
+            // Again after every turn that ends before the search does.
+            let mut found = loop {
+                let limit = direct
+                    .as_ref()
+                    .and_then(Direct::ladder_time)
+                    .filter(|_| !regular)
+                    // From now, as listing the candidates is not repeated.
+                    .and_then(|time| Instant::now().checked_add(time));
+                let found =
+                    self.search::<PROGRESS>(&geometry, regular, limit, &mut timings, observer)?;
+                let unfinished = limit.is_some() && found.outcome == Outcome::TimedOut;
+                let long = direct
+                    .as_ref()
+                    .and_then(Direct::ladder_time)
+                    .is_some_and(|time| turn.elapsed() >= time);
+                let searching = unfinished || (found.outcome == Outcome::Complete && !complete);
+                if !searching || !(unfinished || long) || self.interruption().is_some() {
+                    break found;
+                }
+                let Some(direct) = &mut direct else {
+                    break found;
+                };
+                clock = Instant::now();
+                let answer = direct.turn(bounds);
+                timings.search = timings.search.saturating_add(clock.elapsed());
+                turn = Instant::now();
+                match answer {
+                    direct::Answer::Found(candidates) => {
+                        first = Some(candidates);
+                        clock = Instant::now();
+                        geometry.clear_candidates()?;
+                        continue 'sets;
+                    }
+                    direct::Answer::None => break 'sets self.unsolved(Outcome::Complete),
+                    direct::Answer::Unknown => {}
+                }
+                if !unfinished {
+                    break found;
+                }
+            };
             if found.outcome == Outcome::Found {
                 heights = certificate.map(Heights::of_all);
+            }
+            // The direct searches may have taken the rest of the time.
+            if let (Outcome::TimedOut, Some(outcome)) = (found.outcome, self.interruption()) {
+                found.outcome = outcome;
             }
             // Only an exhausted set is worth growing.
             if complete || found.outcome != Outcome::Complete {
@@ -1112,10 +1166,12 @@ impl Job<'_, '_> {
     /// How the search ends if it must end now, before solving: the deadline
     /// has passed or the token was stopped (in the core's precedence).
     fn interruption(&self) -> Option<Outcome> {
-        if self
-            .deadline()
-            .is_some_and(|deadline| Instant::now() >= deadline)
-        {
+        self.interruption_at(self.deadline())
+    }
+
+    /// [`Self::interruption`] with this deadline instead.
+    fn interruption_at(&self, deadline: Option<Instant>) -> Option<Outcome> {
+        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
             Some(Outcome::TimedOut)
         } else if self.stop.is_some_and(StopToken::is_stopped) {
             Some(Outcome::Stopped)
@@ -1126,15 +1182,22 @@ impl Job<'_, '_> {
 
     /// Searches the candidate simplices of `geometry`. `certified` if they
     /// are exactly the simplices of one triangulation known to be regular.
+    /// Reports [`Outcome::TimedOut`] also at `limit`.
     fn search<const PROGRESS: bool>(
         &self,
         geometry: &Geometry,
         certified: bool,
+        limit: Option<Instant>,
         timings: &mut StageTimes,
         observer: &mut impl FnMut(Progress),
     ) -> Result<Found, Inner> {
         let settings = &self.settings;
-        if let Some(outcome) = self.interruption() {
+        let deadline = match (self.deadline(), limit) {
+            (Some(deadline), Some(limit)) => Some(deadline.min(limit)),
+            (deadline, limit) => deadline.or(limit),
+        };
+        let interruption = || self.interruption_at(deadline);
+        if let Some(outcome) = interruption() {
             return Ok(self.unsolved(outcome));
         }
         if geometry.simplex_count() == 0 {
@@ -1147,11 +1210,11 @@ impl Job<'_, '_> {
             return Ok(self.unsolved(outcome));
         }
         let clock = Instant::now();
-        let interrupted = || self.interruption().is_some();
+        let interrupted = || interruption().is_some();
         let formula = Formula::build(geometry, settings, &interrupted)?;
         timings.formula = timings.formula.saturating_add(clock.elapsed());
         let Some(formula) = formula else {
-            let outcome = self.interruption().unwrap_or(Outcome::Stopped);
+            let outcome = interruption().unwrap_or(Outcome::Stopped);
             return Ok(self.unsolved(outcome));
         };
         let clock = Instant::now();
@@ -1177,7 +1240,7 @@ impl Job<'_, '_> {
                 Retain::All => Keep::All,
             },
             max_solutions: settings.max_solutions,
-            deadline: self.deadline(),
+            deadline,
             cancel,
         };
         #[cfg(test)]
@@ -1189,6 +1252,10 @@ impl Job<'_, '_> {
             visitor: self.visitor,
             flag_restricted: settings.restricts_to_flag(),
         };
+        // The direct searches count nothing but targets, so a test of a
+        // triangulation that is not flag, which may take minutes, would only
+        // sometimes improve the lower bound for the regular ones.
+        let flag_only = !certified && direct::applies(settings);
         let regularity = || {
             #[cfg(test)]
             tests::instrument::regularity_built();
@@ -1249,7 +1316,7 @@ impl Job<'_, '_> {
                 let regular = classification_progress::Counted::<_, PROGRESS>::new(regularity());
                 let flag = classification_progress::Counted::<_, PROGRESS>::new(geometry.flag()?);
                 let quadratic = Quadratic::new(flag, &regular, settings.max_regularity_tests)
-                    .with_flag_only(settings.flag_carrier);
+                    .with_flag_only(settings.flag_carrier || flag_only);
                 let found = search.run::<PROGRESS, _>(
                     &quadratic,
                     classification_progress::Tests {
@@ -1345,7 +1412,7 @@ impl<'g> Formula<'g> {
     }
 
     /// The formula, or `None` if `interrupted` returned `true` between two
-    /// of its steps or while the CPU computed the intersecting pairs.
+    /// of its steps or in one of the longer ones.
     pub(crate) fn build(
         geometry: &'g Geometry,
         settings: &Settings,
@@ -1355,16 +1422,19 @@ impl<'g> Formula<'g> {
         let labels = geometry.labels();
         let width = points.columns().saturating_add(1);
         let count = geometry.simplex_count();
-        let central = || lattice::central(points, labels, geometry.faces());
+        let central = || lattice::central_until(points, labels, geometry.faces(), interrupted);
         let symmetries = (settings.break_symmetries && settings.goal == Goal::First)
             .then(|| symmetry::detect(points, labels, width))
             .transpose()?;
         if interrupted() {
             return Ok(None);
         }
-        let constrain = |cnf| -> Result<Cnf, Inner> {
+        let constrain = |cnf| -> Result<Option<Cnf>, Inner> {
             let cnf = if settings.flag_sat {
-                cnf::with_flag(cnf, labels, width, points.rows())?
+                match cnf::with_flag_until(cnf, labels, width, points.rows(), interrupted)? {
+                    Some(cnf) => cnf,
+                    None => return Ok(None),
+                }
             } else {
                 cnf
             };
@@ -1373,10 +1443,10 @@ impl<'g> Formula<'g> {
             } else {
                 cnf
             };
-            Ok(match &symmetries {
+            Ok(Some(match &symmetries {
                 Some(symmetries) => cnf::with_symmetries(cnf, symmetries)?,
                 None => cnf,
-            })
+            }))
         };
         let pairs = || -> Result<Option<Vec<(u32, u32)>>, IntersectError> {
             let (points, columns) = (points.values(), points.columns());
@@ -1399,24 +1469,23 @@ impl<'g> Formula<'g> {
             if interrupted() {
                 return Ok(None);
             }
-            constrain(cnf).map(Some)
+            constrain(cnf)
         };
         let formula = match settings.effective_mode() {
             Mode::Auto | Mode::Serial => full()?.map(Self::Serial),
             // Enumerated like the serial formula: blocking clauses name the
             // simplex prefix only.
             Mode::Compact => {
-                let central = central()?;
-                if interrupted() {
+                let Some(central) = central()? else {
                     return Ok(None);
-                }
+                };
                 if settings.restricts_to_flag() || symmetries.is_some() {
                     let cnf = cnf::compact(count, geometry.faces(), &central)?;
                     drop(central);
                     if interrupted() {
                         return Ok(None);
                     }
-                    Some(Self::Serial(constrain(cnf)?))
+                    constrain(cnf)?.map(Self::Serial)
                 } else {
                     let central = Cow::Owned(central);
                     Some(Self::Compact(Compact::new(
@@ -1427,22 +1496,18 @@ impl<'g> Formula<'g> {
                 }
             }
             Mode::Split => match full()? {
-                Some(cnf) if !interrupted() => Some(Self::Split(cnf, central()?)),
-                _ => None,
+                Some(cnf) => central()?.map(|central| Self::Split(cnf, central)),
+                None => None,
             },
             Mode::Incremental => {
-                let central = central()?;
-                if interrupted() {
+                let Some(central) = central()? else {
                     return Ok(None);
-                }
+                };
                 let cnf = cnf::reduced(count, geometry.faces(), &central)?;
                 if interrupted() {
                     return Ok(None);
                 }
-                Some(Self::Incremental(
-                    constrain(cnf)?,
-                    settings.intersection_backend,
-                ))
+                constrain(cnf)?.map(|cnf| Self::Incremental(cnf, settings.intersection_backend))
             }
         };
         // Solving starts right after; a stop now saves the solver setup.
@@ -1621,7 +1686,8 @@ impl<C: Classify> Classify for Visited<'_, '_, C> {
                 regular: answer.regular,
                 flag: answer.flag.or(self.flag_restricted.then_some(true)),
             };
-            if (self.visitor.visit)(&candidate).is_break() {
+            // The visitor's own regularity checks have no deadline.
+            if unlimited(|| (self.visitor.visit)(&candidate)).is_break() {
                 self.stopped.store(true, Ordering::SeqCst);
                 self.cancel.cancel();
             }

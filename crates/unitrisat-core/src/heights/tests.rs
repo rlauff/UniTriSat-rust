@@ -36,10 +36,30 @@ fn finds_and_certifies() {
 
 #[test]
 fn excess_zero_alone_is_refused() {
-    // An empty tetrahedron of volume 2: every fibre has one element.
-    let (points, facets) = polytope(&matrix(3, &[0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 2]));
-    assert!(candidate(&points, 10, 1, &mut || false).is_some());
-    assert_eq!(search(&points, &facets, 1000, 1, &mut || false), None);
+    // Empty tetrahedra of volume 2 and 3, where every fibre has one element,
+    // and a polytope of dimension 5: no unimodular triangulation, but excess 0.
+    for vertices in [
+        matrix(3, &[0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 2]),
+        matrix(3, &[0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 3]),
+        matrix(
+            5,
+            &[
+                0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0,
+                1, 0, 0, 0, 0, 0, 1, 0, 2, -1, 1, 1,
+            ],
+        ),
+    ] {
+        let (points, facets) = polytope(&vertices);
+        for start in [Start::Norm, Start::Forms] {
+            let mut session = Session::new(&points, &facets, start, 1);
+            assert_eq!(session.advance(1000, &mut || false), None);
+            let engine = session.engine.as_ref().unwrap();
+            assert!(engine.solved());
+            assert!(session.is_over() && session.refused == REFUSALS);
+            let refused = certify(&points, &facets, &engine.heights, &mut || false);
+            assert_eq!(refused, None);
+        }
+    }
 }
 
 #[test]
@@ -48,6 +68,11 @@ fn certificate_refuses_ties_and_missing_faces() {
     assert_eq!(certify(&points, &facets, &[0; 4], &mut || false), None);
     assert!(certify(&points, &facets, &[0, 0, 0, 1], &mut || false).is_some());
     assert_eq!(certify(&points, &facets, &[0, 0, 0], &mut || false), None);
+    // The boundary must lie on the facets, so that nothing is left uncovered.
+    assert_eq!(
+        certify(&points, &facets[1..], &[0, 0, 0, 1], &mut || false),
+        None
+    );
     // A stop is no answer.
     let stopped = certify(&points, &facets, &[0, 0, 0, 1], &mut || true);
     assert_eq!(stopped, None);
@@ -95,7 +120,7 @@ fn updates_agree_with_a_fresh_start() {
     let mut random = Random(7);
     let mut engine = Engine::new(&points, &mut || false).unwrap();
     let mut fresh = Engine::new(&points, &mut || false).unwrap();
-    engine.reset(&start(&points, &mut random).unwrap());
+    engine.reset(&start(&points, Start::Forms, &mut random).unwrap());
     for _ in 0..300 {
         let support = engine.support(&mut random);
         for &p in &support {
@@ -121,5 +146,31 @@ fn updates_agree_with_a_fresh_start() {
         assert_eq!(engine.adjacent, fresh.adjacent);
         assert_eq!(engine.standard, fresh.standard);
         assert_eq!((engine.score(), engine.hash), (fresh.score(), fresh.hash));
+    }
+}
+
+#[test]
+fn an_interrupted_session_makes_the_same_search() {
+    let (points, facets) = polytope(&families::scaled_simplex(4, 3).unwrap());
+    for start in [Start::Norm, Start::Forms] {
+        for seed in 0..3 {
+            let mut session = Session::new(&points, &facets, start, seed);
+            let whole = session.advance(1_000_000, &mut || false);
+            assert!(whole.is_some() && session.is_over());
+            // Stopped at every poll in turn, also in the certificate.
+            let mut session = Session::new(&points, &facets, start, seed);
+            let (mut found, mut calls) = (None, 0u64);
+            while found.is_none() {
+                assert!(!session.is_over());
+                let mut polls = 0;
+                calls += 1;
+                found = session.advance(1_000_000, &mut || {
+                    polls += 1;
+                    polls > 1 + calls / 4
+                });
+            }
+            assert!(calls > 1);
+            assert_eq!(found, whole);
+        }
     }
 }

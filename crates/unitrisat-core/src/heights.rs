@@ -74,6 +74,8 @@ const PENALTY_PERIOD: u64 = 8;
 const HOT_AGE: usize = 24;
 /// Graphs remembered as visited.
 const TABU: usize = 50_000;
+/// Refusals of the certificate before a search gives up.
+const REFUSALS: usize = 3;
 /// Weight of an empty fibre and of an unused point against one of excess.
 const MISSING: i64 = 4;
 
@@ -101,7 +103,7 @@ pub struct Found {
 /// most `rays` rays and until `stop` returns true.
 ///
 /// `None` means only that none was found: the limits were reached, the input
-/// is too large, or the certificate refused the first heights of excess 0.
+/// is too large, or the certificate refused heights of excess 0 too often.
 pub fn search(
     points: &Matrix,
     facets: &[Facet],
@@ -109,8 +111,117 @@ pub fn search(
     seed: u64,
     stop: &mut dyn FnMut() -> bool,
 ) -> Option<Found> {
-    let heights = candidate(points, rays, seed, stop)?;
-    certify(points, facets, &heights, stop)
+    Session::new(points, facets, Start::Norm, seed).advance(rays, stop)
+}
+
+/// The heights where a search starts, and starts again when it is stuck.
+/// Every start adds a small random perturbation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Start {
+    /// The squared norm.
+    Norm,
+    /// The squared norm plus random positive semidefinite forms, new ones for
+    /// every start: better for some polytopes, worse for most.
+    Forms,
+}
+
+/// A search that can be interrupted and go on.
+#[derive(Debug)]
+pub struct Session<'a> {
+    points: &'a Matrix,
+    facets: &'a [Facet],
+    start: Start,
+    random: Random,
+    engine: Option<Engine>,
+    /// The state since the last fresh start; `None` if one is due.
+    descent: Option<Descent>,
+    /// How often [`certify`] refused heights of excess 0.
+    refused: usize,
+    over: bool,
+}
+
+impl<'a> Session<'a> {
+    /// A search with the arguments of [`search`].
+    pub fn new(points: &'a Matrix, facets: &'a [Facet], start: Start, seed: u64) -> Self {
+        let n = points.rows();
+        Self {
+            points,
+            facets,
+            start,
+            random: Random(mix(seed)),
+            engine: None,
+            descent: None,
+            refused: 0,
+            over: n == 0 || points.columns() == 0 || n > MOST_POINTS,
+        }
+    }
+
+    /// Whether further calls of [`Session::advance`] are useless: the input
+    /// is too large, a triangulation was found, or [`certify`] refused heights
+    /// of excess 0 several times, as it does if the polytope has no
+    /// unimodular triangulation.
+    pub fn is_over(&self) -> bool {
+        self.over
+    }
+
+    /// Goes on along at most `rays` rays and until `stop` returns true. The
+    /// tables of the first call and the certificate have to fit into one call.
+    pub fn advance(&mut self, mut rays: u64, stop: &mut dyn FnMut() -> bool) -> Option<Found> {
+        if self.over {
+            return None;
+        }
+        let mut stopped = false;
+        let mut stop = || {
+            stopped = stopped || stop();
+            stopped
+        };
+        if self.engine.is_none() {
+            self.engine = Engine::new(self.points, &mut stop);
+        }
+        let Some(engine) = &mut self.engine else {
+            self.over = !stop();
+            return None;
+        };
+        loop {
+            let descent = match &mut self.descent {
+                Some(descent) => descent,
+                None => {
+                    for _ in 0..20 {
+                        let Some(heights) = start(self.points, self.start, &mut self.random) else {
+                            self.over = true;
+                            return None;
+                        };
+                        engine.reset(&heights);
+                        if engine.ties == 0 {
+                            break;
+                        }
+                    }
+                    self.descent.insert(Descent::new(engine))
+                }
+            };
+            match descend(engine, descent, &mut self.random, &mut rays, &mut stop) {
+                Pause::Limit => return None,
+                Pause::Stuck => {}
+                Pause::Solved => {
+                    let found = certify(self.points, self.facets, &engine.heights, &mut stop);
+                    if found.is_some() {
+                        self.over = true;
+                        return found;
+                    }
+                    if stop() {
+                        // Not refused, only interrupted: the next call tries again.
+                        return None;
+                    }
+                    self.refused += 1;
+                    if self.refused >= REFUSALS {
+                        self.over = true;
+                        return None;
+                    }
+                }
+            }
+            self.descent = None;
+        }
+    }
 }
 
 /// The triangulation that `heights` (one per point) induce, if it is
@@ -201,6 +312,7 @@ fn mix(x: u64) -> u64 {
     z ^ (z >> 31)
 }
 
+#[derive(Debug)]
 struct Random(u64);
 
 impl Random {
@@ -224,6 +336,7 @@ const NO_PAIR: u32 = u32::MAX;
 
 /// Heights with their minimum height graph and the numbers of standard
 /// multisets, kept up to date while heights change.
+#[derive(Debug)]
 struct Engine {
     n: usize,
     /// Words per row of `adjacent`.
@@ -584,20 +697,39 @@ fn ranges(points: &Matrix) -> Option<Vec<(i64, i64)>> {
         .collect()
 }
 
-/// The squared norm of every point, scaled and with a random perturbation.
-/// Coordinates count from the least one, which changes the norm by an affine
-/// function and so no comparison within a fibre.
-fn start(points: &Matrix, random: &mut Random) -> Option<Vec<i64>> {
+/// The start heights, scaled and with a random perturbation. Coordinates count
+/// from the least one, which changes a quadratic form by an affine function
+/// and so no comparison within a fibre.
+fn start(points: &Matrix, kind: Start, random: &mut Random) -> Option<Vec<i64>> {
     let ranges = ranges(points)?;
+    // Weighted squares of linear forms, besides the squared norm.
+    let forms: Vec<(i64, Vec<i64>)> = match kind {
+        Start::Norm => Vec::new(),
+        Start::Forms => (0..2 * points.columns())
+            .map(|_| {
+                let weight = 1 + random.below(8) as i64;
+                let form = ranges.iter().map(|_| random.below(3) as i64 - 1).collect();
+                (weight, form)
+            })
+            .collect(),
+    };
     points
         .iter_rows()
         .map(|point| {
-            let mut norm = 0i64;
+            let mut value = 0i64;
             for (&x, &(least, _)) in point.iter().zip(&ranges) {
                 let x = x.checked_sub(least)?;
-                norm = norm.checked_add(x.checked_mul(x)?)?;
+                value = value.checked_add(x.checked_mul(x)?)?;
             }
-            let height = norm.checked_mul(1 << 22)?;
+            for (weight, form) in &forms {
+                let mut sum = 0i64;
+                for ((&x, &(least, _)), &c) in point.iter().zip(&ranges).zip(form) {
+                    sum = sum.checked_add(x.checked_sub(least)?.checked_mul(c)?)?;
+                }
+                let square = sum.checked_mul(sum)?.checked_mul(*weight)?;
+                value = value.checked_add(square)?;
+            }
+            let height = value.checked_mul(1 << 22)?;
             let height = height.checked_add(random.below(1 << 20) as i64)?;
             (height < START_LIMIT).then_some(height)
         })
@@ -611,58 +743,71 @@ struct Move {
     step: i64,
 }
 
-/// Heights of excess 0 without ties, not yet certified.
-fn candidate(
-    points: &Matrix,
-    rays: u64,
-    seed: u64,
-    stop: &mut dyn FnMut() -> bool,
-) -> Option<Vec<i64>> {
-    let n = points.rows();
-    if n == 0 || points.columns() == 0 || n > MOST_POINTS {
-        return None;
-    }
-    let mut engine = Engine::new(points, stop)?;
-    let mut random = Random(mix(seed));
-    let mut left = rays;
-    loop {
-        for _ in 0..20 {
-            engine.reset(&start(points, &mut random)?);
-            if engine.ties == 0 {
-                break;
-            }
-        }
-        if descend(&mut engine, &mut random, &mut left, stop)? {
-            return Some(engine.heights);
+/// The state of [`descend`] besides the engine.
+#[derive(Debug)]
+struct Descent {
+    /// The best score of the heights `best_heights`.
+    best: i64,
+    best_heights: Vec<i64>,
+    /// Hashes of the last graphs, also in the order of the visits.
+    visited: HashSet<u64>,
+    order: VecDeque<u64>,
+    /// Moves since the last new best.
+    stall: usize,
+    /// Rounds without a new best, and whether this one had any.
+    idle: usize,
+    gained: bool,
+    /// Moves since the list of multisets in excess was made.
+    age: usize,
+    moves: u64,
+}
+
+impl Descent {
+    fn new(engine: &Engine) -> Self {
+        Self {
+            best: engine.score(),
+            best_heights: engine.heights.clone(),
+            visited: HashSet::new(),
+            order: VecDeque::new(),
+            stall: 0,
+            idle: 0,
+            gained: false,
+            age: 0,
+            moves: 0,
         }
     }
 }
 
-/// Searches from the heights of the engine: true at excess 0, false if a
-/// fresh start is due, `None` when out of rays or stopped.
+/// Why [`descend`] returned.
+#[derive(Debug, PartialEq, Eq)]
+enum Pause {
+    /// The heights have excess 0 and no ties; they are not certified.
+    Solved,
+    /// A fresh start is due.
+    Stuck,
+    /// Out of rays or stopped; the search can go on.
+    Limit,
+}
+
+/// Searches from the heights of the engine.
 fn descend(
     engine: &mut Engine,
+    at: &mut Descent,
     random: &mut Random,
     rays: &mut u64,
     stop: &mut dyn FnMut() -> bool,
-) -> Option<bool> {
-    let mut best = engine.score();
-    let mut best_heights = engine.heights.clone();
-    let mut visited: HashSet<u64> = HashSet::new();
-    let mut order: VecDeque<u64> = VecDeque::new();
-    let (mut stall, mut idle, mut age, mut moves) = (0usize, 0usize, 0usize, 0u64);
-    let mut gained = false;
-    while idle < ROUNDS {
+) -> Pause {
+    while at.idle < ROUNDS {
         if engine.solved() {
-            return Some(true);
+            return Pause::Solved;
         }
         if *rays == 0 || stop() {
-            return None;
+            return Pause::Limit;
         }
-        moves += 1;
-        if age >= HOT_AGE || engine.hot.is_empty() {
+        at.moves += 1;
+        if at.age >= HOT_AGE || engine.hot.is_empty() {
             engine.list_hot();
-            age = 0;
+            at.age = 0;
         }
         let energy = engine.energy();
         let mut choice: Option<Move> = None;
@@ -689,8 +834,8 @@ fn descend(
                 engine.go(&support, step);
                 total += step;
                 if engine.ties != 0
-                    || engine.score() > best + ALLOWANCE
-                    || visited.contains(&engine.hash)
+                    || engine.score() > at.best + ALLOWANCE
+                    || at.visited.contains(&engine.hash)
                 {
                     continue;
                 }
@@ -728,39 +873,39 @@ fn descend(
             }
         }
         let moved = improved || choice.is_some();
-        age += usize::from(moved);
-        if !moved || moves % PENALTY_PERIOD == 0 {
+        at.age += usize::from(moved);
+        if !moved || at.moves.is_multiple_of(PENALTY_PERIOD) {
             engine.penalize();
         }
-        if visited.insert(engine.hash) {
-            order.push_back(engine.hash);
-            if order.len() > TABU
-                && let Some(oldest) = order.pop_front()
+        if at.visited.insert(engine.hash) {
+            at.order.push_back(engine.hash);
+            if at.order.len() > TABU
+                && let Some(oldest) = at.order.pop_front()
             {
-                visited.remove(&oldest);
+                at.visited.remove(&oldest);
             }
         }
         if engine.heights.iter().any(|h| h.abs() > HEIGHT_LIMIT) {
-            return Some(false);
+            return Pause::Stuck;
         }
-        if engine.score() < best && engine.ties == 0 {
-            best = engine.score();
-            best_heights.copy_from_slice(&engine.heights);
-            stall = 0;
-            gained = true;
+        if engine.score() < at.best && engine.ties == 0 {
+            at.best = engine.score();
+            at.best_heights.copy_from_slice(&engine.heights);
+            at.stall = 0;
+            at.gained = true;
         } else {
-            stall += 1;
+            at.stall += 1;
         }
-        if stall > STALL {
-            engine.reset(&best_heights);
-            visited.clear();
-            order.clear();
-            stall = 0;
-            idle = if gained { 0 } else { idle + 1 };
-            gained = false;
+        if at.stall > STALL {
+            engine.reset(&at.best_heights);
+            at.visited.clear();
+            at.order.clear();
+            at.stall = 0;
+            at.idle = if at.gained { 0 } else { at.idle + 1 };
+            at.gained = false;
         }
     }
-    Some(false)
+    Pause::Stuck
 }
 
 #[cfg(test)]

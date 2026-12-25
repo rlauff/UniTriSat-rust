@@ -8,6 +8,7 @@ mod legacy_tests;
 /// Test-only instrumentation: what the pipeline built on this thread.
 pub(super) mod instrument {
     use std::cell::{Cell, RefCell};
+    use std::time::Duration;
     use unitrisat_core::enumerate::Keep;
 
     thread_local! {
@@ -15,6 +16,7 @@ pub(super) mod instrument {
         static REGULARITY: Cell<usize> = const { Cell::new(0) };
         static SMALL: Cell<Option<bool>> = const { Cell::new(None) };
         static FRONTS: Cell<Option<usize>> = const { Cell::new(None) };
+        static TURNS: Cell<Option<Duration>> = const { Cell::new(None) };
     }
 
     /// Replaces the start of every ladder on this thread until the guard is
@@ -32,6 +34,25 @@ pub(super) mod instrument {
             SMALL.set(None);
             FRONTS.set(None);
         }
+    }
+
+    /// Lets the direct searches of this thread find nothing until the guard is
+    /// dropped, and makes this the first turn of the ladder.
+    pub(crate) fn turns(first: Duration) -> TurnsGuard {
+        TURNS.set(Some(first));
+        TurnsGuard
+    }
+
+    pub(crate) struct TurnsGuard;
+
+    impl Drop for TurnsGuard {
+        fn drop(&mut self) {
+            TURNS.set(None);
+        }
+    }
+
+    pub(crate) fn first_turn() -> Option<Duration> {
+        TURNS.get()
     }
 
     pub(crate) fn small(small: bool) -> bool {

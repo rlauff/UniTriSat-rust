@@ -41,12 +41,15 @@ git; binary `unitrisat`). This is a Rust port of the Julia package
   arXiv 2612.09770), whose results are certified exactly, and for up to 100
   lattice points a SAT search over the edges (fibres after Corey and Payne and
   after De Loera, Ferroni, Morales and Rambau, arXiv 2606.11014), which can
-  also show that there is no such triangulation. If they have no answer, the
-  search goes on as before. They are not used with `--max-solutions` or
+  also show that there is no such triangulation. If they have no early answer,
+  they take growing turns with the search described above. They are not used with `--max-solutions` or
   `--max-regularity-tests`.
 - `Report::heights`: integer heights that induce a triangulation built
   directly, which prove that it is regular.
-- Timeouts and stop requests also end the listing of simplices.
+- Timeouts and stop requests also end the listing of simplices, the construction
+  of the central simplices and of the `--flag-sat` clauses, and exact linear
+  programs of the regularity test (`unitrisat_cdd::limited`), each of which
+  could run on for minutes.
 - Exact checks for regularity (`--regular`, exact linear programming with
   cddlib and GMP rationals) and flagness (`--flag`); quadratic (regular and
   flag) triangulations by combining them.

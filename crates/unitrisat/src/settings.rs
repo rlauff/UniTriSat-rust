@@ -211,13 +211,18 @@ pub struct Settings {
     ///    triangulation, which is verified exactly (up to 500 lattice points,
     ///    two attempts of at most a second each). The other is a SAT search over the edges with
     ///    [`Solver::Cadical`], whatever `solver` says (up to 100 lattice
-    ///    points, about 30 seconds). It can also show that there is no
+    ///    points). It can also show that there is no
     ///    target; the search is then
     ///    [`Complete`](crate::Outcome::Complete) without any candidate set.
-    ///    They are given at most half of `timeout`; the setup of the second
-    ///    one (milliseconds at this size) is not interrupted.
-    /// 2. If the polytope has so few lattice points that at most 10,000 sets
-    ///    of `dimension + 1` points exist, all simplices at once.
+    ///    They get up to about 30 seconds (1 second for larger point sets),
+    ///    but at most half of `timeout`; the setup of the second one
+    ///    (milliseconds at this size) is not interrupted. After that they take
+    ///    turns with the following steps, each turn four times as long as the
+    ///    last. A step that is interrupted for a turn starts again with the
+    ///    same simplices.
+    /// 2. If the polytope is a segment, or has so few lattice points that at
+    ///    most 10,000 sets of `dimension + 1` points exist, all simplices at
+    ///    once.
     /// 3. Up to four regular unimodular triangulations, each built directly
     ///    from random heights and verified exactly. One of them is a target
     ///    unless a flag option is set and it is not flag. Many polytopes,

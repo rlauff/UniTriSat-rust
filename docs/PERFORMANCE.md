@@ -377,21 +377,26 @@ without `--mode` starts with two searches that list no simplices:
 
 - A height search for quadratic triangulations, after D. Corey and S. Payne,
   "Quadratic triangulations of smooth reflexive polytopes" (arXiv 2612.09770).
-  It has two attempts, before and after a first quarter of a second of the
-  other search: 2,000 and 100,000 rays, each at most 1 second. A result counts only after an exact
-  check from its heights: a unimodular triangulation, regular, flag. It never
-  shows that there is none.
+  It starts from the squared norm of the points or from that plus random
+  quadratic forms, in alternation. A result counts only after an exact check
+  from its heights: a unimodular triangulation, regular, flag. It never shows
+  that there is none.
 - For up to 100 lattice points, a SAT search over the edges, with exactly one
   pair per sum of two points and one clique per sum of three, exact height
   conflicts and symmetry breaking. The view through these sums is that of Corey
   and Payne and of J. A. De Loera, L. Ferroni, A. H. Morales and J. Rambau
-  (arXiv 2606.11014). Its "none" is complete for the requested type. It stops
-  after about 30 seconds.
+  (arXiv 2606.11014). Its "none" is complete for the requested type.
 
-Together they are given at most half of `--timeout`. If neither has an answer, the
-search goes on with the candidate sets of `--short-first`. Polytopes
-with more than 100 points and no quadratic triangulation lose one to
-two seconds in this way, smaller ones up to half a minute.
+They start with one second for the heights and, up to 100 points, 30 seconds for
+the SAT search, but at most half of `--timeout`. Then they alternate with the
+candidate sets of `--short-first`: these get turns of 2 seconds (30 seconds up to
+100 points), 4 times that, and so on; the heights get 4 times the last
+turn (up to 100 points, both searches together get the last turn once more). All
+keep their state between turns, except that an interrupted SAT search in a candidate
+set starts again. So an answer of either side is delayed by a bounded factor
+instead of being lost at a fixed limit. By this schedule a candidate-set search
+that needs a long time takes up to about 8 times as long above 100 points and
+about 4 times up to 100, plus the start; no measured input came near that.
 
 EPYC 7302, one thread, limit 300 s, PicoSAT, wall time of the whole program,
 "before" being the build without these two searches. The 48 held-out inputs (11
@@ -402,20 +407,30 @@ small inputs must not skip them; each ran in three vertex orders.
 
 | Options | Inputs | Answered runs, new | Answered runs, before | Sum of medians, new | Sum of medians, before | Slowest run, new |
 | --- | --- | --- | --- | --- | --- | --- |
-| `--regular --flag` | 48 | 144 of 144 | 109 of 120 | 2.2 s | 2179 s | 0.53 s |
-| `--flag` | 48 | 144 of 144 | 105 of 125 | 2.2 s | 2036 s | 0.53 s |
-| `--flag-sat` | 48 | 144 of 144 | 128 of 128 | 2.2 s | 107 s | 0.54 s |
+| `--regular --flag` | 48 | 144 of 144 | 109 of 120 | 2.4 s | 2179 s | 0.48 s |
+| `--flag` | 48 | 144 of 144 | 105 of 125 | 2.3 s | 2036 s | 0.46 s |
+| `--flag-sat` | 48 | 144 of 144 | 128 of 128 | 2.5 s | 107 s | 0.46 s |
 | `--regular` (unchanged) | 10 | 30 of 30 | 26 of 26 | 0.4 s | 0.7 s | 0.26 s |
 | none (unchanged) | 10 | 30 of 30 | 26 of 26 | 0.2 s | 0.3 s | 0.04 s |
 
 Runs without an answer count as 300 s, so the sums before are lower bounds;
 some runs of the old build were not made. No pair of answers disagreed, and
 every triangulation passed a separate check (for the flag options also of
-flagness). The largest loss of a median is 0.19 s.
+flagness). The largest loss of a median
+was 0.19 s in an earlier run of the same comparison.
 
 The Fano matroid polytope (28 points, dimension 6) has no quadratic
-triangulation (De Loera et al.): `--regular --flag` says so in 5.6–6.9 s over
+triangulation (De Loera et al.): `--regular --flag` says so in 5.7–7.5 s over
 three orders of vertices and coordinates; before, it had no answer after 300 s.
 A flag triangulation takes 0.1–1.7 s. Two 5-dimensional facets with 150 and 152
-points stay without an answer in 300 s, as before, except for one of six runs
-(0.6 s): the height search needs more than its second there.
+points, each in three orders, have a quadratic triangulation after 0.3–9.6 s;
+with a fixed limit of one second for the heights, five of the six runs had no
+answer in 300 s. With `--flag-sat` the turns can also cost time there: 5.4
+instead of 0.7 s in the worst of four runs.
+
+Two 6-dimensional polytopes (`--flag`, `--flag-sat`, `--regular --flag`) and three
+matroid polytopes with 8 elements (`--regular --flag`; two of them run out of 14 GB)
+stay without an answer in 300 s, with the turns as without. On the
+facets, the 6-dimensional inputs and two of the matroid polytopes, `--timeout`
+5, 30 and 300 now ends the program at most 0.5, 0.5 and 1.2 s late; before, some
+runs went on for more than 100 s.

@@ -44,6 +44,12 @@ git; binary `unitrisat`). This is a Rust port of the Julia package
   also show that there is no such triangulation. If they have no early answer,
   they take growing turns with the search described above. They are not used with `--max-solutions` or
   `--max-regularity-tests`.
+- The final summary of a first-solution search for flag or quadratic
+  triangulations, in any mode, says "No unimodular flag triangulation" or "No
+  quadratic triangulation", since such a search need not have looked at the
+  others. Without `--mode`, a search for the first quadratic triangulation tests
+  only flag triangulations for regularity, so its number of regular ones is a
+  lower bound.
 - `Report::heights`: integer heights that induce a triangulation built
   directly, which prove that it is regular.
 - Timeouts and stop requests also end the listing of simplices, the construction

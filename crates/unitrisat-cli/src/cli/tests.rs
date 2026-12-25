@@ -833,7 +833,10 @@ fn flag_sat_regularity_omits_regular_count_without_a_warning() {
             assert_eq!(&row[1..4], &["ok", "1", "1"]);
         }
     }
-    let (_, out, err) = run(&input, &["--regular", "--flag", "--terminal-output=final"]);
+    let (_, out, err) = run(
+        &input,
+        &["--all", "--regular", "--flag", "--terminal-output=final"],
+    );
     assert!(err.is_empty());
     assert!(out.contains("Regularly Triangulatable:"));
 }
@@ -952,6 +955,37 @@ fn exhausted_unimodular_search_does_not_claim_absence_of_other_triangulations() 
         };
         assert_eq!(summary_value(&out, negative), Some("0"));
     }
+}
+
+#[test]
+fn a_direct_refutation_claims_no_more_than_it_shows() {
+    let tree = tempfile::tempdir().unwrap();
+    let input = tree.path().join("triangle");
+    // Its only unimodular triangulation is regular but not flag.
+    fs::write(&input, "[[0,0],[2,1],[1,2]]\n").unwrap();
+    for (options, label) in [
+        (&["--flag"][..], "No unimodular flag triangulation:"),
+        (&["--regular", "--flag"], "No quadratic triangulation:"),
+        (&["--flag-sat"], "No unimodular flag triangulation:"),
+        (
+            &["--regular", "--flag-sat"],
+            "No unimodular flag triangulation:",
+        ),
+    ] {
+        let (result, out, err) = run(&input, &[options, &["--terminal-output=final"]].concat());
+        assert!(result.is_ok() && err.is_empty(), "{err}");
+        assert_eq!(summary_value(&out, label), Some("1"), "{out}");
+        for claim in ["No unimodular triangulation:", "Triangulatable:"] {
+            assert_eq!(summary_value(&out, claim), None, "{out}");
+        }
+        assert_eq!(summary_value(&out, "Unknown / incomplete:"), None);
+    }
+    let (_, out, _) = run(&input, &["--flag", "--all", "--terminal-output=final"]);
+    assert_eq!(summary_value(&out, "Triangulatable:"), Some("1"));
+    assert_eq!(
+        summary_value(&out, "No unimodular triangulation:"),
+        Some("0")
+    );
 }
 
 #[test]

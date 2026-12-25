@@ -23,6 +23,33 @@ pub struct TerminalOutput {
     pub final_summary: bool,
 }
 
+/// What a finished row without targets shows to be absent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Negative {
+    /// Any triangulation.
+    Any,
+    /// Flag ones; there may be others.
+    Flag,
+    /// Regular flag ones; there may be others, also flag ones.
+    Quadratic,
+}
+
+/// A search for the first flag or quadratic triangulation may show that there
+/// is none without having seen, or excluded, any other triangulation.
+fn negative(settings: &Settings) -> Negative {
+    if settings.restricts_to_flag() {
+        Negative::Flag
+    } else if settings.checks_flag() && settings.goal == Goal::First {
+        if settings.regular {
+            Negative::Quadratic
+        } else {
+            Negative::Flag
+        }
+    } else {
+        Negative::Any
+    }
+}
+
 impl TerminalOutput {
     /// Parse all, none, or a comma-separated list of section names.
     pub fn parse(text: &str) -> Result<Self, String> {
@@ -348,10 +375,10 @@ impl Reporter {
     }
 
     pub(crate) fn row(&mut self, row: &Row) {
-        let no_requested_triangulation = if self.settings.restricts_to_flag() {
-            row.flag == 0
-        } else {
-            row.triangulations == 0
+        let no_requested_triangulation = match negative(&self.settings) {
+            Negative::Any => row.triangulations == 0,
+            Negative::Flag => row.flag == 0,
+            Negative::Quadratic => row.quadratic == 0,
         };
         if row.status == Status::Ok && no_requested_triangulation {
             self.no_triangulation = self.no_triangulation.saturating_add(1);
@@ -398,14 +425,19 @@ impl Reporter {
 
     fn counts(&self, text: &mut String) {
         let t = self.tally;
-        let negative_label = match (self.settings.restricts_to_flag(), self.settings.simplices) {
-            (true, Simplices::Unimodular) => "No unimodular flag triangulation:",
-            (true, _) => "No flag triangulation:",
-            (false, Simplices::Unimodular) => "No unimodular triangulation:",
-            (false, _) => "Non-Triangulatable:",
+        let negative = negative(&self.settings);
+        let negative_label = match (negative, self.settings.simplices) {
+            (Negative::Quadratic, Simplices::Unimodular) => "No quadratic triangulation:",
+            (Negative::Quadratic, _) => "No regular flag triangulation:",
+            (Negative::Flag, Simplices::Unimodular) => "No unimodular flag triangulation:",
+            (Negative::Flag, _) => "No flag triangulation:",
+            (Negative::Any, Simplices::Unimodular) => "No unimodular triangulation:",
+            (Negative::Any, _) => "Non-Triangulatable:",
         };
+        // Lines that the search for a first target only bounds from below.
+        let general = negative == Negative::Any;
         let width = negative_label.len().saturating_add(1).max(30);
-        if !self.settings.restricts_to_flag() {
+        if general {
             let _ = writeln!(
                 text,
                 "{:<width$}{}",
@@ -413,7 +445,7 @@ impl Reporter {
                 self.number(t.triangulatable, true)
             );
         }
-        if self.settings.regular && !self.settings.restricts_to_flag() {
+        if self.settings.regular && general {
             let _ = writeln!(
                 text,
                 "{:<width$}{}",
@@ -421,7 +453,9 @@ impl Reporter {
                 self.number(t.regular, true)
             );
         }
-        if self.settings.checks_flag() || self.settings.restricts_to_flag() {
+        if (self.settings.checks_flag() || self.settings.restricts_to_flag())
+            && (negative != Negative::Quadratic || self.settings.restricts_to_flag())
+        {
             let _ = writeln!(
                 text,
                 "{:<width$}{}",
@@ -448,10 +482,10 @@ impl Reporter {
         if t.historical > 0 {
             let _ = writeln!(text, "{:<width$}{}", "Other-request results:", t.historical);
         }
-        let known = if self.settings.restricts_to_flag() {
-            t.flag
-        } else {
-            t.triangulatable
+        let known = match negative {
+            Negative::Any => t.triangulatable,
+            Negative::Flag => t.flag,
+            Negative::Quadratic => t.quadratic,
         };
         let unknown = t
             .polytopes

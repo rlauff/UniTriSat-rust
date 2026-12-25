@@ -92,7 +92,7 @@ impl Cli {
             .as_deref()
             .is_some_and(|p| crate::resume::is_checkpoint(p).unwrap_or(false));
         if !snapshot {
-            let settings = cli.search.settings(ModeArg::Serial, Solver::Picosat);
+            let settings = cli.search.settings(ModeArg::Auto, Solver::Picosat);
             settings.validate().map_err(|error| {
                 clap::Error::raw(
                     clap::error::ErrorKind::ArgumentConflict,
@@ -125,11 +125,11 @@ impl Cli {
         saved: Option<Settings>,
         mut runtime: RuntimeOptions,
     ) -> Result<(Settings, RuntimeOptions), ResumeError> {
-        let values = self.search.settings(ModeArg::Serial, Solver::Picosat);
+        let values = self.search.settings(ModeArg::Auto, Solver::Picosat);
         let baseline = self
             .parsed_search
             .as_ref()
-            .map(|s| s.settings(ModeArg::Serial, Solver::Picosat))
+            .map(|s| s.settings(ModeArg::Auto, Solver::Picosat))
             .unwrap_or_default();
         let mut settings = saved.unwrap_or(values);
         macro_rules! override_field {
@@ -150,6 +150,7 @@ impl Cli {
         override_field!("flag_sat", flag_sat);
         override_field!("flag_carrier", flag_carrier);
         override_field!("break_symmetries", break_symmetries);
+        override_field!("short_first", short_first);
         override_field!("max_solutions", max_solutions);
         override_field!("max_regularity_tests", max_regularity_tests);
         override_field!("timeout", timeout);
@@ -190,20 +191,26 @@ pub enum OutputFormat {
 /// help texts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, ValueEnum)]
 pub enum ModeArg {
+    /// Compact for the first triangulation, serial with --all.
+    Auto,
     /// One solver on the full formula.
     Serial,
     /// The full formula split by the central simplices over the threads.
     Split,
     /// One solver on a reduced formula; intersection clauses arrive while it solves.
     Incremental,
+    /// One solver on a formula linear in the simplices; fast for large polytopes.
+    Compact,
 }
 
 impl From<ModeArg> for Mode {
     fn from(mode: ModeArg) -> Self {
         match mode {
+            ModeArg::Auto => Self::Auto,
             ModeArg::Serial => Self::Serial,
             ModeArg::Split => Self::Split,
             ModeArg::Incremental => Self::Incremental,
+            ModeArg::Compact => Self::Compact,
         }
     }
 }
@@ -234,7 +241,7 @@ pub enum Solver {
     Picosat,
     /// CaDiCaL.
     Cadical,
-    /// Kissat (first, unfiltered searches in serial or split mode).
+    /// Kissat (first, unfiltered searches in serial, split or compact mode).
     Kissat,
 }
 
@@ -280,7 +287,12 @@ pub struct SearchArgs {
     /// with --all. Candidate classification counts become observed lower bounds.
     #[arg(long, action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true", default_value_t = false, require_equals = true)]
     pub break_symmetries: bool,
-    /// Solving mode [default: serial].
+    /// Search the simplices with short edges first, then growing sets up to all
+    /// simplices; for large polytopes. Not with --all or
+    /// --simplices=nondegenerate.
+    #[arg(long, action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true", default_value_t = false, require_equals = true)]
+    pub short_first: bool,
+    /// Solving mode [default: auto].
     #[arg(long, value_enum)]
     pub mode: Option<ModeArg>,
     /// SAT solver [default: picosat].
@@ -328,6 +340,7 @@ impl SearchArgs {
             .with_flag_sat(self.flag_sat)
             .with_flag_carrier(self.flag_carrier)
             .with_break_symmetries(self.break_symmetries)
+            .with_short_first(self.short_first)
             .with_max_solutions(NonZeroU64::new(self.max_solutions))
             .with_max_regularity_tests(NonZeroU64::new(self.max_regularity_tests))
             .with_timeout(self.timeout.filter(|t| !t.is_zero()))
@@ -339,6 +352,12 @@ pub(crate) fn settings_message(error: &SettingsError) -> String {
     match error {
         SettingsError::CarrierRequiresUnimodular => "--flag-carrier requires --simplices=unimodular; use --flag or --flag-sat for other restrictions".into(),
         SettingsError::RegularLearnRequiresRegular => "--regular-learn requires --regular".into(),
+        SettingsError::ShortFirstRequiresFirst => {
+            "--short-first finds one triangulation; it cannot be combined with --all".into()
+        }
+        SettingsError::ShortFirstRequiresUnimodular => {
+            "--short-first requires --simplices=unimodular".into()
+        }
         SettingsError::KissatUnavailable => {
             "Kissat is unavailable on Windows; use PicoSAT or CaDiCaL".into()
         }

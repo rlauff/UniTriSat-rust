@@ -8,7 +8,7 @@ use unitrisat_core::{
     flag::FlagError,
     hull::HullError,
     intersect::IntersectError,
-    lattice::{CentralError, FacesError, PointsError, ProjectionError, SimplicesError},
+    lattice::{CentralError, FacesError, NearError, PointsError, ProjectionError, SimplicesError},
     quadratic::QuadraticError,
     regular::RegularError,
     solve::SolveError,
@@ -92,6 +92,8 @@ pub(crate) enum Inner {
     Points(#[from] PointsError),
     #[error("simplices")]
     Simplices(#[from] SimplicesError),
+    #[error("short simplices")]
+    Near(#[from] NearError),
     #[error("faces")]
     Faces(#[from] FacesError),
     #[error("intersections")]
@@ -200,6 +202,7 @@ impl std::error::Error for Error {
             Inner::Hull(error) => Some(error),
             Inner::Points(error) => Some(error),
             Inner::Simplices(error) => Some(error),
+            Inner::Near(error) => Some(error),
             Inner::Faces(error) => Some(error),
             Inner::Intersect(error) => Some(error),
             Inner::Cnf(error) => Some(error),
@@ -236,7 +239,8 @@ impl Inner {
             Self::Hull(HullError::NotFullDimensional) => Input,
             Self::Hull(HullError::Overflow) => Unsupported,
             Self::Points(PointsError::Overflow | PointsError::TooManyPoints) => Unsupported,
-            Self::Simplices(SimplicesError::TooManyPoints(_)) => Unsupported,
+            Self::Simplices(SimplicesError::TooManyPoints(_))
+            | Self::Near(NearError::Overflow | NearError::TooManyPoints(_)) => Unsupported,
             Self::Faces(FacesError::Overflow | FacesError::TooManyFaces(_)) => Unsupported,
             Self::Intersect(error) => intersect_kind(error),
             Self::Cnf(error) => cnf_kind(error),
@@ -307,6 +311,7 @@ fn search_kind<E: std::error::Error + 'static>(
 ) -> ErrorKind {
     match error {
         EnumerateError::Solve(error) => solve_kind(error),
+        EnumerateError::Formula(error) => cnf_kind(error),
         EnumerateError::Intersect(error) => intersect_kind(error),
         EnumerateError::Check(error) => check(error),
         _ => ErrorKind::Internal,

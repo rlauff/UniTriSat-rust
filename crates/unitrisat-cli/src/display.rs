@@ -223,11 +223,19 @@ impl Reporter {
                 .into(),
             ),
             ("Solver:", solver.into()),
-            ("Split Solving:", (s.mode == Mode::Split).to_string()),
+            (
+                "Split Solving:",
+                (s.effective_mode() == Mode::Split).to_string(),
+            ),
             (
                 "Incremental Solving:",
-                (s.mode == Mode::Incremental).to_string(),
+                (s.effective_mode() == Mode::Incremental).to_string(),
             ),
+            (
+                "Compact formula:",
+                (s.effective_mode() == Mode::Compact).to_string(),
+            ),
+            ("Short simplices first:", s.short_first.to_string()),
             ("Intersection backend selected:", backend.into()),
             ("Number of polytopes found:", self.total.to_string()),
             (
@@ -302,7 +310,7 @@ impl Reporter {
                 clauses_added,
                 interruptions,
             } => {
-                entering_search = self.settings.mode == Mode::Incremental
+                entering_search = self.settings.effective_mode() == Mode::Incremental
                     && (self.clauses_added != clauses_added || self.interruptions != interruptions);
                 self.incremental_available = true;
                 self.clauses_added = clauses_added;
@@ -496,7 +504,7 @@ impl Reporter {
             hms(elapsed),
             eta
         );
-        if self.settings.mode == Mode::Incremental && self.incremental_available {
+        if self.settings.effective_mode() == Mode::Incremental && self.incremental_available {
             let _ = writeln!(
                 text,
                 "{:<30}{}",
@@ -700,8 +708,8 @@ impl WorkerSnapshot {
 /// Preserve inline labels/order with a stable stage width and compact numeric columns.
 fn worker_rows(workers: &[WorkerSnapshot], count: usize, total: u64, settings: Settings) -> String {
     let has_class = workers.iter().any(|w| w.classification.is_some());
-    let has_incremental =
-        settings.mode == Mode::Incremental && workers.iter().any(|w| w.incremental.is_some());
+    let has_incremental = settings.effective_mode() == Mode::Incremental
+        && workers.iter().any(|w| w.incremental.is_some());
     let pending = |c: ClassificationCounts, regular: bool| {
         let (positive, negative) = if regular {
             (c.regular, c.non_regular)
@@ -957,7 +965,7 @@ impl ParallelReporter {
         text.push('\n');
         if report.settings.regular
             || report.settings.checks_flag()
-            || report.settings.mode == Mode::Incremental
+            || report.settings.effective_mode() == Mode::Incremental
         {
             text.push_str(
                 "NR/NF: non-regular/non-flag; RP/FP: pending/untested; C: intersections; I: stops\n",

@@ -145,6 +145,10 @@
 //! - [`Settings::break_symmetries`] removes symmetric copies in
 //!   first-target searches. It preserves whether a target exists; counts are
 //!   lower bounds, not orbit counts.
+//! - [`Settings::short_first`] restricts the candidate simplices of a
+//!   first-target search. [`Outcome::Complete`] still means that no target
+//!   exists, since the last set has all simplices; the counts are those of
+//!   the last set searched.
 //!
 //! Errors are separate from incomplete results: [`Search::run`] returns
 //! `Err` only when a stage fails (see [`ErrorKind`]); stopping early is
@@ -159,19 +163,24 @@
 //! |---|---|
 //! | [`Solver::PicoSat`] (default) | Supports every option. |
 //! | [`Solver::Cadical`] | Supports every option. |
-//! | [`Solver::Kissat`] | First-target searches without `regular`, `flag` or `flag_carrier`, in serial or split mode: it cannot take clauses after its first solve. Not available on Windows. |
+//! | [`Solver::Kissat`] | First-target searches without `regular`, `flag` or `flag_carrier`, in serial, split or compact mode: it cannot take clauses after its first solve. Not available on Windows. |
 //!
 //! [`Settings::mode`] picks how the formula is solved:
 //!
 //! | [`Mode`] | How |
 //! |---|---|
-//! | [`Mode::Serial`] (default) | One solver on the full formula. |
+//! | [`Mode::Auto`] (default) | [`Mode::Compact`] for [`Goal::First`], [`Mode::Serial`] for [`Goal::All`]. |
+//! | [`Mode::Serial`] | One solver on the full formula. |
 //! | [`Mode::Split`] | The full formula, split by which simplex contains a fixed generic interior point: one solver per group of these simplices, on the rayon threads. |
 //! | [`Mode::Incremental`] | One solver on a reduced formula; intersection clauses are computed on the other threads and added while it solves. |
+//! | [`Mode::Compact`] | One solver on a formula linear in the number of simplices, with auxiliary variables and no intersection computation: much faster for finding a triangulation of a large polytope, usually fastest with [`Solver::Kissat`]. |
 //!
 //! [`Settings::flag_sat`] encodes flagness in the formula,
 //! [`Settings::flag_carrier`] adds carrier constraints and an exact flag
 //! check, and [`Settings::break_symmetries`] adds symmetry-breaking clauses.
+//! [`Settings::short_first`] searches growing sets of simplices with short
+//! edges instead of listing all simplices first, which can find a
+//! triangulation where the complete formula does not fit in memory.
 //! The background, measurements and trade-offs are documented on GitHub:
 //! [performance], [flag encoding], [carrier filtering], [symmetry breaking],
 //! [regularity learning] and [incremental solving].

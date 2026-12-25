@@ -20,6 +20,14 @@ git; binary `unitrisat`). This is a Rust port of the Julia package
   dimensions 2–10, or for triangulations into any full-dimensional simplices
   (`--simplices=nondegenerate`). First solution by default; `--all`
   enumerates all triangulations of the requested type.
+- `--mode=compact`: a formula linear in the number of simplices, without
+  intersection computation, for finding triangulations of large polytopes.
+  Without `--mode` (`Mode::Auto`), first-solution searches use it and `--all`
+  searches use serial mode, so the first triangulation returned can differ from
+  that of earlier versions. Runs resumed from a snapshot keep their saved mode.
+- `--short-first` (`Settings::short_first`): first-solution searches in growing
+  sets of simplices with short edges, without listing all simplices unless the
+  smaller sets have no solution.
 - Exact checks for regularity (`--regular`, exact linear programming with
   cddlib and GMP rationals) and flagness (`--flag`); quadratic (regular and
   flag) triangulations by combining them.

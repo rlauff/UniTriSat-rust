@@ -59,6 +59,8 @@ pub struct Geometry {
     faces: Faces,
     count: usize,
     kind: Simplices,
+    /// Whether `labels` has every simplex of `kind`.
+    complete: bool,
 }
 
 impl fmt::Debug for Geometry {
@@ -69,6 +71,7 @@ impl fmt::Debug for Geometry {
             .field("points", &self.projected.rows())
             .field("simplices", &self.count)
             .field("kind", &self.kind)
+            .field("has_all_simplices", &self.complete)
             .finish_non_exhaustive()
     }
 }
@@ -115,6 +118,18 @@ impl Geometry {
         kind: Simplices,
         observer: &mut impl FnMut(Progress),
     ) -> Result<Self, Inner> {
+        let mut geometry = Self::without_candidates::<PROGRESS>(vertices, kind, observer)?;
+        let labels = lattice::simplices(&geometry.projected, kind.to_core())?;
+        geometry.set_candidates::<PROGRESS>(labels, true, observer)?;
+        Ok(geometry)
+    }
+
+    /// The polytope and its lattice points, with no candidate simplex yet.
+    pub(crate) fn without_candidates<const PROGRESS: bool>(
+        vertices: &Matrix,
+        kind: Simplices,
+        observer: &mut impl FnMut(Progress),
+    ) -> Result<Self, Inner> {
         let projected = lattice::project_to_full_dimension(vertices)?;
         let full = projected.as_ref().unwrap_or(vertices);
         let facets = hull::facets(full)?;
@@ -124,16 +139,7 @@ impl Geometry {
                 count: points.rows(),
             });
         }
-        let labels = lattice::simplices(&points, kind.to_core())?;
-        let count = points
-            .columns()
-            .checked_add(1)
-            .and_then(|width| labels.len().checked_div(width))
-            .unwrap_or(0);
-        if PROGRESS {
-            observer(Progress::Simplices { count });
-        }
-        let faces = lattice::faces(&points, &facets, &labels)?;
+        let faces = lattice::faces(&points, &facets, &[])?;
         // Mapped points lie in the bounding box of the input vertices, so
         // they cannot overflow.
         let input = match &projected {
@@ -144,11 +150,41 @@ impl Geometry {
             projected: points,
             input,
             facets,
-            labels,
+            labels: Vec::new(),
             faces,
-            count,
+            count: 0,
             kind,
+            complete: false,
         })
+    }
+
+    /// Replaces the candidate simplices by the ones with these point labels;
+    /// `complete` if they are all of this kind.
+    pub(crate) fn set_candidates<const PROGRESS: bool>(
+        &mut self,
+        labels: Vec<u32>,
+        complete: bool,
+        observer: &mut impl FnMut(Progress),
+    ) -> Result<(), Inner> {
+        self.clear_candidates()?;
+        let count = labels.len().checked_div(self.width()).unwrap_or(0);
+        if PROGRESS {
+            observer(Progress::Simplices { count });
+        }
+        self.faces = lattice::faces(&self.projected, &self.facets, &labels)?;
+        self.labels = labels;
+        self.count = count;
+        self.complete = complete;
+        Ok(())
+    }
+
+    /// Removes and frees the candidate simplices.
+    pub(crate) fn clear_candidates(&mut self) -> Result<(), Inner> {
+        self.labels = Vec::new();
+        self.faces = lattice::faces(&self.projected, &self.facets, &[])?;
+        self.count = 0;
+        self.complete = false;
+        Ok(())
     }
 
     /// The affine dimension of the polytope: the number of columns of
@@ -231,7 +267,25 @@ impl Geometry {
         self.kind
     }
 
-    /// The number of candidate simplices.
+    /// Whether the candidate simplices are all simplices of
+    /// [`Self::simplices_kind`] in the polytope.
+    ///
+    /// Always `true` for a geometry from [`Geometry::new`]. `false` for the
+    /// geometry in the report of a [`Settings::short_first`] search that
+    /// ended with a restricted candidate set: that geometry resolves the
+    /// reported triangulations, but cannot be searched again
+    /// ([`SettingsError::PartialGeometry`]).
+    ///
+    /// [`Settings::short_first`]: crate::Settings::short_first
+    /// [`SettingsError::PartialGeometry`]: crate::SettingsError::PartialGeometry
+    #[must_use]
+    pub fn has_all_simplices(&self) -> bool {
+        self.complete
+    }
+
+    /// The number of candidate simplices. After a
+    /// [`Settings::short_first`](crate::Settings::short_first) search, that of
+    /// the last set searched, unless [`Self::has_all_simplices`].
     #[must_use]
     pub fn simplex_count(&self) -> usize {
         self.count
@@ -355,7 +409,6 @@ impl Geometry {
     }
 
     /// The hull facets in projected coordinates, as the core type.
-    #[cfg(feature = "unstable")]
     pub(crate) fn hull_facets(&self) -> &[Facet] {
         &self.facets
     }

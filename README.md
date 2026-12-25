@@ -70,7 +70,7 @@ Lines starting with `#` are comments. Prepare subsets or chunks as separate file
 ```
 
 The default searches for the first unimodular triangulation of each polytope,
-using CPU intersections, PicoSAT and serial solving. Live output shows worker
+using PicoSAT and a compact formula. Live output shows worker
 progress, counts, elapsed time and an estimated time remaining.
 
 ## Main options
@@ -83,8 +83,9 @@ progress, counts, elapsed time and an estimated time remaining.
 | `--flag-sat` | Encode flagness directly in SAT. With `--regular`, search for quadratic (regular and flag) triangulations. |
 | `--flag-carrier` | Add level-2/3 carrier SAT constraints and check every candidate for flagness exactly; unimodular only. See [carrier filtering](docs/FLAG_CARRIER.md). |
 | `--break-symmetries` | Prune symmetric candidates in first-target searches (ignored with `--all`); existence results are preserved, other counts become lower bounds. See [symmetry breaking](docs/SYMMETRY.md). |
+| `--short-first` | Search the simplices with short edges first, then growing sets up to all simplices; answers stay exact, but proving that there is none takes about twice as long. For the first triangulation of large polytopes; not with `--all` or `--simplices=nondegenerate`. |
 | `--regular-learn` | With `--regular`, learn clauses from nonregular candidates; optional and not always faster. |
-| `--mode=serial\|split\|incremental` | Solve the full formula, split one polytope's search, or add intersection clauses while solving. |
+| `--mode=auto\|serial\|split\|incremental\|compact` | Default `auto`: `compact` for the first triangulation, `serial` with `--all`. Solve the full formula, split one polytope's search, add intersection clauses while solving, or solve a compact formula (fastest for large polytopes, usually with `--solver=kissat`). |
 | `--solver=picosat\|cadical\|kissat` | Choose the SAT solver. |
 | `--parallel[=N]` | Process multiple polytopes concurrently; bare flag uses four workers. |
 | `--backend=cpu\|gpu` | Choose intersection computation; GPU requires the CUDA build below (alias `--intersection-backend`). |
@@ -95,7 +96,7 @@ progress, counts, elapsed time and an estimated time remaining.
 | `--print-triangulations` | Print every triangulation of the requested type that was found (the counted ones), as one JSON line per polytope. |
 | `--out=FILE` | Write the `--print-triangulations` lines to FILE instead of standard output; implies `--print-triangulations`. |
 
-Kissat supports first-solution serial/split searches, including `--flag-sat`,
+Kissat supports first-solution serial/split/compact searches, including `--flag-sat`,
 but rejects `--all`, `--mode=incremental`, `--regular`, `--flag` and
 `--flag-carrier`. Combining `--flag` and `--flag-sat` runs both checks and
 warns that the extra check is redundant.

@@ -6,6 +6,7 @@ use crate::{
     settings::{Goal, IntersectionBackend, Mode, Settings, SettingsError},
 };
 use std::{
+    borrow::Cow,
     fmt,
     ops::ControlFlow,
     panic::{self, AssertUnwindSafe},
@@ -16,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 use unitrisat_core::{
-    cnf::{self, Cnf},
+    cnf::{self, Clauses, Cnf, Compact},
     enumerate::{
         self, AnyTriangulation, Cancel, Classification, Classify, EnumerateError, Enumeration,
         Keep, Options,
@@ -29,8 +30,11 @@ use unitrisat_core::{
 };
 
 mod classification_progress;
+mod ladder;
 #[cfg(test)]
 mod tests;
+
+use ladder::{Candidates, Ladder};
 
 /// A configured search for triangulations of one polytope.
 ///
@@ -405,6 +409,11 @@ impl<'a> Search<'a> {
         {
             return Err(SettingsError::SimplicesMismatch.into());
         }
+        if let Input::Geometry(geometry) = self.input
+            && !geometry.has_all_simplices()
+        {
+            return Err(SettingsError::PartialGeometry.into());
+        }
         let Self {
             input,
             settings,
@@ -542,10 +551,13 @@ impl<'a> Candidate<'a> {
 ///
 /// - once the [`Geometry`] is built or, with [`Search::on`], when the run
 ///   starts;
+/// - with [`Settings::short_first`], also before each candidate set and
+///   throughout listing its simplices;
 /// - between the steps that build the SAT formula, and in serial and split
 ///   mode while the CPU computes the intersecting simplex pairs, before each
 ///   simplex's row of pairs;
-/// - right before solving, and throughout solving.
+/// - while loading the formula into the solver (except in incremental mode),
+///   right before solving, and throughout solving.
 ///
 /// The work between two checks runs to its end, so a search can return
 /// later than the stop or the deadline by the time of one such step:
@@ -553,9 +565,11 @@ impl<'a> Candidate<'a> {
 /// their faces), detecting symmetries
 /// ([`Settings::break_symmetries`]), adding the flag or carrier constraints
 /// ([`Settings::flag_sat`], [`Settings::flag_carrier`]), computing the
-/// central simplices (split and incremental mode), or computing all pairs on
+/// central simplices (split, incremental and compact mode), or computing all pairs on
 /// the GPU ([`IntersectionBackend::Gpu`]). A search that ends before solving
-/// has zero counts, and still returns its geometry when asked to keep it.
+/// has zero counts, and still returns its geometry when asked to keep it
+/// (without any simplices, if it ended while listing them with
+/// [`Settings::short_first`]).
 ///
 /// # Examples
 ///
@@ -614,7 +628,9 @@ pub struct Report {
     /// Empty with [`Retain::None`].
     pub triangulations: Vec<Vec<u32>>,
     /// The geometry, with [`Search::keep_geometry`] or when retaining
-    /// triangulations of a search from vertices.
+    /// triangulations of a search from vertices. With
+    /// [`Settings::short_first`] it has the simplices of the last candidate
+    /// set only ([`Geometry::has_all_simplices`]).
     pub geometry: Option<Geometry>,
 }
 
@@ -782,14 +798,17 @@ impl Outcome {
     }
 }
 
-/// Wall times of the consecutive stages of a search.
+/// Wall times of the consecutive stages of a search; with
+/// [`Settings::short_first`], each is the sum over the candidate sets.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct StageTimes {
     /// Projection, hull, lattice points, simplices and faces (zero with
     /// [`Search::on`]).
     pub lattice: Duration,
-    /// Formula, and the intersections except in incremental mode.
+    /// Formula, and the intersections except in incremental mode. In compact
+    /// mode most of it is generated while the solver loads it, which counts
+    /// as `search`.
     pub formula: Duration,
     /// Classifier setup, solving and classification (and incremental
     /// intersections).
@@ -810,6 +829,10 @@ pub struct StageTimes {
 ///    (incremental mode only) and [`Classification`](Progress::Classification)
 ///    counts (only with a regularity or flag check), about every 100 ms;
 /// 4. [`Finished`](Progress::Finished).
+///
+/// With [`Settings::short_first`], everything from
+/// [`Simplices`](Progress::Simplices) to step 3 repeats for each candidate
+/// set.
 ///
 /// A search that fails stops reporting at the failing stage; there is no
 /// `Finished` event. Variants and fields may be added in minor releases, so
@@ -900,6 +923,11 @@ impl Job<'_, '_> {
         let mut timings = StageTimes::default();
         let clock = Instant::now();
         let mut owned = None;
+        if let Input::Vertices(vertices) = input
+            && self.settings.short_first
+        {
+            return self.climb::<PROGRESS>(vertices, observer);
+        }
         let geometry: &Geometry = match input {
             Input::Vertices(vertices) => owned.insert(Geometry::build::<PROGRESS>(
                 vertices,
@@ -922,18 +950,62 @@ impl Job<'_, '_> {
             timings.lattice = clock.elapsed();
         }
         let found = self.search::<PROGRESS>(geometry, &mut timings, observer)?;
+        Ok(self.report::<PROGRESS>(found, timings, owned, observer))
+    }
+
+    /// The search of [`Settings::short_first`]: in growing candidate sets,
+    /// until one has a target, a limit ends the search, or the set of all
+    /// simplices is exhausted.
+    fn climb<const PROGRESS: bool>(
+        &self,
+        vertices: &Matrix,
+        observer: &mut impl FnMut(Progress),
+    ) -> Result<Report, Inner> {
+        let mut timings = StageTimes::default();
+        let mut clock = Instant::now();
+        let mut geometry =
+            Geometry::without_candidates::<PROGRESS>(vertices, self.settings.simplices, observer)?;
+        let mut ladder = Ladder::new(&geometry);
+        let interrupted = || self.interruption().is_some();
+        let found = loop {
+            let candidates = ladder.climb(&geometry, &interrupted)?;
+            let Some(Candidates { labels, complete }) = candidates else {
+                timings.lattice = timings.lattice.saturating_add(clock.elapsed());
+                break self.unsolved(self.interruption().unwrap_or(Outcome::Stopped));
+            };
+            geometry.set_candidates::<PROGRESS>(labels, complete, observer)?;
+            timings.lattice = timings.lattice.saturating_add(clock.elapsed());
+            let found = self.search::<PROGRESS>(&geometry, &mut timings, observer)?;
+            // Only an exhausted set is worth growing.
+            if complete || found.outcome != Outcome::Complete {
+                break found;
+            }
+            clock = Instant::now();
+            geometry.clear_candidates()?;
+        };
+        Ok(self.report::<PROGRESS>(found, timings, Some(geometry), observer))
+    }
+
+    /// Ends a successful run; `geometry` is the one computed by the run.
+    fn report<const PROGRESS: bool>(
+        &self,
+        found: Found,
+        timings: StageTimes,
+        geometry: Option<Geometry>,
+        observer: &mut impl FnMut(Progress),
+    ) -> Report {
         if PROGRESS {
             observer(Progress::Finished { timings });
         }
         let keep = self.keep_geometry || self.retain != Retain::None;
-        Ok(Report {
+        Report {
             outcome: found.outcome,
             counts: found.counts,
             timings,
             elapsed: self.start.elapsed(),
             triangulations: found.triangulations,
-            geometry: owned.filter(|_| keep),
-        })
+            geometry: geometry.filter(|_| keep),
+        }
     }
 
     /// The counts of a search that never solved.
@@ -993,18 +1065,15 @@ impl Job<'_, '_> {
         let clock = Instant::now();
         let interrupted = || self.interruption().is_some();
         let formula = Formula::build(geometry, settings, &interrupted)?;
-        timings.formula = clock.elapsed();
+        timings.formula = timings.formula.saturating_add(clock.elapsed());
         let Some(formula) = formula else {
             let outcome = self.interruption().unwrap_or(Outcome::Stopped);
             return Ok(self.unsolved(outcome));
         };
         let clock = Instant::now();
         if PROGRESS {
-            let cnf = formula.cnf();
-            observer(Progress::Formula {
-                variables: cnf.variables(),
-                clauses: cnf.len(),
-            });
+            let (variables, clauses) = formula.size();
+            observer(Progress::Formula { variables, clauses });
             observer(Progress::Solving);
         }
         // A visitor's stop must not stop the caller's token, so it gets its
@@ -1126,7 +1195,7 @@ impl Job<'_, '_> {
             // is the quadratic count, not the regular triangulations.
             counts.regular = None;
         }
-        timings.search = clock.elapsed();
+        timings.search = timings.search.saturating_add(clock.elapsed());
         Ok(Found {
             outcome: Outcome::from_core(found.outcome),
             counts,
@@ -1136,16 +1205,19 @@ impl Job<'_, '_> {
 }
 
 /// The formula of a [`Mode`].
-pub(crate) enum Formula {
+pub(crate) enum Formula<'g> {
     Serial(Cnf),
+    /// [`Mode::Compact`] without further constraints: generated while the
+    /// solver loads it, never stored.
+    Compact(Compact<'g>),
     Split(Cnf, Central),
     Incremental(Cnf, IntersectionBackend),
 }
 
-impl Formula {
+impl<'g> Formula<'g> {
     /// [`Self::build`] without interruption.
     #[cfg(test)]
-    pub(crate) fn new(geometry: &Geometry, settings: &Settings) -> Result<Self, Inner> {
+    pub(crate) fn new(geometry: &'g Geometry, settings: &Settings) -> Result<Self, Inner> {
         Self::build(geometry, settings, &|| false)
             .map(|formula| formula.expect("never interrupted"))
     }
@@ -1153,7 +1225,7 @@ impl Formula {
     /// The formula, or `None` if `interrupted` returned `true` between two
     /// of its steps or while the CPU computed the intersecting pairs.
     pub(crate) fn build(
-        geometry: &Geometry,
+        geometry: &'g Geometry,
         settings: &Settings,
         interrupted: &(dyn Fn() -> bool + Sync),
     ) -> Result<Option<Self>, Inner> {
@@ -1207,8 +1279,31 @@ impl Formula {
             }
             constrain(cnf).map(Some)
         };
-        let formula = match settings.mode {
-            Mode::Serial => full()?.map(Self::Serial),
+        let formula = match settings.effective_mode() {
+            Mode::Auto | Mode::Serial => full()?.map(Self::Serial),
+            // Enumerated like the serial formula: blocking clauses name the
+            // simplex prefix only.
+            Mode::Compact => {
+                let central = central()?;
+                if interrupted() {
+                    return Ok(None);
+                }
+                if settings.restricts_to_flag() || symmetries.is_some() {
+                    let cnf = cnf::compact(count, geometry.faces(), &central)?;
+                    drop(central);
+                    if interrupted() {
+                        return Ok(None);
+                    }
+                    Some(Self::Serial(constrain(cnf)?))
+                } else {
+                    let central = Cow::Owned(central);
+                    Some(Self::Compact(Compact::new(
+                        count,
+                        geometry.faces(),
+                        central,
+                    )?))
+                }
+            }
             Mode::Split => match full()? {
                 Some(cnf) if !interrupted() => Some(Self::Split(cnf, central()?)),
                 _ => None,
@@ -1232,9 +1327,13 @@ impl Formula {
         Ok(formula.filter(|_| !interrupted()))
     }
 
-    fn cnf(&self) -> &Cnf {
+    /// Numbers of variables and clauses.
+    fn size(&self) -> (u32, usize) {
         match self {
-            Self::Serial(cnf) | Self::Split(cnf, _) | Self::Incremental(cnf, _) => cnf,
+            Self::Serial(cnf) | Self::Split(cnf, _) | Self::Incremental(cnf, _) => {
+                (cnf.variables(), cnf.len())
+            }
+            Self::Compact(formula) => (formula.variables(), formula.clauses()),
         }
     }
 
@@ -1256,6 +1355,7 @@ impl Formula {
         };
         match self {
             Self::Serial(full) => enumerate::serial(full, options, classify),
+            Self::Compact(formula) => enumerate::serial(formula, options, classify),
             Self::Split(full, central) => {
                 enumerate::parallel_split(full, central.simplices(), options, classify)
             }
@@ -1324,7 +1424,7 @@ impl Formula {
 
 /// One enumeration with its optional visitor.
 struct Searcher<'s, 'a> {
-    formula: &'s Formula,
+    formula: &'s Formula<'s>,
     geometry: &'s Geometry,
     options: &'s Options,
     visitor: Option<&'s Visitor<'a>>,

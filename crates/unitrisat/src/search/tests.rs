@@ -46,7 +46,7 @@ use std::sync::{
 };
 use unitrisat_core::families;
 
-const MODES: [Mode; 3] = [Mode::Serial, Mode::Split, Mode::Incremental];
+const MODES: [Mode; 4] = [Mode::Serial, Mode::Split, Mode::Incremental, Mode::Compact];
 
 fn all() -> Settings {
     Settings::default().with_goal(Goal::All)
@@ -590,5 +590,176 @@ fn flag_restricted_searches_report_regular_flag_ones_as_quadratic() {
             .unwrap();
         assert_eq!(report.counts.regular, None);
         assert_eq!(report.counts.quadratic, Some(0));
+    }
+}
+
+/// Point labels of the simplices of the one retained triangulation, checked
+/// against all triangulations of the polytope.
+fn assert_known(report: &Report, vertices: &Matrix) {
+    let labels = |t: Triangulation<'_>| -> Vec<Vec<u32>> {
+        t.simplices().map(|s| s.points().to_vec()).collect()
+    };
+    let every = crate::triangulate(vertices, &all()).unwrap();
+    let every: std::collections::BTreeSet<_> = every.retained().map(labels).collect();
+    let found = report.retained().next().unwrap();
+    assert!(every.contains(&labels(found)), "{found:?}");
+    let geometry = report.geometry.as_ref().unwrap();
+    for simplex in found.simplices() {
+        for (&label, row) in simplex.points().iter().zip(simplex.coordinates()) {
+            assert_eq!(geometry.points().iter_rows().nth(label as usize), Some(row));
+        }
+    }
+}
+
+#[test]
+fn short_first_agrees_with_complete_searches() {
+    // A lower-dimensional triangle, and the empty Reeve tetrahedron without
+    // unimodular simplices.
+    let tilted = Matrix::new(3, vec![3, 0, 0, 0, 3, 0, 0, 0, 3]).unwrap();
+    let reeve = Matrix::new(3, vec![0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 2]).unwrap();
+    // Has unimodular simplices but no unimodular triangulation: a Reeve
+    // tetrahedron with a unit simplex on one facet.
+    let mixed = Matrix::new(3, vec![0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 2, 0, 0, -1]).unwrap();
+    for vertices in [
+        families::hypercube(3).unwrap(),
+        families::scaled_simplex(2, 3).unwrap(),
+        families::cross_polytope(3).unwrap(),
+        tilted,
+        reeve,
+        mixed,
+    ] {
+        for mode in MODES {
+            for (regular, flag) in [(false, false), (true, false), (false, true), (true, true)] {
+                let plain = Settings::default()
+                    .with_mode(mode)
+                    .with_regular(regular)
+                    .with_flag(flag);
+                let expected = Search::new(&vertices, &plain).run().unwrap();
+                let report = Search::new(&vertices, &plain.with_short_first(true))
+                    .retain(Retain::First)
+                    .run()
+                    .unwrap();
+                assert_eq!(report.outcome, expected.outcome, "{plain:?}");
+                let geometry = report.geometry.as_ref().unwrap();
+                if report.outcome == Outcome::Found {
+                    assert_known(&report, &vertices);
+                } else {
+                    assert_eq!(report.outcome, Outcome::Complete);
+                    assert!(geometry.has_all_simplices());
+                    assert_eq!(report.counts, expected.counts);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn short_first_keeps_existence_with_every_constraint() {
+    // Each option builds clauses from the candidate simplices.
+    let reeve = Matrix::new(3, vec![0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 2]).unwrap();
+    let mixed = Matrix::new(3, vec![0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 2, 0, 0, -1]).unwrap();
+    let plain = Settings::default();
+    for vertices in [
+        families::hypercube(3).unwrap(),
+        families::scaled_simplex(2, 5).unwrap(),
+        families::scaled_simplex(3, 3).unwrap(),
+        families::cross_polytope(4).unwrap(),
+        reeve,
+        mixed,
+    ] {
+        for settings in [
+            plain.with_flag_sat(true),
+            plain.with_flag_carrier(true),
+            plain.with_break_symmetries(true),
+            plain.with_regular(true).with_regular_learn(true),
+            plain.with_regular(true).with_flag_carrier(true),
+            plain.with_flag_sat(true).with_break_symmetries(true),
+        ] {
+            for mode in [Mode::Serial, Mode::Compact] {
+                let settings = settings.with_mode(mode);
+                let expected = Search::new(&vertices, &settings).run().unwrap();
+                let short = settings.with_short_first(true);
+                let report = Search::new(&vertices, &short).run().unwrap();
+                assert_eq!(report.outcome, expected.outcome, "{settings:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn short_first_grows_past_sets_without_target() {
+    // The first set for the cube of side 4 has edges and face diagonals of
+    // unit cubes only, and no unimodular triangulation of a cube uses just
+    // these: the next one is needed.
+    let unit = families::hypercube(3).unwrap();
+    let cube = Matrix::new(3, unit.values().iter().map(|x| 4 * x).collect()).unwrap();
+    let events = std::cell::RefCell::new((Vec::new(), 0));
+    let settings = Settings::default()
+        .with_short_first(true)
+        .with_mode(Mode::Compact);
+    let report = Search::new(&cube, &settings)
+        .progress(|event| match event {
+            Progress::Simplices { count } => events.borrow_mut().0.push(count),
+            Progress::Solving => events.borrow_mut().1 += 1,
+            _ => {}
+        })
+        .retain(Retain::First)
+        .run()
+        .unwrap();
+    let (sets, solved) = events.into_inner();
+    assert_eq!(report.outcome, Outcome::Found);
+    assert!(sets.len() > 1, "{sets:?}");
+    assert_eq!(sets.len(), solved);
+    assert!(sets.windows(2).all(|w| w[0] < w[1]), "{sets:?}");
+    assert_eq!(report.triangulations[0].len(), 6 * 4 * 4 * 4);
+    let geometry = report.geometry.as_ref().unwrap();
+    assert_eq!(sets.last(), Some(&geometry.simplex_count()));
+    assert!(!geometry.has_all_simplices());
+    // The restricted geometry cannot serve another search.
+    let error = Search::on(geometry, &settings).run().unwrap_err();
+    assert_eq!(error.settings(), Some(&SettingsError::PartialGeometry));
+    // A complete one is searched as it is.
+    let geometry = Geometry::new(&unit, Simplices::Unimodular).unwrap();
+    assert!(geometry.has_all_simplices());
+    let report = Search::on(&geometry, &settings).run().unwrap();
+    assert_eq!(report.outcome, Outcome::Found);
+}
+
+#[test]
+fn short_first_stops_between_and_in_candidate_sets() {
+    let vertices = families::scaled_simplex(3, 3).unwrap();
+    let settings = Settings::default()
+        .with_short_first(true)
+        .with_mode(Mode::Compact);
+    let timed = settings.with_timeout(Some(Duration::ZERO));
+    let report = Search::new(&vertices, &timed)
+        .keep_geometry()
+        .run()
+        .unwrap();
+    assert_eq!(report.outcome, Outcome::TimedOut);
+    let geometry = report.geometry.unwrap();
+    assert_eq!(
+        (geometry.points().rows(), geometry.simplex_count()),
+        (20, 0)
+    );
+    assert!(!geometry.has_all_simplices());
+    // Stopped once the points, or the first candidates, are known.
+    for at_points in [true, false] {
+        let token = StopToken::new();
+        let report = Search::new(&vertices, &settings)
+            .stop_token(&token)
+            .progress(|event| match event {
+                Progress::Points { .. } if at_points => token.stop(),
+                Progress::Simplices { .. } => {
+                    assert!(!at_points, "the generator was stopped");
+                    token.stop();
+                }
+                Progress::Solving => panic!("stopped before solving"),
+                _ => {}
+            })
+            .run()
+            .unwrap();
+        assert_eq!(report.outcome, Outcome::Stopped);
+        assert_eq!(report.counts.triangulations, 0);
     }
 }

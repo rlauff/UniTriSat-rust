@@ -91,7 +91,7 @@ fn parallel_preserves_counts_statuses_and_original_indices() {
         format!("{}{}{}", TRIANGLE, "[[0,0],[2,0],[0,2]]\n", TRIANGLE),
     )
     .unwrap();
-    for mode in ["serial", "split", "incremental"] {
+    for mode in ["serial", "split", "incremental", "compact"] {
         for extra in [&[][..], &["--max-solutions", "1"][..]] {
             let mut args = vec![
                 "--all",
@@ -501,13 +501,14 @@ fn snapshot_inherits_settings_and_explicit_defaults_clear_saved_values() {
     let cleared = parse(&[
         checkpoint.to_str().unwrap(),
         "--find-all=false",
+        "--short-first=false",
         "--regular=false",
         "--regular-learn=false",
         "--flag-triangulation=false",
         "--flag-sat=false",
         "--break-symmetries=false",
         "--solver=picosat",
-        "--mode=serial",
+        "--mode=auto",
         "--intersection-backend=cpu",
         "--simplices=unimodular",
         "--max-solutions=0",
@@ -1561,5 +1562,67 @@ fn resumed_flag_carrier_inherits_overrides_and_marks_changed_request() {
     for incompatible in ["--simplices=nondegenerate", "--solver=kissat"] {
         let changed = parse(&[checkpoint.to_str().unwrap(), incompatible]).unwrap();
         assert!(Session::open_positional(&checkpoint, None, |s, r| changed.resolve(s, r)).is_err());
+    }
+}
+
+#[test]
+fn short_first_is_saved_and_rejects_other_searches() {
+    let tree = tempfile::tempdir().unwrap();
+    let input = tree.path().join("points");
+    let checkpoint = tree.path().join("saved");
+    fs::write(&input, TRIANGLE).unwrap();
+    let path = input.to_str().unwrap();
+    for (flag, part) in [
+        ("--all", "--all"),
+        ("--simplices=nondegenerate", "--simplices=unimodular"),
+    ] {
+        let error = parse(&[path, "--short-first", flag]).unwrap_err();
+        assert!(error.to_string().contains("--short-first"), "{error}");
+        assert!(error.to_string().contains(part), "{error}");
+    }
+    let cli = parse(&[path, "--short-first", "--mode=compact"]).unwrap();
+    let session =
+        Session::open_positional(&input, Some(&checkpoint), |s, r| cli.resolve(s, r)).unwrap();
+    assert!(session.settings().short_first);
+    session.save().unwrap();
+    let saved = checkpoint.to_str().unwrap();
+    for (flags, expected) in [
+        (vec![saved], true),
+        (vec![saved, "--short-first=false"], false),
+    ] {
+        let cli = parse(&flags).unwrap();
+        let restored =
+            Session::open_positional(&checkpoint, None, |s, r| cli.resolve(s, r)).unwrap();
+        assert_eq!(restored.settings().short_first, expected);
+    }
+}
+
+#[test]
+fn the_default_mode_depends_on_the_goal_and_an_explicit_one_wins() {
+    let tree = tempfile::tempdir().unwrap();
+    let input = tree.path().join("points");
+    fs::write(&input, TRIANGLE).unwrap();
+    let path = input.to_str().unwrap();
+    for (flags, expected) in [
+        (vec![], Mode::Compact),
+        (vec!["--all"], Mode::Serial),
+        (vec!["--mode=serial"], Mode::Serial),
+        (vec!["--all", "--mode=compact"], Mode::Compact),
+    ] {
+        let checkpoint = tree.path().join("saved");
+        let cli = parse(&[&[path], flags.as_slice()].concat()).unwrap();
+        let session =
+            Session::open_positional(&input, Some(&checkpoint), |s, r| cli.resolve(s, r)).unwrap();
+        assert_eq!(session.settings().effective_mode(), expected, "{flags:?}");
+        session.save().unwrap();
+        // A resumed run keeps it, unless told otherwise.
+        let saved = checkpoint.to_str().unwrap();
+        for (mode, expected) in [(None, expected), (Some("--mode=split"), Mode::Split)] {
+            let cli = parse(&[saved].into_iter().chain(mode).collect::<Vec<_>>()).unwrap();
+            let resumed =
+                Session::open_positional(&checkpoint, None, |s, r| cli.resolve(s, r)).unwrap();
+            assert_eq!(resumed.settings().effective_mode(), expected, "{flags:?}");
+        }
+        fs::remove_file(&checkpoint).unwrap();
     }
 }

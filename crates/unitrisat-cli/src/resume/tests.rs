@@ -987,6 +987,7 @@ fn saved_settings_round_trip_every_field_and_value() {
         base.with_flag_sat(true),
         base.with_flag_carrier(true),
         base.with_break_symmetries(true),
+        base.with_short_first(true),
         base.with_max_solutions(NonZeroU64::new(9)),
         base.with_max_regularity_tests(NonZeroU64::new(5)),
         base.with_timeout(Some(Duration::new(7, 11))),

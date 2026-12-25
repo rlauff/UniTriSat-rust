@@ -80,6 +80,7 @@ enum SearchMode {
     Serial,
     Split,
     Incremental,
+    Compact,
 }
 
 #[derive(Deserialize)]
@@ -160,6 +161,7 @@ impl RequestSettings {
                     SearchMode::Serial => Mode::Serial,
                     SearchMode::Split => Mode::Split,
                     SearchMode::Incremental => Mode::Incremental,
+                    SearchMode::Compact => Mode::Compact,
                 })
                 .with_solver(match self.solver {
                     Solver::Picosat => unitrisat::Solver::PicoSat,
@@ -445,7 +447,7 @@ mod tests {
     #[test]
     #[cfg(not(windows))]
     fn kissat_bridge_retains_first_unfiltered_triangulation() {
-        for mode in ["serial", "split"] {
+        for mode in ["serial", "split", "compact"] {
             let mut value = request();
             value["settings"]["solver"] = json!("kissat");
             value["settings"]["find_all"] = json!(false);

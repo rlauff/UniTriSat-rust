@@ -77,6 +77,8 @@ struct SavedSettings {
     flag_carrier: bool,
     #[serde(default)]
     break_symmetries: bool,
+    #[serde(default)]
+    short_first: bool,
     max_solutions: Option<NonZeroU64>,
     max_regularity_tests: Option<NonZeroU64>,
     timeout: Option<Duration>,
@@ -96,6 +98,7 @@ impl From<Settings> for SavedSettings {
             flag_sat: s.flag_sat,
             flag_carrier: s.flag_carrier,
             break_symmetries: s.break_symmetries,
+            short_first: s.short_first,
             max_solutions: s.max_solutions,
             max_regularity_tests: s.max_regularity_tests,
             timeout: s.timeout,
@@ -118,6 +121,7 @@ impl SavedSettings {
             .with_flag_sat(self.flag_sat)
             .with_flag_carrier(self.flag_carrier)
             .with_break_symmetries(self.break_symmetries)
+            .with_short_first(self.short_first)
             .with_max_solutions(self.max_solutions)
             .with_max_regularity_tests(self.max_regularity_tests)
             .with_timeout(self.timeout);
@@ -187,8 +191,9 @@ impl From<SavedTimings> for crate::job::StageTimes {
     }
 }
 fn same_query(a: Settings, b: Settings) -> bool {
-    // Symmetry breaking changes execution and observed candidate counts, but
-    // preserves the requested existence result. It is not a different query.
+    // Symmetry breaking and searching short simplices first change execution
+    // and observed candidate counts, but preserve the requested existence
+    // result. They are not a different query.
     a.simplices == b.simplices
         && a.goal == b.goal
         && a.regular == b.regular

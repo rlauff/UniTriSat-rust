@@ -91,6 +91,9 @@ pub enum FibreError {
     /// The coordinates or the number of points are too large.
     #[error("the points are too large for the fibre search")]
     Size,
+    /// The points or facets are not those of a full-dimensional polytope.
+    #[error("the points and facets are not those of a full-dimensional polytope")]
+    Input,
     /// The SAT solver failed.
     #[error(transparent)]
     Solver(#[from] unitrisat_cadical::Error),
@@ -548,12 +551,97 @@ struct Run<'a> {
     cubic: Vec<u128>,
 }
 
+/// Refuses points that do not span the space, and inequalities that are not
+/// facets of their hull. Ranks modulo a prime are at most the true ones, so
+/// what passes is right.
+fn check_input(points: &Matrix, facets: &[Facet]) -> Result<(), FibreError> {
+    let d = points.columns();
+    if d == 0 || points.rows() == 0 {
+        return Ok(());
+    }
+    if affine_rank(points.iter_rows(), d) != d.saturating_add(1) || facets.len() <= d {
+        return Err(FibreError::Input);
+    }
+    for facet in facets {
+        if facet.normal.len() != d {
+            return Err(FibreError::Input);
+        }
+        let slack = |point: &[i64]| {
+            let products = facet.normal.iter().zip(point);
+            products
+                .map(|(&a, &x)| i128::from(a).checked_mul(i128::from(x)))
+                .try_fold(i128::from(facet.bound), |sum, x| sum.checked_sub(x?))
+                .ok_or(FibreError::Size)
+        };
+        let mut tight = Vec::new();
+        for point in points.iter_rows() {
+            match slack(point)? {
+                0 => tight.push(point),
+                s if s < 0 => return Err(FibreError::Input),
+                _ => {}
+            }
+        }
+        if affine_rank(tight.into_iter(), d) != d {
+            return Err(FibreError::Input);
+        }
+    }
+    Ok(())
+}
+
+/// The rank of the rows `(point, 1)` modulo the prime `2^61 - 1`.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "all values are reduced modulo a prime below 2^61, and their products fit 128 bits"
+)]
+fn affine_rank<'a>(rows: impl Iterator<Item = &'a [i64]>, d: usize) -> usize {
+    const PRIME: i128 = (1 << 61) - 1;
+    let inverse = |x: i128| {
+        let (mut power, mut result, mut left) = (x, 1, PRIME - 2);
+        while left > 0 {
+            if left % 2 == 1 {
+                result = result * power % PRIME;
+            }
+            power = power * power % PRIME;
+            left /= 2;
+        }
+        result
+    };
+    // Reduced rows with a leading 1, each with its position.
+    let mut basis: Vec<(usize, Vec<i128>)> = Vec::new();
+    for row in rows {
+        let mut row: Vec<i128> = row.iter().map(|&x| i128::from(x)).chain([1]).collect();
+        for x in &mut row {
+            *x = x.rem_euclid(PRIME);
+        }
+        for (lead, other) in &basis {
+            let factor = row.get(*lead).copied().unwrap_or(0);
+            for (x, &y) in row.iter_mut().zip(other) {
+                *x = (*x - factor * y % PRIME).rem_euclid(PRIME);
+            }
+        }
+        if let Some((lead, &x)) = row.iter().enumerate().find(|(_, x)| **x != 0) {
+            let factor = inverse(x);
+            for x in &mut row {
+                *x = *x * factor % PRIME;
+            }
+            basis.push((lead, row));
+            if basis.len() > d {
+                break;
+            }
+        }
+    }
+    basis.len()
+}
+
 /// Searches for a flag unimodular triangulation, regular if the options say
 /// so, of the full-dimensional polytope with these `facets` whose lattice
 /// points are exactly `points`.
 ///
 /// [`Answer::None`] means that there is none; the module documentation has the
-/// argument. `stop` and `deadline` are polled by the solver and between LPs.
+/// argument, which needs all lattice points and all facets. A point set of
+/// lower dimension and inequalities that are not facets are errors; missing
+/// points or facets are not noticed and make the answer worthless. `stop` and
+/// `deadline` are polled by the solver and between LPs.
 pub fn search(
     points: &Matrix,
     facets: &[Facet],
@@ -613,6 +701,7 @@ impl<'a> Session<'a> {
         if n > 20_000 {
             return Err(FibreError::Size);
         }
+        check_input(points, facets)?;
         let fibres = Fibres::new(points)?;
         let mut rng = Rng(options.seed);
         let edges = fibres.possible.len();

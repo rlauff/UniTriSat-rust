@@ -179,3 +179,32 @@ fn counts_exclude_flag_triangulations_that_are_not_regular() {
         }
     }
 }
+
+#[test]
+fn inputs_that_would_get_a_wrong_answer_are_refused() {
+    let options = Options::default();
+    let run = |points: &Matrix, facets: &[Facet]| {
+        search(points, facets, &options, &Arc::default(), None).map(|(answer, _)| answer)
+    };
+    let square = Matrix::new(2, vec![0, 0, 1, 0, 0, 1, 1, 1]).unwrap();
+    let facets = crate::hull::facets(&square).unwrap();
+    assert!(matches!(run(&square, &facets), Ok(Answer::Found(_))));
+    // No facets, not enough, a face that is no facet, one cut off.
+    let bad = |normal: [i64; 2], bound| {
+        let mut all = facets.clone();
+        all.push(Facet {
+            normal: normal.to_vec(),
+            bound,
+        });
+        all
+    };
+    for facets in [vec![], facets[..2].to_vec(), bad([1, 1], 2), bad([1, 1], 1)] {
+        assert!(matches!(run(&square, &facets), Err(FibreError::Input)));
+    }
+    // A segment in the plane and a square in space.
+    let segment = Matrix::new(2, vec![0, 0, 1, 0]).unwrap();
+    let flat = Matrix::new(3, vec![0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0]).unwrap();
+    for points in [segment, flat] {
+        assert!(matches!(run(&points, &[]), Err(FibreError::Input)));
+    }
+}

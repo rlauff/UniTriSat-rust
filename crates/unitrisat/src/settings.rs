@@ -205,22 +205,34 @@ pub struct Settings {
     /// simplices, which finds triangulations of polytopes far too large for
     /// the complete list. In this order, until a set has a target:
     ///
-    /// 1. If the polytope has so few lattice points that at most 10,000 sets
+    /// 1. With [`Mode::Auto`], any of the flag options and neither
+    ///    `max_solutions` nor `max_regularity_tests`: two searches that list
+    ///    no simplices. One changes heights until they induce a quadratic
+    ///    triangulation, which is verified exactly (up to 500 lattice points,
+    ///    two attempts of at most a second each). The other is a SAT search over the edges with
+    ///    [`Solver::Cadical`], whatever `solver` says (up to 100 lattice
+    ///    points, about 30 seconds). It can also show that there is no
+    ///    target; the search is then
+    ///    [`Complete`](crate::Outcome::Complete) without any candidate set.
+    ///    They are given at most half of `timeout`; the setup of the second
+    ///    one (milliseconds at this size) is not interrupted.
+    /// 2. If the polytope has so few lattice points that at most 10,000 sets
     ///    of `dimension + 1` points exist, all simplices at once.
-    /// 2. Up to four regular unimodular triangulations, each built directly
+    /// 3. Up to four regular unimodular triangulations, each built directly
     ///    from random heights and verified exactly. One of them is a target
     ///    unless a flag option is set and it is not flag. Many polytopes,
     ///    also triangulable ones, give none.
-    /// 3. Growing sets of the simplices with short edges, measured by the sum
+    /// 4. Growing sets of the simplices with short edges, measured by the sum
     ///    of squares of the facet normals on them, which does not depend on
     ///    coordinates.
-    /// 4. All simplices. Only a search that exhausted this set is
-    ///    [`Complete`](crate::Outcome::Complete), so that still proves that
+    /// 5. All simplices. Except in step 1, only a search that exhausted this
+    ///    set is [`Complete`](crate::Outcome::Complete), so that still proves that
     ///    no target exists. It can take about twice as long as without the
     ///    smaller sets; so can a search whose targets need nearly all
     ///    simplices.
     ///
-    /// The random choices are fixed, so equal searches give equal results.
+    /// The random choices are fixed, so equal searches give equal results,
+    /// except where a time limit of step 1 decides which step finds a target.
     ///
     /// The simplices outside the last set are never listed.
     /// [`Report::geometry`](crate::Report::geometry) and the counts describe

@@ -282,9 +282,9 @@ impl Geometry {
     ///
     /// Always `true` for a geometry from [`Geometry::new`]. `false` for the
     /// geometry in the report of a first-target search that ended with a
-    /// restricted candidate set ([`Settings::short_first`]), or of a search
-    /// stopped while listing the simplices: that geometry resolves the
-    /// reported triangulations, but cannot be searched again
+    /// restricted candidate set or without any ([`Settings::short_first`]),
+    /// or of a search stopped while listing the simplices: that geometry
+    /// resolves the reported triangulations, but cannot be searched again
     /// ([`SettingsError::PartialGeometry`]).
     ///
     /// [`Settings::short_first`]: crate::Settings::short_first

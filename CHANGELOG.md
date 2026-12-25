@@ -24,7 +24,7 @@ git; binary `unitrisat`). This is a Rust port of the Julia package
   intersection computation, for finding triangulations of large polytopes.
   Without `--mode` (`Mode::Auto`), first-solution searches use it and `--all`
   searches use serial mode, so the first triangulation returned can differ from
-  that of earlier versions. Runs resumed from a snapshot keep their saved mode.
+  that of earlier versions. It also takes polytopes of dimension 1. Runs resumed from a snapshot keep their saved mode.
 - `--short-first` (`Settings::short_first`): first-solution searches that do
   not list all simplices unless smaller candidate sets have no solution. They
   first try to build a regular unimodular triangulation directly from random
@@ -35,6 +35,15 @@ git; binary `unitrisat`). This is a Rust port of the Julia package
   `Search::for_each_candidate`); `--short-first=false` turns it off. With
   `Search::retain` alone, the geometry of such a report has only the simplices
   of the last candidate set (`Geometry::has_all_simplices`).
+- Without `--mode`, first-solution searches with `--flag`, `--flag-sat` or
+  `--flag-carrier` start with two searches that list no simplices: a height
+  search for quadratic triangulations (after Corey and Payne,
+  arXiv 2612.09770), whose results are certified exactly, and for up to 100
+  lattice points a SAT search over the edges (fibres after Corey and Payne and
+  after De Loera, Ferroni, Morales and Rambau, arXiv 2606.11014), which can
+  also show that there is no such triangulation. If they have no answer, the
+  search goes on as before. They are not used with `--max-solutions` or
+  `--max-regularity-tests`.
 - `Report::heights`: integer heights that induce a triangulation built
   directly, which prove that it is regular.
 - Timeouts and stop requests also end the listing of simplices.

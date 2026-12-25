@@ -30,6 +30,7 @@ use unitrisat_core::{
 };
 
 mod classification_progress;
+mod direct;
 mod ladder;
 #[cfg(test)]
 mod tests;
@@ -641,7 +642,8 @@ pub struct Report {
     /// set only ([`Geometry::has_all_simplices`]).
     pub geometry: Option<Geometry>,
     /// Heights that induce the target found, one for each lattice point, if
-    /// the search built it directly from them ([`Settings::short_first`]).
+    /// the search has them without a regularity test
+    /// ([`Settings::short_first`]).
     /// They prove that it is regular, whether or not that was asked for.
     /// `None` for every other target, also a regular one:
     /// [`Triangulation::regularity_witness`] computes its heights.
@@ -674,6 +676,9 @@ impl Report {
 /// | [`regularity_tests`](Counts::regularity_tests) | [`Settings::regular`] |
 /// | [`flag`](Counts::flag) | [`Settings::flag`], [`Settings::flag_sat`] or [`Settings::flag_carrier`] |
 /// | [`quadratic`](Counts::quadratic) | `regular` and one of the flag options |
+///
+/// With [`Settings::short_first`], the counts are those of the last candidate
+/// set, and all zero if none was needed to show that there is no target.
 ///
 /// The target count is the field of the strictest requested property:
 /// [`quadratic`](Counts::quadratic) with `regular` and a flag option, else
@@ -848,7 +853,7 @@ pub struct StageTimes {
 ///
 /// With [`Settings::short_first`], everything from
 /// [`Simplices`](Progress::Simplices) to step 3 repeats for each candidate
-/// set.
+/// set, and is missing if the search ends before the first one.
 ///
 /// A search that fails stops reporting at the failing stage; there is no
 /// `Finished` event. Variants and fields may be added in minor releases, so
@@ -994,8 +999,41 @@ impl Job<'_, '_> {
         let mut ladder = Ladder::new(&geometry);
         let interrupted = || self.interruption().is_some();
         let mut heights = None;
+        // A visitor of all candidates would miss those of a refutation.
+        let direct = direct::applies(&self.settings) && !self.visitor.is_some_and(|v| v.all);
+        let mut first = None;
+        if direct {
+            timings.lattice = clock.elapsed();
+            clock = Instant::now();
+            let answer = direct::search(
+                &geometry,
+                self.settings.regular,
+                self.deadline(),
+                self.stop.map(|token| &*token.0),
+                &interrupted,
+            );
+            timings.search = clock.elapsed();
+            clock = Instant::now();
+            match answer {
+                direct::Answer::Found(candidates) => first = Some(candidates),
+                direct::Answer::None => {
+                    let found = self.unsolved(Outcome::Complete);
+                    return Ok(self.report::<PROGRESS>(
+                        found,
+                        None,
+                        timings,
+                        Some(geometry),
+                        observer,
+                    ));
+                }
+                direct::Answer::Unknown => {}
+            }
+        }
         let found = loop {
-            let candidates = ladder.climb(&geometry, &interrupted)?;
+            let candidates = match first.take() {
+                Some(candidates) => Some(candidates),
+                None => ladder.climb(&geometry, &interrupted)?,
+            };
             let Some(Candidates {
                 labels,
                 complete,

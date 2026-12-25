@@ -10,7 +10,7 @@ arbitrary precision. The former Julia CPU kernel likewise used bounded `Int64`.
 The five performance comparison inputs fit Rust's `i64` lane; their slowdowns
 are not an arbitrary-precision overhead.
 
-CPU intersections support dimensions 2–10. GPU intersections use bounded exact
+CPU intersections support dimensions 2–10; `--mode=compact` computes none and also takes dimension 1. GPU intersections use bounded exact
 `i32`/`i64` arithmetic in dimensions 2–7. Unsupported precision/dimensions or CUDA
 failures select the exact CPU path. GMP-backed arbitrary-size integers/rationals
 are used where required in the lattice, determinant fallback and regularity

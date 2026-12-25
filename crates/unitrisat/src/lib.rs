@@ -148,7 +148,9 @@
 //! - [`Settings::short_first`], on by default for the first unimodular
 //!   target, restricts the candidate simplices of a first-target search.
 //!   [`Outcome::Complete`] still means that no target exists, since the last
-//!   set has all simplices; the counts are those of the last set searched.
+//!   set has all simplices; the counts are those of the last set searched. A
+//!   search for a flag or quadratic triangulation can also be complete
+//!   without any candidate set: all counts are then zero.
 //!
 //! Errors are separate from incomplete results: [`Search::run`] returns
 //! `Err` only when a stage fails (see [`ErrorKind`]); stopping early is
@@ -183,6 +185,13 @@
 //! (then [`Report::heights`] proves its regularity) and searches growing sets
 //! of simplices with short edges, instead of listing all simplices first. This
 //! can find a triangulation where the complete formula does not fit in memory.
+//! Before that, a search for a flag or quadratic triangulation tries two
+//! methods that need no simplices: the height search of D. Corey and S. Payne
+//! ([arXiv 2612.09770](https://arxiv.org/abs/2612.09770)), and a SAT search
+//! over the edges and the sums of two and three lattice points, a view taken
+//! from them and from J. A. De Loera, L. Ferroni, A. H. Morales and J. Rambau
+//! ([arXiv 2606.11014](https://arxiv.org/abs/2606.11014)), which can also show
+//! that there is none.
 //! The background, measurements and trade-offs are documented on GitHub:
 //! [performance], [flag encoding], [carrier filtering], [symmetry breaking],
 //! [regularity learning] and [incremental solving].

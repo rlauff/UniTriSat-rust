@@ -66,7 +66,8 @@ pub enum ErrorKind {
     /// the geometry's simplices.
     Input,
     /// The input is valid but outside the supported limits: intersection
-    /// dimension 2 to 10, at most 1024 points for flag checks, the solvers'
+    /// dimension 2 to 10 (not for [`Mode::Compact`](crate::Mode::Compact),
+    /// which computes none and also takes dimension 1), at most 1024 points for flag checks, the solvers'
     /// variable limits, or coordinates too large for exact machine
     /// arithmetic.
     Unsupported,

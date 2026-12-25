@@ -846,7 +846,10 @@ fn default_searches_with_fronts_agree_with_complete_ones() {
             assert_eq!(report.outcome, expected.outcome, "{settings:?}");
             let geometry = report.geometry.as_ref().unwrap();
             if report.outcome == Outcome::Complete {
-                assert!(geometry.has_all_simplices() && report.heights.is_none());
+                // The search for flag targets needs no simplices to refute them.
+                let flag = settings.checks_flag() || settings.flag_sat;
+                assert!(geometry.has_all_simplices() || flag && geometry.simplex_count() == 0);
+                assert!(report.heights.is_none());
                 assert_eq!(visited.into_inner(), 0);
                 continue;
             }
@@ -990,5 +993,33 @@ fn listing_all_simplices_can_be_interrupted() {
             (20, 0)
         );
         assert!(!geometry.has_all_simplices());
+    }
+}
+
+#[test]
+fn compact_mode_takes_segments() {
+    // The segment from 2 to 7 in a line of the plane.
+    let segment = Matrix::new(2, vec![2, 1, 7, 1]).unwrap();
+    let compact = Settings::default().with_mode(Mode::Compact);
+    for settings in [
+        compact,
+        compact.with_regular(true),
+        compact.with_goal(Goal::All),
+        Settings::default(),
+        Settings::default().with_regular(true).with_flag(true),
+    ] {
+        let report = Search::new(&segment, &settings)
+            .retain(Retain::First)
+            .run()
+            .unwrap();
+        let first = settings.goal == Goal::First;
+        let outcome = if first {
+            Outcome::Found
+        } else {
+            Outcome::Complete
+        };
+        assert_eq!(report.outcome, outcome);
+        assert_eq!(report.counts.triangulations, 1);
+        assert_eq!(report.triangulations[0].len(), 5);
     }
 }

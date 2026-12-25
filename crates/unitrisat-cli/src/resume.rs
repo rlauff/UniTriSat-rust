@@ -1094,10 +1094,16 @@ impl Session {
             if !*running {
                 return;
             }
-            let result = state
-                .lock()
-                .map_err(|_| ResumeError::Invalid("checkpoint state lock was poisoned".into()))
-                .and_then(|state| save(&state, &destination));
+            // Held through process exit as well: a job that finished after the
+            // snapshot would still write its result, and a resumed run would
+            // write it again.
+            let state = state.lock();
+            let result = match &state {
+                Ok(state) => save(state, &destination),
+                Err(_) => Err(ResumeError::Invalid(
+                    "checkpoint state lock was poisoned".into(),
+                )),
+            };
             let code = match result {
                 Ok(()) => {
                     let _ = writeln!(

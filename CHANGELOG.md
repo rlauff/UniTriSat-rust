@@ -67,7 +67,8 @@ git; binary `unitrisat`). This is a Rust port of the Julia package
 - `--print-triangulations` and `--out=FILE`: the found triangulations as one
   JSON line per polytope, in the input coordinates.
 - Ctrl+C checkpoints to `.resume.json` snapshots; resuming keeps completed
-  polytopes and lets flags override the saved settings.
+  polytopes, writes each of them to `--out` once, and lets flags override the
+  saved settings.
 - Rust library `unitrisat` with a stable search API:
   - `Search` runs one search, from vertices (`Search::new`) or on a
     precomputed `Geometry` (`Search::on`), and returns a `Report` with an

@@ -287,11 +287,13 @@ pub struct SearchArgs {
     /// with --all. Candidate classification counts become observed lower bounds.
     #[arg(long, action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true", default_value_t = false, require_equals = true)]
     pub break_symmetries: bool,
-    /// Search the simplices with short edges first, then growing sets up to all
-    /// simplices; for large polytopes. Not with --all or
-    /// --simplices=nondegenerate.
-    #[arg(long, action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true", default_value_t = false, require_equals = true)]
-    pub short_first: bool,
+    /// Before listing all simplices, try to build a regular triangulation
+    /// directly, then search growing sets of simplices with short edges;
+    /// answers stay exact. Default: on for the first unimodular triangulation
+    /// without --mode, off otherwise; --short-first=false turns it off. Not
+    /// with --all or --simplices=nondegenerate.
+    #[arg(long, action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true", require_equals = true)]
+    pub short_first: Option<bool>,
     /// Solving mode [default: auto].
     #[arg(long, value_enum)]
     pub mode: Option<ModeArg>,

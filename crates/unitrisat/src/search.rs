@@ -2,7 +2,7 @@
 
 use crate::{
     error::{Error, Inner},
-    geometry::{Geometry, Triangulation},
+    geometry::{Geometry, Heights, Triangulation},
     settings::{Goal, IntersectionBackend, Mode, Settings, SettingsError},
 };
 use std::{
@@ -196,7 +196,8 @@ impl<'a> Search<'a> {
     ///
     /// On a search from vertices, retaining also keeps the geometry in
     /// [`Report::geometry`], so that [`Report::retained`] can resolve the
-    /// simplex indices. Retaining is independent of visitors: a search may
+    /// simplex indices. After a search for the first target it may lack
+    /// other simplices ([`Settings::short_first`]). Retaining is independent of visitors: a search may
     /// do both.
     ///
     /// # Examples
@@ -221,7 +222,11 @@ impl<'a> Search<'a> {
 
     /// Moves the computed geometry into [`Report::geometry`], for example to
     /// read the lattice points after streaming triangulations to a visitor.
-    /// The geometry is moved, never cloned. Has no effect with
+    /// The geometry is moved, never cloned. So that it is complete, the
+    /// search then lists all simplices, unless [`Settings::short_first`] is
+    /// `Some(true)`; when only the points and the retained triangulations
+    /// matter, that setting or [`Search::retain`] alone is much faster for a
+    /// large polytope. Has no effect with
     /// [`Search::on`], whose geometry the caller already has.
     pub fn keep_geometry(mut self) -> Self {
         self.keep_geometry = true;
@@ -288,7 +293,9 @@ impl<'a> Search<'a> {
     /// learned regularity conflicts ([`Settings::regular_learn`]) or by
     /// SAT-level restrictions ([`Settings::flag_sat`],
     /// [`Settings::flag_carrier`], [`Settings::break_symmetries`]) are never
-    /// encountered.
+    /// encountered. So that it meets each candidate once, the search uses all
+    /// simplices from the start, unless [`Settings::short_first`] is
+    /// `Some(true)`.
     ///
     /// # Examples
     ///
@@ -358,7 +365,7 @@ impl<'a> Search<'a> {
     ///
     /// The search then returns `Ok` with [`Outcome::Stopped`] and
     /// lower-bound counts. A token stopped before [`Search::run`] skips
-    /// everything after building the geometry. See [`StopToken`] for an
+    /// everything after the lattice points. See [`StopToken`] for an
     /// example and for when a stop takes effect.
     pub fn stop_token(mut self, token: &StopToken) -> Self {
         self.stop = Some(token.clone());
@@ -549,10 +556,11 @@ impl<'a> Candidate<'a> {
 /// A search checks its token, and the deadline of [`Settings::timeout`], at
 /// these points:
 ///
-/// - once the [`Geometry`] is built or, with [`Search::on`], when the run
+/// - once the lattice points are known or, with [`Search::on`], when the run
 ///   starts;
-/// - with [`Settings::short_first`], also before each candidate set and
-///   throughout listing its simplices;
+/// - throughout listing the simplices and collecting their faces (a sort of
+///   the faces of each candidate set runs to its end), and while a
+///   triangulation is built directly ([`Settings::short_first`]);
 /// - between the steps that build the SAT formula, and in serial and split
 ///   mode while the CPU computes the intersecting simplex pairs, before each
 ///   simplex's row of pairs;
@@ -561,15 +569,15 @@ impl<'a> Candidate<'a> {
 ///
 /// The work between two checks runs to its end, so a search can return
 /// later than the stop or the deadline by the time of one such step:
-/// building the geometry (projection, hull, lattice points, simplices and
-/// their faces), detecting symmetries
+/// projection, hull and lattice points, sorting the faces of the simplices,
+/// verifying a triangulation that was built directly, detecting symmetries
 /// ([`Settings::break_symmetries`]), adding the flag or carrier constraints
 /// ([`Settings::flag_sat`], [`Settings::flag_carrier`]), computing the
 /// central simplices (split, incremental and compact mode), or computing all pairs on
 /// the GPU ([`IntersectionBackend::Gpu`]). A search that ends before solving
-/// has zero counts, and still returns its geometry when asked to keep it
-/// (without any simplices, if it ended while listing them with
-/// [`Settings::short_first`]).
+/// has zero counts, and still returns its geometry when asked to keep it, but
+/// without any simplices if it ended while listing them
+/// ([`Geometry::has_all_simplices`] is then `false`).
 ///
 /// # Examples
 ///
@@ -632,6 +640,12 @@ pub struct Report {
     /// [`Settings::short_first`] it has the simplices of the last candidate
     /// set only ([`Geometry::has_all_simplices`]).
     pub geometry: Option<Geometry>,
+    /// Heights that induce the target found, one for each lattice point, if
+    /// the search built it directly from them ([`Settings::short_first`]).
+    /// They prove that it is regular, whether or not that was asked for.
+    /// `None` for every other target, also a regular one:
+    /// [`Triangulation::regularity_witness`] computes its heights.
+    pub heights: Option<Heights>,
 }
 
 impl Report {
@@ -694,8 +708,10 @@ pub struct Counts {
     /// Quadratic (regular and flag) triangulations seen, with `regular` and
     /// a flag option. Exact for a complete search.
     pub quadratic: Option<u64>,
-    /// Regularity LPs run by the search, with [`Settings::regular`]. Lazy
-    /// checks called from visitors are not counted.
+    /// Regularity tests of the search, with [`Settings::regular`]: one LP
+    /// each, except that a triangulation built directly from heights
+    /// ([`Report::heights`]) needs none. Lazy checks called from visitors are
+    /// not counted.
     pub regularity_tests: Option<u64>,
     /// The regularity-test cap ([`Settings::max_regularity_tests`]) skipped
     /// a test before any regular triangulation was seen: whether a regular
@@ -924,7 +940,7 @@ impl Job<'_, '_> {
         let clock = Instant::now();
         let mut owned = None;
         if let Input::Vertices(vertices) = input
-            && self.settings.short_first
+            && self.climbs()
         {
             return self.climb::<PROGRESS>(vertices, observer);
         }
@@ -932,6 +948,7 @@ impl Job<'_, '_> {
             Input::Vertices(vertices) => owned.insert(Geometry::build::<PROGRESS>(
                 vertices,
                 self.settings.simplices,
+                &|| self.interruption().is_some(),
                 observer,
             )?),
             Input::Geometry(geometry) => {
@@ -949,8 +966,17 @@ impl Job<'_, '_> {
         if matches!(input, Input::Vertices(_)) {
             timings.lattice = clock.elapsed();
         }
-        let found = self.search::<PROGRESS>(geometry, &mut timings, observer)?;
-        Ok(self.report::<PROGRESS>(found, timings, owned, observer))
+        let found = self.search::<PROGRESS>(geometry, false, &mut timings, observer)?;
+        Ok(self.report::<PROGRESS>(found, None, timings, owned, observer))
+    }
+
+    /// Whether a search from vertices starts with small candidate sets
+    /// ([`Settings::short_first`]).
+    fn climbs(&self) -> bool {
+        // Both want to see every simplex or candidate, and only once.
+        let complete = self.keep_geometry || self.visitor.is_some_and(|v| v.all);
+        self.settings.effective_short_first()
+            && (!complete || self.settings.short_first == Some(true))
     }
 
     /// The search of [`Settings::short_first`]: in growing candidate sets,
@@ -967,15 +993,25 @@ impl Job<'_, '_> {
             Geometry::without_candidates::<PROGRESS>(vertices, self.settings.simplices, observer)?;
         let mut ladder = Ladder::new(&geometry);
         let interrupted = || self.interruption().is_some();
+        let mut heights = None;
         let found = loop {
             let candidates = ladder.climb(&geometry, &interrupted)?;
-            let Some(Candidates { labels, complete }) = candidates else {
+            let Some(Candidates {
+                labels,
+                complete,
+                heights: certificate,
+            }) = candidates
+            else {
                 timings.lattice = timings.lattice.saturating_add(clock.elapsed());
                 break self.unsolved(self.interruption().unwrap_or(Outcome::Stopped));
             };
-            geometry.set_candidates::<PROGRESS>(labels, complete, observer)?;
+            geometry.set_candidates::<PROGRESS>(labels, complete, &interrupted, observer)?;
             timings.lattice = timings.lattice.saturating_add(clock.elapsed());
-            let found = self.search::<PROGRESS>(&geometry, &mut timings, observer)?;
+            let regular = certificate.is_some();
+            let found = self.search::<PROGRESS>(&geometry, regular, &mut timings, observer)?;
+            if found.outcome == Outcome::Found {
+                heights = certificate.map(Heights::of_all);
+            }
             // Only an exhausted set is worth growing.
             if complete || found.outcome != Outcome::Complete {
                 break found;
@@ -983,13 +1019,14 @@ impl Job<'_, '_> {
             clock = Instant::now();
             geometry.clear_candidates()?;
         };
-        Ok(self.report::<PROGRESS>(found, timings, Some(geometry), observer))
+        Ok(self.report::<PROGRESS>(found, heights, timings, Some(geometry), observer))
     }
 
     /// Ends a successful run; `geometry` is the one computed by the run.
     fn report<const PROGRESS: bool>(
         &self,
         found: Found,
+        heights: Option<Heights>,
         timings: StageTimes,
         geometry: Option<Geometry>,
         observer: &mut impl FnMut(Progress),
@@ -1005,6 +1042,7 @@ impl Job<'_, '_> {
             elapsed: self.start.elapsed(),
             triangulations: found.triangulations,
             geometry: geometry.filter(|_| keep),
+            heights,
         }
     }
 
@@ -1048,9 +1086,12 @@ impl Job<'_, '_> {
         }
     }
 
+    /// Searches the candidate simplices of `geometry`. `certified` if they
+    /// are exactly the simplices of one triangulation known to be regular.
     fn search<const PROGRESS: bool>(
         &self,
         geometry: &Geometry,
+        certified: bool,
         timings: &mut StageTimes,
         observer: &mut impl FnMut(Progress),
     ) -> Result<Found, Inner> {
@@ -1059,8 +1100,13 @@ impl Job<'_, '_> {
             return Ok(self.unsolved(outcome));
         }
         if geometry.simplex_count() == 0 {
-            // No simplex means no triangulation.
-            return Ok(self.unsolved(Outcome::Complete));
+            // No simplex means no triangulation, if none is missing.
+            let outcome = if geometry.has_all_simplices() {
+                Outcome::Complete
+            } else {
+                Outcome::Stopped
+            };
+            return Ok(self.unsolved(outcome));
         }
         let clock = Instant::now();
         let interrupted = || self.interruption().is_some();
@@ -1108,7 +1154,10 @@ impl Job<'_, '_> {
         let regularity = || {
             #[cfg(test)]
             tests::instrument::regularity_built();
-            geometry.regularity().with_learning(settings.regular_learn)
+            MaybeCertified {
+                test: geometry.regularity().with_learning(settings.regular_learn),
+                simplices: certified.then_some(geometry.simplex_count()),
+            }
         };
         let (found, mut counts) = match (settings.regular, settings.checks_flag()) {
             (false, false) => {
@@ -1201,6 +1250,41 @@ impl Job<'_, '_> {
             counts,
             triangulations: found.triangulations,
         })
+    }
+}
+
+/// A regularity test that knows the answer for one triangulation.
+struct MaybeCertified<C> {
+    test: C,
+    /// The candidates are this many simplices and form one triangulation that
+    /// is certified to be regular.
+    simplices: Option<usize>,
+}
+
+impl<C: Classify> Classify for MaybeCertified<C> {
+    type Error = C::Error;
+
+    fn accepts_all(&self) -> bool {
+        self.test.accepts_all()
+    }
+
+    fn is_target(&self, simplices: &[u32]) -> Result<bool, Self::Error> {
+        Ok(self.classify(simplices)?.target)
+    }
+
+    fn classify(&self, simplices: &[u32]) -> Result<Classification, Self::Error> {
+        if self.simplices == Some(simplices.len()) {
+            // All candidates, each once.
+            return Ok(Classification {
+                regular: Some(true),
+                ..Classification::from(true)
+            });
+        }
+        self.test.classify(simplices)
+    }
+
+    fn register_stop(&self, stop: &Arc<AtomicBool>) {
+        self.test.register_stop(stop);
     }
 }
 

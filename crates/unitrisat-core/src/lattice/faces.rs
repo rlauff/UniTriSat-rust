@@ -203,6 +203,17 @@ impl Faces {
 /// returned by [`crate::hull::facets`]) and listed with the simplices
 /// containing it.
 pub fn faces(points: &Matrix, facets: &[Facet], simplices: &[u32]) -> Result<Faces, FacesError> {
+    faces_until(points, facets, simplices, &|| false)?.ok_or(FacesError::Internal)
+}
+
+/// [`faces`], or `None` if `interrupted` returned `true`. It is asked between
+/// the steps and every 65536 face slots, but not while the slots are sorted.
+pub fn faces_until(
+    points: &Matrix,
+    facets: &[Facet],
+    simplices: &[u32],
+    interrupted: &(dyn Fn() -> bool + Sync),
+) -> Result<Option<Faces>, FacesError> {
     let d = points.columns();
     if let Some(facet) = facets.iter().find(|f| f.normal.len() != d) {
         return Err(FacesError::Dimension {
@@ -249,7 +260,11 @@ pub fn faces(points: &Matrix, facets: &[Facet], simplices: &[u32]) -> Result<Fac
         width: d,
         on_facets: &on_facets,
         words,
+        interrupted,
     };
+    if interrupted() {
+        return Ok(None);
+    }
     // The slots by face, and by slot number (so by simplex) within a face.
     if key_bits <= u64::BITS {
         let keys: Vec<u64> = slots.keys(bits, slot_bits).ok_or(FacesError::Internal)?;
@@ -377,15 +392,18 @@ struct Group<'a> {
     on_facets: &'a [u64],
     /// Words per point in `on_facets`.
     words: usize,
+    /// Asked now and then whether to give up.
+    interrupted: &'a (dyn Fn() -> bool + Sync),
 }
 
 impl Group<'_> {
     /// The faces, from the slots in order, each with a value that is the same
-    /// for slots of one face and differs between neighbouring faces.
+    /// for slots of one face and differs between neighbouring faces. `None` if
+    /// interrupted.
     fn faces<T: PartialEq>(
         &self,
         order: impl Iterator<Item = Option<(T, u32)>>,
-    ) -> Result<Faces, FacesError> {
+    ) -> Result<Option<Faces>, FacesError> {
         let internal_error = || FacesError::Internal;
         let slot_count = self.slots.simplices.len();
         let mut faces = Faces {
@@ -411,6 +429,9 @@ impl Group<'_> {
         let mut face = 0u32;
         let mut position = 0u32;
         for item in order {
+            if position.trailing_zeros() >= 16 && (self.interrupted)() {
+                return Ok(None);
+            }
             let (value, slot) = item.ok_or_else(internal_error)?;
             let same = previous.as_ref() == Some(&value);
             if !same {
@@ -447,7 +468,7 @@ impl Group<'_> {
         faces.labels.shrink_to_fit();
         faces.internal.shrink_to_fit();
         faces.offsets.shrink_to_fit();
-        Ok(faces)
+        Ok(Some(faces))
     }
 }
 

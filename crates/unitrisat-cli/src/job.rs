@@ -422,6 +422,13 @@ pub fn run_streaming_with_progress(
     streaming(index, vertices, settings, sink, Some(observer))
 }
 
+/// The settings for a job that keeps the geometry for its points and the
+/// targets only: they may leave out other simplices, which a kept geometry
+/// would otherwise include ([`Settings::short_first`]).
+fn any_geometry(settings: &Settings) -> Settings {
+    settings.with_short_first(Some(settings.effective_short_first()))
+}
+
 fn streaming(
     index: u64,
     vertices: &Matrix,
@@ -430,7 +437,7 @@ fn streaming(
     observer: Option<&mut dyn FnMut(Progress)>,
 ) -> Result<Stream, JobError> {
     let start = Instant::now();
-    let search = Search::new(vertices, settings)
+    let search = Search::new(vertices, &any_geometry(settings))
         .keep_geometry()
         .for_each_target(|candidate| {
             if sink(Target(candidate.triangulation())) {
@@ -466,7 +473,8 @@ fn streaming(
 }
 
 /// Runs the search, retaining the targets selected by `retain`, with the
-/// geometry in projected coordinates.
+/// geometry in projected coordinates. In automatic mode it may have only some
+/// of the simplices.
 pub fn run_detailed(
     index: u64,
     vertices: &Matrix,
@@ -474,7 +482,7 @@ pub fn run_detailed(
     retain: Retain,
 ) -> Result<Detailed, JobError> {
     let start = Instant::now();
-    let report = Search::new(vertices, settings)
+    let report = Search::new(vertices, &any_geometry(settings))
         .retain(retain)
         .keep_geometry()
         .run()?;

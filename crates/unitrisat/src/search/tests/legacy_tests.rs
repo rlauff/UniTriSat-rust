@@ -192,7 +192,7 @@ fn settings() -> Settings {
         flag_sat: false,
         flag_carrier: false,
         break_symmetries: false,
-        short_first: false,
+        short_first: None,
         max_solutions: None,
         max_regularity_tests: None,
         timeout: None,

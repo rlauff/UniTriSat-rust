@@ -5,21 +5,34 @@
 //! next rung offers more candidates, and the last rung offers all of them, so
 //! that a search which exhausts the ladder is exact.
 //!
+//! The first rung ([`front`]) offers the simplices of one regular
+//! triangulation that needed no search. It goes through the same formula,
+//! classifiers and visitors as every other set, so nothing depends on where
+//! the candidates came from; the formula of a single triangulation is solved
+//! by propagation.
+//!
 //! A new source of candidates is a new [`Rung`]: list them in
 //! [`Ladder::climb`] and say there which rung follows.
 //!
 //! [`Settings::short_first`]: crate::Settings::short_first
 
 use crate::{error::Inner, geometry::Geometry};
-use unitrisat_core::lattice::{self, Near, NearError, Restriction};
+use rug::Integer;
+use unitrisat_core::{
+    front,
+    lattice::{self, Near, NearError, NearSimplices, Restriction},
+};
 
 /// Where the next candidates come from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Rung {
+    /// A regular unimodular triangulation, with this many attempts left.
+    Front { attempts: usize },
     /// The unimodular simplices with edges among this many shortest ones;
     /// repeated with more edges until these are all edges.
     Near { edges: usize },
-    /// Every unimodular simplex, for inputs beyond the range of [`Near`].
+    /// Every unimodular simplex, for small inputs and for those beyond the
+    /// range of [`Near`].
     Complete,
 }
 
@@ -29,12 +42,38 @@ pub(super) struct Candidates {
     pub(super) labels: Vec<u32>,
     /// Whether these are all simplices.
     pub(super) complete: bool,
+    /// If the candidates are exactly the simplices of one regular
+    /// triangulation: heights that prove it, one per point.
+    pub(super) heights: Option<Vec<Integer>>,
 }
 
 /// The sequence of candidate sets of one search.
 pub(super) struct Ladder {
     rung: Rung,
+    /// Edges of the first [`Rung::Near`].
+    edges: usize,
+    /// The first set of [`Rung::Near`], if a front needed its simplices
+    /// before that rung was reached.
+    listed: Option<NearSimplices>,
+    /// State of the random choices of the fronts.
+    random: u64,
 }
+
+/// Inputs with at most this many sets of `dimension + 1` points start with the
+/// complete set: listing it costs no more than a front.
+const COMPLETE_BELOW: u64 = 10_000;
+
+/// Fronts tried before the short simplices. More find a triangulation of a few
+/// more polytopes, but cost all those without one.
+const FRONTS: usize = 4;
+
+/// Simplices of one front at most. Fronts end at their first defect, so only
+/// triangulations with more simplices are given up.
+const FRONT_CAP: usize = 3_000_000;
+
+/// Short simplices offered to the fronts as seeds, for polytopes without a
+/// unimodular corner.
+const SEEDS: usize = 64;
 
 /// Average number of short edges at a point on the first rung. Small sets
 /// without a target cost little, so the exact value matters little.
@@ -59,11 +98,30 @@ fn growth_percent(dimension: usize) -> usize {
 impl Ladder {
     /// The ladder for the points of `geometry`.
     pub(super) fn new(geometry: &Geometry) -> Self {
+        let small = simplex_bound(geometry) <= COMPLETE_BELOW;
+        #[cfg(test)]
+        let small = super::tests::instrument::small(small);
+        let fronts = FRONTS;
+        #[cfg(test)]
+        let fronts = super::tests::instrument::fronts(fronts);
+        Self::starting(
+            geometry,
+            if small {
+                Rung::Complete
+            } else {
+                Rung::Front { attempts: fronts }
+            },
+        )
+    }
+
+    fn starting(geometry: &Geometry, rung: Rung) -> Self {
         let points = geometry.projected_points().rows();
-        // Every edge has two ends.
-        let edges = points.saturating_mul(FIRST_DEGREE).div_ceil(2);
         Self {
-            rung: Rung::Near { edges },
+            rung,
+            // Every edge has two ends.
+            edges: points.saturating_mul(FIRST_DEGREE).div_ceil(2),
+            listed: None,
+            random: 0,
         }
     }
 
@@ -75,12 +133,35 @@ impl Ladder {
         geometry: &Geometry,
         interrupted: &(dyn Fn() -> bool + Sync),
     ) -> Result<Option<Candidates>, Inner> {
-        let points = geometry.projected_points();
         loop {
+            if interrupted() {
+                return Ok(None);
+            }
             match self.rung {
+                Rung::Front { attempts } => {
+                    let Some(left) = attempts.checked_sub(1) else {
+                        self.rung = Rung::Near { edges: self.edges };
+                        continue;
+                    };
+                    let found = self.front(geometry, interrupted);
+                    if interrupted() {
+                        return Ok(None);
+                    }
+                    self.rung = Rung::Front {
+                        // Another attempt would fail in the same way.
+                        attempts: if found.is_err() { 0 } else { left },
+                    };
+                    // Every failure only means that this rung has no
+                    // candidates; the later ones do not depend on it.
+                    if let Ok(Some(found)) = found {
+                        return Ok(Some(found));
+                    }
+                }
                 Rung::Near { edges } => {
-                    let found = Near::new(points, geometry.hull_facets())
-                        .and_then(|near| near.simplices(edges, interrupted));
+                    let found = match self.listed.take() {
+                        Some(found) => Ok(Some(found)),
+                        None => near(geometry, edges, interrupted),
+                    };
                     match found {
                         Ok(None) => return Ok(None),
                         Ok(Some(found)) => {
@@ -91,6 +172,7 @@ impl Ladder {
                                 return Ok(Some(Candidates {
                                     labels: found.labels,
                                     complete: found.complete,
+                                    heights: None,
                                 }));
                             }
                         }
@@ -99,14 +181,120 @@ impl Ladder {
                     }
                 }
                 Rung::Complete => {
-                    return Ok(Some(Candidates {
-                        labels: lattice::simplices(points, Restriction::Unimodular)?,
+                    let points = geometry.projected_points();
+                    let labels =
+                        lattice::simplices_until(points, Restriction::Unimodular, interrupted)?;
+                    return Ok(labels.map(|labels| Candidates {
+                        labels,
                         complete: true,
+                        heights: None,
                     }));
                 }
             }
         }
     }
+
+    /// One attempt at a regular unimodular triangulation. `None` if it failed
+    /// or was interrupted.
+    fn front(
+        &mut self,
+        geometry: &Geometry,
+        interrupted: &(dyn Fn() -> bool + Sync),
+    ) -> Result<Option<Candidates>, FrontFailure> {
+        let points = geometry.projected_points();
+        let facets = geometry.hull_facets();
+        let width = points.columns().saturating_add(1);
+        let random = &mut self.random;
+        let mut choose = |k: usize| below(random, k);
+        if self.listed.is_none() && front::corner_seed(points, facets, 16, &mut choose)?.is_none() {
+            // No unimodular corner to start from: start from short simplices,
+            // which are also the first set after the fronts.
+            let mut edges = self.edges;
+            let found = loop {
+                let Some(found) = near(geometry, edges, interrupted)? else {
+                    return Ok(None);
+                };
+                if found.complete || !found.labels.is_empty() {
+                    break found;
+                }
+                edges = more(found.edges, geometry.dimension());
+            };
+            self.listed = Some(found);
+        }
+        let seeds = self.listed.as_ref().map_or(&[][..], |near| {
+            let end = near.labels.len().min(SEEDS.saturating_mul(width));
+            near.labels.get(..end).unwrap_or_default()
+        });
+        let found = front::regular_triangulation(
+            points,
+            facets,
+            seeds,
+            1,
+            FRONT_CAP,
+            &mut choose,
+            &mut || interrupted(),
+        )?;
+        Ok(found.map(|found| {
+            // In the order of the other candidate sets.
+            let mut simplices: Vec<&[u32]> = found.simplices.chunks_exact(width).collect();
+            simplices.sort_unstable();
+            Candidates {
+                labels: simplices.concat(),
+                complete: false,
+                heights: Some(found.heights),
+            }
+        }))
+    }
+}
+
+/// Why an attempt of [`Rung::Front`] cannot be made for this input.
+#[derive(Debug, thiserror::Error)]
+enum FrontFailure {
+    #[error(transparent)]
+    Front(#[from] front::FrontError),
+    #[error(transparent)]
+    Near(#[from] NearError),
+}
+
+fn near(
+    geometry: &Geometry,
+    edges: usize,
+    interrupted: &(dyn Fn() -> bool + Sync),
+) -> Result<Option<NearSimplices>, NearError> {
+    Near::new(geometry.projected_points(), geometry.hull_facets())?.simplices(edges, interrupted)
+}
+
+/// The number of sets of `dimension + 1` lattice points, or `u64::MAX` if it
+/// is larger.
+fn simplex_bound(geometry: &Geometry) -> u64 {
+    let points = u64::try_from(geometry.projected_points().rows()).unwrap_or(u64::MAX);
+    let width = u64::try_from(geometry.dimension()).map_or(u64::MAX, |d| d.saturating_add(1));
+    let mut sets = 1u64;
+    for chosen in 0..width.min(points) {
+        // The product is `chosen + 1` times the next binomial coefficient.
+        let next = sets
+            .checked_mul(points.saturating_sub(chosen))
+            .and_then(|product| product.checked_div(chosen.saturating_add(1)));
+        let Some(next) = next else {
+            return u64::MAX;
+        };
+        sets = next;
+    }
+    if width > points { 0 } else { sets }
+}
+
+/// A pseudorandom number below `k` (0 for `k = 0`), by splitmix64.
+fn below(state: &mut u64, k: usize) -> usize {
+    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^= z >> 31;
+    u64::try_from(k)
+        .ok()
+        .and_then(|k| z.checked_rem(k))
+        .and_then(|z| usize::try_from(z).ok())
+        .unwrap_or(0)
 }
 
 /// The number of edges after `edges`: strictly more, so that every rung adds
@@ -124,10 +312,20 @@ mod tests {
     use crate::{Matrix, Simplices, families};
     use std::collections::BTreeSet;
 
-    /// The candidate sets of a polytope, up to the complete one.
+    fn geometry(vertices: &Matrix) -> Geometry {
+        Geometry::new(vertices, Simplices::Unimodular).unwrap()
+    }
+
+    /// The ladder without its shortcut for small inputs and without fronts.
+    fn near_only(geometry: &Geometry) -> Ladder {
+        Ladder::starting(geometry, Rung::Front { attempts: 0 })
+    }
+
+    /// The candidate sets of a polytope after the fronts, up to the complete
+    /// one.
     fn sets(vertices: &Matrix) -> Vec<BTreeSet<Vec<u32>>> {
-        let geometry = Geometry::new(vertices, Simplices::Unimodular).unwrap();
-        let mut ladder = Ladder::new(&geometry);
+        let geometry = geometry(vertices);
+        let mut ladder = near_only(&geometry);
         let mut sets = Vec::new();
         loop {
             let found = ladder.climb(&geometry, &|| false).unwrap().unwrap();
@@ -161,12 +359,103 @@ mod tests {
 
     #[test]
     fn an_interruption_ends_the_climb() {
-        let geometry =
-            Geometry::new(&families::hypercube(3).unwrap(), Simplices::Unimodular).unwrap();
+        let geometry = geometry(&families::hypercube(3).unwrap());
+        for rung in [
+            Rung::Front { attempts: 1 },
+            Rung::Near { edges: 20 },
+            Rung::Complete,
+        ] {
+            let mut ladder = Ladder::starting(&geometry, rung);
+            assert!(ladder.climb(&geometry, &|| true).unwrap().is_none());
+            // Nothing was lost: the same rung is still next.
+            assert_eq!(ladder.rung, rung);
+            assert!(ladder.climb(&geometry, &|| false).unwrap().is_some());
+        }
+    }
+
+    #[test]
+    fn small_inputs_start_with_all_simplices() {
+        // 20 points in dimension 3 are 4845 sets of 4, 35 points are 52360.
+        for (side, bound, rung) in [
+            (3, 4845, Rung::Complete),
+            (4, 52360, Rung::Front { attempts: FRONTS }),
+        ] {
+            let geometry = geometry(&families::scaled_simplex(3, side).unwrap());
+            assert_eq!(simplex_bound(&geometry), bound);
+            assert_eq!(Ladder::new(&geometry).rung, rung);
+        }
+        let segment = Matrix::new(1, vec![0, 5]).unwrap();
+        assert_eq!(simplex_bound(&geometry(&segment)), 15);
+    }
+
+    #[test]
+    fn fronts_are_regular_triangulations_and_then_the_ladder_goes_on() {
+        let geometry = geometry(&families::scaled_simplex(3, 4).unwrap());
         let mut ladder = Ladder::new(&geometry);
-        assert!(ladder.climb(&geometry, &|| true).unwrap().is_none());
-        // Nothing was lost: the same rung is still next.
-        assert!(ladder.climb(&geometry, &|| false).unwrap().is_some());
+        let mut fronts = 0;
+        loop {
+            let found = ladder.climb(&geometry, &|| false).unwrap().unwrap();
+            let Some(heights) = found.heights else {
+                assert!(!found.labels.is_empty() && fronts >= 1);
+                break;
+            };
+            fronts += 1;
+            assert!(!found.complete);
+            assert_eq!(heights.len(), 35);
+            assert_eq!(found.labels.len(), 64 * 4);
+            let simplices: Vec<&[u32]> = found.labels.chunks(4).collect();
+            assert!(simplices.is_sorted());
+            let (points, facets) = (geometry.projected_points(), geometry.hull_facets());
+            assert!(front::is_triangulation(points, facets, &found.labels).unwrap());
+        }
+        assert!(fronts <= FRONTS);
+    }
+
+    #[test]
+    fn polytopes_without_a_unimodular_corner_seed_the_front_with_short_simplices() {
+        // Every corner of this octahedron has four facets, any three of which
+        // have determinant 4.
+        let geometry = geometry(&families::cross_polytope(3).unwrap());
+        let (points, facets) = (geometry.projected_points(), geometry.hull_facets());
+        let mut choose = |_: usize| 0;
+        let corner = front::corner_seed(points, facets, 16, &mut choose).unwrap();
+        assert_eq!(corner, None);
+        let mut ladder = Ladder::starting(&geometry, Rung::Front { attempts: 1 });
+        let found = ladder.climb(&geometry, &|| false).unwrap().unwrap();
+        assert!(found.heights.is_some());
+        assert_eq!(found.labels.len(), 8 * 4);
+        // The listed simplices are the next set.
+        assert!(ladder.listed.is_some());
+        let next = ladder.climb(&geometry, &|| false).unwrap().unwrap();
+        assert!(ladder.listed.is_none() && next.heights.is_none());
+    }
+
+    #[test]
+    fn inputs_without_triangulation_fall_through_to_all_simplices() {
+        // An empty Reeve tetrahedron, alone and with a unit simplex on one
+        // facet.
+        let reeve = vec![0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 2];
+        let mixed = [&reeve[..], &[0, 0, -1]].concat();
+        for (vertices, simplices) in [(reeve, 0), (mixed, 4)] {
+            let geometry = geometry(&Matrix::new(3, vertices).unwrap());
+            let mut ladder = Ladder::starting(&geometry, Rung::Front { attempts: FRONTS });
+            let found = loop {
+                let found = ladder.climb(&geometry, &|| false).unwrap().unwrap();
+                assert!(found.heights.is_none());
+                if found.complete {
+                    break found;
+                }
+            };
+            assert_eq!(found.labels.len(), 4 * simplices);
+        }
+    }
+
+    #[test]
+    fn random_choices_are_in_range() {
+        let mut state = 0;
+        assert_eq!(below(&mut state, 0), 0);
+        let seen: BTreeSet<usize> = (0..200).map(|_| below(&mut state, 7)).collect();
+        assert_eq!(seen, (0..7).collect());
     }
 
     #[test]

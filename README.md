@@ -69,9 +69,12 @@ Lines starting with `#` are comments. Prepare subsets or chunks as separate file
 ./target/release/unitrisat polytopes.txt --regular --flag-sat --parallel=4
 ```
 
-The default searches for the first unimodular triangulation of each polytope,
-using PicoSAT and a compact formula. Live output shows worker
-progress, counts, elapsed time and an estimated time remaining.
+The default searches for the first unimodular triangulation of each polytope.
+For all but small polytopes it first tries to build a regular one directly,
+without a SAT solver's search, and verifies it exactly; otherwise it uses
+PicoSAT and a compact formula on growing sets of simplices, at last on all of
+them. Live output shows worker progress, counts, elapsed time and an estimated
+time remaining.
 
 ## Main options
 
@@ -83,9 +86,9 @@ progress, counts, elapsed time and an estimated time remaining.
 | `--flag-sat` | Encode flagness directly in SAT. With `--regular`, search for quadratic (regular and flag) triangulations. |
 | `--flag-carrier` | Add level-2/3 carrier SAT constraints and check every candidate for flagness exactly; unimodular only. See [carrier filtering](docs/FLAG_CARRIER.md). |
 | `--break-symmetries` | Prune symmetric candidates in first-target searches (ignored with `--all`); existence results are preserved, other counts become lower bounds. See [symmetry breaking](docs/SYMMETRY.md). |
-| `--short-first` | Search the simplices with short edges first, then growing sets up to all simplices; answers stay exact, but proving that there is none takes about twice as long. For the first triangulation of large polytopes; not with `--all` or `--simplices=nondegenerate`. |
+| `--short-first[=false]` | Before listing all simplices, try to build a regular triangulation directly, then search growing sets of simplices with short edges. Answers stay exact, but proving that there is none can take about twice as long. On by default for the first unimodular triangulation, unless `--mode` is given; `--short-first=false` turns it off. Not with `--all` or `--simplices=nondegenerate`. |
 | `--regular-learn` | With `--regular`, learn clauses from nonregular candidates; optional and not always faster. |
-| `--mode=auto\|serial\|split\|incremental\|compact` | Default `auto`: `compact` for the first triangulation, `serial` with `--all`. Solve the full formula, split one polytope's search, add intersection clauses while solving, or solve a compact formula (fastest for large polytopes, usually with `--solver=kissat`). |
+| `--mode=auto\|serial\|split\|incremental\|compact` | Default `auto`: `compact` with small candidate sets first (`--short-first`) for the first triangulation, `serial` with `--all`. Solve the full formula, split one polytope's search, add intersection clauses while solving, or solve a compact formula (fastest for large polytopes, usually with `--solver=kissat`). |
 | `--solver=picosat\|cadical\|kissat` | Choose the SAT solver. |
 | `--parallel[=N]` | Process multiple polytopes concurrently; bare flag uses four workers. |
 | `--backend=cpu\|gpu` | Choose intersection computation; GPU requires the CUDA build below (alias `--intersection-backend`). |

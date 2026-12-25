@@ -445,6 +445,8 @@ fn minors_and_elimination_agree_for_every_word_width() {
                 restriction,
                 minors: Minors::new(d),
                 columns: Columns::new(&points),
+                interrupted: &|| false,
+                halted: AtomicBool::new(false),
             };
             for base in 0..n - d {
                 let (mut fast, mut slow) = (Vec::new(), Vec::new());
@@ -469,9 +471,37 @@ fn minors_that_overflow_are_left_to_the_elimination() {
         restriction: Restriction::Nondegenerate,
         minors: Minors::new(2),
         columns: Columns::new(&points),
+        interrupted: &|| false,
+        halted: AtomicBool::new(false),
     };
     let expanded = walk.expand(walk.minors.as_ref().unwrap(), 0, &mut Vec::new());
     assert!(expanded.is_none());
     let all = simplices(&points, Restriction::Nondegenerate).unwrap();
     assert_eq!(all, [0, 1, 2, 0, 1, 3, 0, 2, 3, 1, 2, 3]);
+}
+
+#[test]
+fn an_interruption_gives_no_partial_list() {
+    let side = 0..5i64;
+    let values = side
+        .clone()
+        .flat_map(|x| side.clone().flat_map(move |y| [x, y]))
+        .collect();
+    let points = Matrix::new(2, values).unwrap();
+    let all = simplices(&points, Restriction::Unimodular).unwrap();
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    let never = || {
+        calls.fetch_add(1, Ordering::SeqCst);
+        false
+    };
+    let listed = simplices_until(&points, Restriction::Unimodular, &never).unwrap();
+    assert_eq!(listed, Some(all));
+    let calls = calls.into_inner();
+    assert!(calls >= 23, "{calls}");
+    for allowed in 0..calls {
+        let asked = std::sync::atomic::AtomicUsize::new(0);
+        let after = || asked.fetch_add(1, Ordering::SeqCst) >= allowed;
+        let listed = simplices_until(&points, Restriction::Unimodular, &after).unwrap();
+        assert_eq!(listed, None, "{allowed}");
+    }
 }

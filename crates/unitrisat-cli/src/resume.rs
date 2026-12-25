@@ -78,7 +78,7 @@ struct SavedSettings {
     #[serde(default)]
     break_symmetries: bool,
     #[serde(default)]
-    short_first: bool,
+    short_first: Option<bool>,
     max_solutions: Option<NonZeroU64>,
     max_regularity_tests: Option<NonZeroU64>,
     timeout: Option<Duration>,

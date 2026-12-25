@@ -264,3 +264,19 @@ fn slots_on_demand_equal_the_faces_without_each_vertex() {
         }
     }
 }
+
+#[test]
+fn interrupted_faces_are_none() {
+    let points = Matrix::new(2, vec![0, 0, 0, 1, 1, 0, 1, 1]).unwrap();
+    let facets = crate::hull::facets(&points).unwrap();
+    let simplices = [0u32, 1, 2, 1, 2, 3];
+    for allowed in 0..2 {
+        let asked = std::sync::atomic::AtomicUsize::new(0);
+        let after = || asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= allowed;
+        assert_eq!(faces_until(&points, &facets, &simplices, &after), Ok(None));
+    }
+    assert_eq!(
+        faces_until(&points, &facets, &simplices, &|| false),
+        faces(&points, &facets, &simplices).map(Some)
+    );
+}

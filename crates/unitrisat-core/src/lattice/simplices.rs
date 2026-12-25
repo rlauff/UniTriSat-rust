@@ -36,6 +36,7 @@ use super::minors::Minors;
 use crate::matrix::Matrix;
 use rayon::prelude::*;
 use rug::Integer;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Which nondegenerate simplices to keep.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -67,6 +68,17 @@ const PARALLEL_THRESHOLD: usize = 32;
 /// lexicographic order of their labels, independently of the thread count.
 /// Fewer than `d + 1` points give an empty list.
 pub fn simplices(points: &Matrix, restriction: Restriction) -> Result<Vec<u32>, SimplicesError> {
+    simplices_until(points, restriction, &|| false)?.ok_or(SimplicesError::Internal)
+}
+
+/// [`simplices`], or `None` if `interrupted` returned `true`. It is asked
+/// before each base point and every 1024 combinations of the walk, from every
+/// thread of the current rayon pool.
+pub fn simplices_until(
+    points: &Matrix,
+    restriction: Restriction,
+    interrupted: &(dyn Fn() -> bool + Sync),
+) -> Result<Option<Vec<u32>>, SimplicesError> {
     let n = points.rows();
     let d = points.columns();
     if d == 0 {
@@ -80,7 +92,7 @@ pub fn simplices(points: &Matrix, restriction: Restriction) -> Result<Vec<u32>, 
     let bases = n.saturating_sub(d);
     if bases == 0 {
         // No simplex; return before allocating the d × d elimination.
-        return Ok(Vec::new());
+        return Ok(Some(Vec::new()));
     }
     let walk = Walk {
         points: points.values(),
@@ -89,6 +101,8 @@ pub fn simplices(points: &Matrix, restriction: Restriction) -> Result<Vec<u32>, 
         restriction,
         minors: Minors::new(d),
         columns: Columns::new(points),
+        interrupted,
+        halted: AtomicBool::new(false),
     };
     let mut per_base: Vec<Vec<u32>> = if n < PARALLEL_THRESHOLD || rayon::current_num_threads() <= 1
     {
@@ -105,13 +119,16 @@ pub fn simplices(points: &Matrix, restriction: Restriction) -> Result<Vec<u32>, 
             )
             .collect::<Result<_, _>>()?
     };
+    if walk.halted.into_inner() {
+        return Ok(None);
+    }
     // Free every part once it is copied.
     let total = per_base.iter().map(Vec::len).sum();
     let mut all = Vec::with_capacity(total);
     for part in &mut per_base {
         all.extend(std::mem::take(part));
     }
-    Ok(all)
+    Ok(Some(all))
 }
 
 /// Exact integers for the elimination.
@@ -310,9 +327,26 @@ struct Walk<'a> {
     minors: Option<Minors>,
     /// The points by coordinate, for the fast lane.
     columns: Columns,
+    /// Asked now and then whether to give up.
+    interrupted: &'a (dyn Fn() -> bool + Sync),
+    /// The answer was yes: every walk ends early, and the lists are partial.
+    halted: AtomicBool,
 }
 
 impl Walk<'_> {
+    /// Whether to end the walk; asks at the first and every 1024th call with
+    /// the same counter.
+    #[inline]
+    fn halt(&self, calls: &mut u32) -> bool {
+        let ask = *calls & 1023 == 0;
+        *calls = calls.wrapping_add(1);
+        if ask && (self.halted.load(Ordering::Relaxed) || (self.interrupted)()) {
+            self.halted.store(true, Ordering::Relaxed);
+            return true;
+        }
+        false
+    }
+
     /// Point `label` as a row.
     fn point(&self, label: usize) -> Option<&[i64]> {
         let start = label.checked_mul(self.d)?;
@@ -356,7 +390,11 @@ impl Walk<'_> {
         let deepest = self.d.checked_sub(1)?;
         let mut prefix = vec![u32::try_from(base).ok()?; self.d];
         let mut level = 0;
+        let mut calls = 0;
         loop {
+            if self.halt(&mut calls) {
+                return Some(());
+            }
             let label = *labels.get(level)?;
             if level == deepest {
                 // Every later point at once.
@@ -411,8 +449,12 @@ impl Walk<'_> {
     ) -> Option<()> {
         let origin = self.point(base)?;
         let mut level = 0;
+        let mut calls = 0;
         *state.labels.first_mut()? = base.checked_add(1)?;
         loop {
+            if self.halt(&mut calls) {
+                return Some(());
+            }
             let label = *state.labels.get(level)?;
             match state.load(level, self.point(label)?, origin)? {
                 Level::Pivot => {

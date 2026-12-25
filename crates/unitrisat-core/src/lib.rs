@@ -39,6 +39,7 @@ pub mod cnf;
 pub mod enumerate;
 pub mod families;
 pub mod flag;
+pub mod front;
 pub mod hull;
 pub mod input;
 pub mod intersect;

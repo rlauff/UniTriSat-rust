@@ -145,10 +145,10 @@
 //! - [`Settings::break_symmetries`] removes symmetric copies in
 //!   first-target searches. It preserves whether a target exists; counts are
 //!   lower bounds, not orbit counts.
-//! - [`Settings::short_first`] restricts the candidate simplices of a
-//!   first-target search. [`Outcome::Complete`] still means that no target
-//!   exists, since the last set has all simplices; the counts are those of
-//!   the last set searched.
+//! - [`Settings::short_first`], on by default for the first unimodular
+//!   target, restricts the candidate simplices of a first-target search.
+//!   [`Outcome::Complete`] still means that no target exists, since the last
+//!   set has all simplices; the counts are those of the last set searched.
 //!
 //! Errors are separate from incomplete results: [`Search::run`] returns
 //! `Err` only when a stage fails (see [`ErrorKind`]); stopping early is
@@ -169,7 +169,7 @@
 //!
 //! | [`Mode`] | How |
 //! |---|---|
-//! | [`Mode::Auto`] (default) | [`Mode::Compact`] for [`Goal::First`], [`Mode::Serial`] for [`Goal::All`]. |
+//! | [`Mode::Auto`] (default) | [`Mode::Compact`] for [`Goal::First`], with [`Settings::short_first`] if the simplices are unimodular; [`Mode::Serial`] for [`Goal::All`]. |
 //! | [`Mode::Serial`] | One solver on the full formula. |
 //! | [`Mode::Split`] | The full formula, split by which simplex contains a fixed generic interior point: one solver per group of these simplices, on the rayon threads. |
 //! | [`Mode::Incremental`] | One solver on a reduced formula; intersection clauses are computed on the other threads and added while it solves. |
@@ -178,9 +178,11 @@
 //! [`Settings::flag_sat`] encodes flagness in the formula,
 //! [`Settings::flag_carrier`] adds carrier constraints and an exact flag
 //! check, and [`Settings::break_symmetries`] adds symmetry-breaking clauses.
-//! [`Settings::short_first`] searches growing sets of simplices with short
-//! edges instead of listing all simplices first, which can find a
-//! triangulation where the complete formula does not fit in memory.
+//! With [`Settings::short_first`], the default for the first unimodular
+//! target, a search first tries to build a regular triangulation directly
+//! (then [`Report::heights`] proves its regularity) and searches growing sets
+//! of simplices with short edges, instead of listing all simplices first. This
+//! can find a triangulation where the complete formula does not fit in memory.
 //! The background, measurements and trade-offs are documented on GitHub:
 //! [performance], [flag encoding], [carrier filtering], [symmetry breaking],
 //! [regularity learning] and [incremental solving].

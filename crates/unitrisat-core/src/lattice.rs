@@ -25,10 +25,10 @@ mod points;
 mod simplices;
 
 pub use central::{Central, CentralError, central};
-pub use faces::{Face, Faces, FacesError, faces};
+pub use faces::{Face, Faces, FacesError, faces, faces_until};
 pub use near::{Near, NearError, NearSimplices};
 pub use points::{PointsError, lattice_points};
-pub use simplices::{Restriction, SimplicesError, simplices};
+pub use simplices::{Restriction, SimplicesError, simplices, simplices_until};
 
 /// Failure of the projection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]

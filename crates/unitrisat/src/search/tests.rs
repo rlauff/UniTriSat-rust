@@ -13,6 +13,33 @@ pub(super) mod instrument {
     thread_local! {
         static KEEPS: RefCell<Vec<Keep>> = const { RefCell::new(Vec::new()) };
         static REGULARITY: Cell<usize> = const { Cell::new(0) };
+        static SMALL: Cell<Option<bool>> = const { Cell::new(None) };
+        static FRONTS: Cell<Option<usize>> = const { Cell::new(None) };
+    }
+
+    /// Replaces the start of every ladder on this thread until the guard is
+    /// dropped: whether inputs count as small, and the number of fronts.
+    pub(crate) fn ladder(small: bool, fronts: usize) -> LadderGuard {
+        SMALL.set(Some(small));
+        FRONTS.set(Some(fronts));
+        LadderGuard
+    }
+
+    pub(crate) struct LadderGuard;
+
+    impl Drop for LadderGuard {
+        fn drop(&mut self) {
+            SMALL.set(None);
+            FRONTS.set(None);
+        }
+    }
+
+    pub(crate) fn small(small: bool) -> bool {
+        SMALL.get().unwrap_or(small)
+    }
+
+    pub(crate) fn fronts(fronts: usize) -> usize {
+        FRONTS.get().unwrap_or(fronts)
     }
 
     /// Records the retention passed to the core enumeration.
@@ -613,6 +640,7 @@ fn assert_known(report: &Report, vertices: &Matrix) {
 
 #[test]
 fn short_first_agrees_with_complete_searches() {
+    let _ladder = instrument::ladder(false, 0);
     // A lower-dimensional triangle, and the empty Reeve tetrahedron without
     // unimodular simplices.
     let tilted = Matrix::new(3, vec![3, 0, 0, 0, 3, 0, 0, 0, 3]).unwrap();
@@ -635,7 +663,7 @@ fn short_first_agrees_with_complete_searches() {
                     .with_regular(regular)
                     .with_flag(flag);
                 let expected = Search::new(&vertices, &plain).run().unwrap();
-                let report = Search::new(&vertices, &plain.with_short_first(true))
+                let report = Search::new(&vertices, &plain.with_short_first(Some(true)))
                     .retain(Retain::First)
                     .run()
                     .unwrap();
@@ -655,6 +683,7 @@ fn short_first_agrees_with_complete_searches() {
 
 #[test]
 fn short_first_keeps_existence_with_every_constraint() {
+    let _ladder = instrument::ladder(false, 0);
     // Each option builds clauses from the candidate simplices.
     let reeve = Matrix::new(3, vec![0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 2]).unwrap();
     let mixed = Matrix::new(3, vec![0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 2, 0, 0, -1]).unwrap();
@@ -678,7 +707,7 @@ fn short_first_keeps_existence_with_every_constraint() {
             for mode in [Mode::Serial, Mode::Compact] {
                 let settings = settings.with_mode(mode);
                 let expected = Search::new(&vertices, &settings).run().unwrap();
-                let short = settings.with_short_first(true);
+                let short = settings.with_short_first(Some(true));
                 let report = Search::new(&vertices, &short).run().unwrap();
                 assert_eq!(report.outcome, expected.outcome, "{settings:?}");
             }
@@ -688,6 +717,7 @@ fn short_first_keeps_existence_with_every_constraint() {
 
 #[test]
 fn short_first_grows_past_sets_without_target() {
+    let _ladder = instrument::ladder(false, 0);
     // The first set for the cube of side 4 has edges and face diagonals of
     // unit cubes only, and no unimodular triangulation of a cube uses just
     // these: the next one is needed.
@@ -695,7 +725,7 @@ fn short_first_grows_past_sets_without_target() {
     let cube = Matrix::new(3, unit.values().iter().map(|x| 4 * x).collect()).unwrap();
     let events = std::cell::RefCell::new((Vec::new(), 0));
     let settings = Settings::default()
-        .with_short_first(true)
+        .with_short_first(Some(true))
         .with_mode(Mode::Compact);
     let report = Search::new(&cube, &settings)
         .progress(|event| match event {
@@ -727,9 +757,10 @@ fn short_first_grows_past_sets_without_target() {
 
 #[test]
 fn short_first_stops_between_and_in_candidate_sets() {
+    let _ladder = instrument::ladder(false, 1);
     let vertices = families::scaled_simplex(3, 3).unwrap();
     let settings = Settings::default()
-        .with_short_first(true)
+        .with_short_first(Some(true))
         .with_mode(Mode::Compact);
     let timed = settings.with_timeout(Some(Duration::ZERO));
     let report = Search::new(&vertices, &timed)
@@ -761,5 +792,203 @@ fn short_first_stops_between_and_in_candidate_sets() {
             .unwrap();
         assert_eq!(report.outcome, Outcome::Stopped);
         assert_eq!(report.counts.triangulations, 0);
+    }
+}
+
+/// Inputs for searches with the default settings: with and without
+/// unimodular triangulation, with and without unimodular corner, and a
+/// lower-dimensional one.
+fn ladder_inputs() -> Vec<Matrix> {
+    let reeve = vec![0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 2];
+    let mixed = [&reeve[..], &[0, 0, -1]].concat();
+    vec![
+        families::hypercube(3).unwrap(),
+        families::scaled_simplex(2, 2).unwrap(),
+        families::scaled_simplex(3, 2).unwrap(),
+        families::cross_polytope(3).unwrap(),
+        Matrix::new(3, vec![3, 0, 0, 0, 3, 0, 0, 0, 3]).unwrap(),
+        Matrix::new(3, reeve).unwrap(),
+        Matrix::new(3, mixed).unwrap(),
+    ]
+}
+
+#[test]
+fn default_searches_with_fronts_agree_with_complete_ones() {
+    let mut direct = 0;
+    for vertices in ladder_inputs() {
+        let plain = Settings::default();
+        for settings in [
+            plain,
+            plain.with_regular(true),
+            plain.with_flag(true),
+            plain.with_regular(true).with_flag(true),
+            plain.with_flag_sat(true),
+            plain.with_regular(true).with_flag_carrier(true),
+            plain.with_regular(true).with_regular_learn(true),
+            plain.with_break_symmetries(true),
+        ] {
+            let expected = Search::new(&vertices, &settings.with_mode(Mode::Serial))
+                .run()
+                .unwrap();
+            let visited = AtomicUsize::new(0);
+            let report = {
+                let _ladder = instrument::ladder(false, 4);
+                Search::new(&vertices, &settings)
+                    .retain(Retain::First)
+                    .for_each_target(|c| {
+                        visited.fetch_add(1, Ordering::SeqCst);
+                        assert!(c.regular() != Some(false) && c.flag() != Some(false));
+                        ControlFlow::Continue(())
+                    })
+                    .run()
+                    .unwrap()
+            };
+            assert_eq!(report.outcome, expected.outcome, "{settings:?}");
+            let geometry = report.geometry.as_ref().unwrap();
+            if report.outcome == Outcome::Complete {
+                assert!(geometry.has_all_simplices() && report.heights.is_none());
+                assert_eq!(visited.into_inner(), 0);
+                continue;
+            }
+            assert_eq!(visited.into_inner(), 1);
+            assert_known(&report, &vertices);
+            let t = report.retained().next().unwrap();
+            if settings.regular {
+                assert!(t.is_regular().unwrap());
+            }
+            if settings.checks_flag() || settings.flag_sat {
+                assert!(t.is_flag().unwrap());
+            }
+            if let Some(heights) = &report.heights {
+                direct += 1;
+                // The geometry is the triangulation.
+                assert_eq!(t.simplices().len(), geometry.simplex_count());
+                assert_eq!(heights.len(), geometry.points().rows());
+                assert!(induces_lower_hull(&t, heights));
+                assert!(t.is_regular().unwrap());
+            }
+        }
+    }
+    // Five of the seven inputs have triangulations.
+    assert!(direct >= 25, "{direct}");
+}
+
+#[test]
+fn only_automatic_or_requested_searches_use_small_sets() {
+    let vertices = families::scaled_simplex(2, 8).unwrap();
+    let all = Geometry::new(&vertices, Simplices::Unimodular)
+        .unwrap()
+        .simplex_count();
+    let auto = Settings::default();
+    let complete = |settings: &Settings| {
+        let report = Search::new(&vertices, settings)
+            .retain(Retain::First)
+            .run()
+            .unwrap();
+        assert_eq!(report.outcome, Outcome::Found);
+        let geometry = report.geometry.unwrap();
+        assert_eq!(
+            geometry.has_all_simplices(),
+            geometry.simplex_count() == all
+        );
+        assert!(!geometry.has_all_simplices() || report.heights.is_none());
+        geometry.has_all_simplices()
+    };
+    assert!(!complete(&auto));
+    assert!(complete(&auto.with_short_first(Some(false))));
+    for mode in MODES {
+        assert!(complete(&auto.with_mode(mode)));
+        let short = auto.with_mode(mode).with_short_first(Some(true));
+        assert!(!complete(&short));
+    }
+    // A kept geometry is complete, and every candidate is met once.
+    let kept = Search::new(&vertices, &auto).keep_geometry().run().unwrap();
+    assert!(kept.geometry.unwrap().has_all_simplices());
+    let visited = Search::new(&vertices, &auto)
+        .retain(Retain::First)
+        .for_each_candidate(|_| ControlFlow::Continue(()))
+        .run()
+        .unwrap();
+    assert!(visited.geometry.unwrap().has_all_simplices());
+    let short = auto.with_short_first(Some(true));
+    let kept = Search::new(&vertices, &short)
+        .keep_geometry()
+        .run()
+        .unwrap();
+    assert!(!kept.geometry.unwrap().has_all_simplices());
+}
+
+#[test]
+fn a_front_reports_and_counts_like_any_candidate_set() {
+    let vertices = families::scaled_simplex(3, 4).unwrap();
+    let settings = Settings::default()
+        .with_regular(true)
+        .with_max_solutions(std::num::NonZeroU64::new(1));
+    let mut events = Vec::new();
+    let report = Search::new(&vertices, &settings)
+        .progress(|event| {
+            if !matches!(event, Progress::Classification { .. }) {
+                events.push(event);
+            }
+        })
+        .run()
+        .unwrap();
+    assert_eq!(report.outcome, Outcome::Found);
+    let expected = Counts {
+        triangulations: 1,
+        regular: Some(1),
+        regularity_tests: Some(1),
+        ..Counts::default()
+    };
+    assert_eq!(report.counts, expected);
+    assert!(report.heights.is_some() && report.geometry.is_none());
+    assert!(
+        matches!(
+            events.as_slice(),
+            [
+                Progress::Points { count: 35 },
+                Progress::Simplices { count: 64 },
+                Progress::Formula { .. },
+                Progress::Solving,
+                Progress::Finished { .. },
+            ]
+        ),
+        "{events:?}"
+    );
+    // Equal searches give equal triangulations.
+    let run = || {
+        Search::new(&vertices, &Settings::default())
+            .retain(Retain::First)
+            .run()
+            .unwrap()
+    };
+    let (a, b) = (run(), run());
+    let labels = |r: &Report| r.geometry.as_ref().unwrap().labels().to_vec();
+    assert_eq!(labels(&a), labels(&b));
+    assert_eq!(a.heights, b.heights);
+}
+
+#[test]
+fn listing_all_simplices_can_be_interrupted() {
+    let vertices = families::scaled_simplex(3, 3).unwrap();
+    for mode in MODES {
+        let token = StopToken::new();
+        let report = Search::new(&vertices, &Settings::default().with_mode(mode))
+            .stop_token(&token)
+            .keep_geometry()
+            .progress(|event| match event {
+                Progress::Points { .. } => token.stop(),
+                Progress::Finished { .. } => {}
+                event => panic!("{event:?} after the stop"),
+            })
+            .run()
+            .unwrap();
+        assert_eq!(report.outcome, Outcome::Stopped);
+        let geometry = report.geometry.unwrap();
+        assert_eq!(
+            (geometry.points().rows(), geometry.simplex_count()),
+            (20, 0)
+        );
+        assert!(!geometry.has_all_simplices());
     }
 }

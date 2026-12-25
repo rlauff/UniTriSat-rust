@@ -25,9 +25,19 @@ git; binary `unitrisat`). This is a Rust port of the Julia package
   Without `--mode` (`Mode::Auto`), first-solution searches use it and `--all`
   searches use serial mode, so the first triangulation returned can differ from
   that of earlier versions. Runs resumed from a snapshot keep their saved mode.
-- `--short-first` (`Settings::short_first`): first-solution searches in growing
-  sets of simplices with short edges, without listing all simplices unless the
-  smaller sets have no solution.
+- `--short-first` (`Settings::short_first`): first-solution searches that do
+  not list all simplices unless smaller candidate sets have no solution. They
+  first try to build a regular unimodular triangulation directly from random
+  heights, verified by an exact certificate, then search growing sets of
+  simplices with short edges. Automatic by default: on for the first unimodular
+  triangulation without `--mode`, except where the complete geometry or every
+  candidate is asked for (`Search::keep_geometry`,
+  `Search::for_each_candidate`); `--short-first=false` turns it off. With
+  `Search::retain` alone, the geometry of such a report has only the simplices
+  of the last candidate set (`Geometry::has_all_simplices`).
+- `Report::heights`: integer heights that induce a triangulation built
+  directly, which prove that it is regular.
+- Timeouts and stop requests also end the listing of simplices.
 - Exact checks for regularity (`--regular`, exact linear programming with
   cddlib and GMP rationals) and flagness (`--flag`); quadratic (regular and
   flag) triangulations by combining them.

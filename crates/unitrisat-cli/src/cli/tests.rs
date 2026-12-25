@@ -501,7 +501,6 @@ fn snapshot_inherits_settings_and_explicit_defaults_clear_saved_values() {
     let cleared = parse(&[
         checkpoint.to_str().unwrap(),
         "--find-all=false",
-        "--short-first=false",
         "--regular=false",
         "--regular-learn=false",
         "--flag-triangulation=false",
@@ -1583,12 +1582,12 @@ fn short_first_is_saved_and_rejects_other_searches() {
     let cli = parse(&[path, "--short-first", "--mode=compact"]).unwrap();
     let session =
         Session::open_positional(&input, Some(&checkpoint), |s, r| cli.resolve(s, r)).unwrap();
-    assert!(session.settings().short_first);
+    assert_eq!(session.settings().short_first, Some(true));
     session.save().unwrap();
     let saved = checkpoint.to_str().unwrap();
     for (flags, expected) in [
-        (vec![saved], true),
-        (vec![saved, "--short-first=false"], false),
+        (vec![saved], Some(true)),
+        (vec![saved, "--short-first=false"], Some(false)),
     ] {
         let cli = parse(&flags).unwrap();
         let restored =
@@ -1622,7 +1621,33 @@ fn the_default_mode_depends_on_the_goal_and_an_explicit_one_wins() {
             let resumed =
                 Session::open_positional(&checkpoint, None, |s, r| cli.resolve(s, r)).unwrap();
             assert_eq!(resumed.settings().effective_mode(), expected, "{flags:?}");
+            // Small candidate sets are tried unless a mode was given.
+            assert_eq!(
+                resumed.settings().effective_short_first(),
+                flags.is_empty() && mode.is_none(),
+                "{flags:?} {mode:?}"
+            );
         }
         fs::remove_file(&checkpoint).unwrap();
+    }
+}
+
+#[test]
+fn small_candidate_sets_are_the_default_for_first_searches_only() {
+    for (flags, setting, effective) in [
+        (&[][..], None, true),
+        (&["--regular", "--flag-sat"], None, true),
+        (&["--short-first=false"], Some(false), false),
+        (&["--all"], None, false),
+        (&["--all", "--short-first=false"], Some(false), false),
+        (&["--simplices=nondegenerate"], None, false),
+        (&["--mode=compact"], None, false),
+        (&["--mode=serial", "--short-first"], Some(true), true),
+    ] {
+        let cli = parse(&[&["polytopes.txt"], flags].concat()).unwrap();
+        let settings = cli.search.settings(ModeArg::Auto, Solver::Picosat);
+        assert_eq!(settings.short_first, setting, "{flags:?}");
+        assert_eq!(settings.effective_short_first(), effective, "{flags:?}");
+        assert!(settings.validate().is_ok(), "{flags:?}");
     }
 }

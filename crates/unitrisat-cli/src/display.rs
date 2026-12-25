@@ -235,7 +235,10 @@ impl Reporter {
                 "Compact formula:",
                 (s.effective_mode() == Mode::Compact).to_string(),
             ),
-            ("Short simplices first:", s.short_first.to_string()),
+            (
+                "Small candidate sets first:",
+                s.effective_short_first().to_string(),
+            ),
             ("Intersection backend selected:", backend.into()),
             ("Number of polytopes found:", self.total.to_string()),
             (

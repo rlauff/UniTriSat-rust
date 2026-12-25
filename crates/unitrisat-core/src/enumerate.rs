@@ -153,7 +153,7 @@ impl Cancel {
 
     /// Registers a solver interruption flag until the returned guard drops.
     /// The flag is set at once if cancellation was already requested.
-    fn register<'a>(&'a self, stop: &Arc<AtomicBool>) -> Registration<'a> {
+    pub fn register<'a>(&'a self, stop: &Arc<AtomicBool>) -> Registration<'a> {
         let mut stops = self.lock();
         stops.push(Arc::clone(stop));
         if self.is_cancelled() {
@@ -173,7 +173,8 @@ impl Cancel {
 
 /// Removes a registered flag from its [`Cancel`] (and its parents) when
 /// dropped.
-struct Registration<'a> {
+#[must_use = "dropping it unregisters the flag"]
+pub struct Registration<'a> {
     cancel: &'a Cancel,
     stop: Arc<AtomicBool>,
     #[allow(dead_code, reason = "unregisters from the parent when dropped")]

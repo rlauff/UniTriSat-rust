@@ -198,7 +198,11 @@ fn add_mul(a: i64, b: i64, c: i64) -> Result<i64, FrontError> {
 
 /// The barycentric coordinates of the point `row` for a simplex with the
 /// given inverse: `(row, 1)` times the inverse.
-fn barycentric(inverse: &[Vec<i64>], row: &[i64], out: &mut Vec<i64>) -> Result<(), FrontError> {
+pub(crate) fn barycentric(
+    inverse: &[Vec<i64>],
+    row: &[i64],
+    out: &mut Vec<i64>,
+) -> Result<(), FrontError> {
     let (last, linear) = inverse.split_last().ok_or(FrontError::Shape)?;
     out.clone_from(last);
     for (&c, line) in row.iter().zip(linear) {
@@ -217,7 +221,10 @@ fn point(points: &Matrix, label: u32) -> Result<&[i64], FrontError> {
 
 /// The inverse of the matrix of rows `(point, 1)` of a simplex; `None` if the
 /// simplex is not unimodular.
-fn simplex_inverse(points: &Matrix, simplex: &[u32]) -> Result<Option<Vec<Vec<i64>>>, FrontError> {
+pub(crate) fn simplex_inverse(
+    points: &Matrix,
+    simplex: &[u32],
+) -> Result<Option<Vec<Vec<i64>>>, FrontError> {
     let mut rows = Vec::with_capacity(simplex.len());
     for &s in simplex {
         let mut row: Vec<i128> = point(points, s)?.iter().map(|&v| i128::from(v)).collect();

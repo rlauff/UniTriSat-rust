@@ -221,7 +221,7 @@ fn message(error: &unitrisat::Error) -> String {
 pub struct StageTimes {
     /// Projection, hull, lattice points, simplices and faces.
     pub lattice: f64,
-    /// Formula and (except incremental mode) intersections.
+    /// Formula.
     pub formula: f64,
     /// Classifier setup, search and classification.
     pub search: f64,
@@ -253,13 +253,6 @@ pub enum Progress {
     },
     /// Formula construction is complete; classifier setup and search begin.
     Solving,
-    /// Live counters from incremental solving.
-    Incremental {
-        /// Intersection clauses successfully inserted into the solver.
-        clauses_added: usize,
-        /// Solver calls that actually returned a stopped status.
-        interruptions: u64,
-    },
     /// Live classification counts.
     Classification {
         /// Triangulations reached by classification, including in-flight tests.
@@ -290,14 +283,6 @@ impl Progress {
             P::Points { count, .. } => Self::Points { count },
             P::Simplices { count, .. } => Self::Simplices { count },
             P::Solving => Self::Solving,
-            P::Incremental {
-                clauses_added,
-                interruptions,
-                ..
-            } => Self::Incremental {
-                clauses_added,
-                interruptions,
-            },
             P::Classification {
                 triangulations,
                 regular,

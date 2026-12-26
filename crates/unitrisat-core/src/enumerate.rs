@@ -12,11 +12,7 @@
 //!   gets the formula plus the clause "some simplex of this group is used".
 //!   Every triangulation uses exactly one central simplex, so the groups
 //!   split the triangulations into disjoint classes (Julia's
-//!   `solve_parallel`);
-//! - [`incremental`]: one solver on the smaller formula
-//!   [`crate::cnf::reduced`], while worker threads compute the
-//!   intersection clauses and the solver is paused now and then to add them
-//!   (Julia's `solve_cadical_incremental`).
+//!   `solve_parallel`).
 //!
 //! All modes take the same [`Options`]:
 //! - [`Goal`]: stop at the first target triangulation, or enumerate all;
@@ -43,7 +39,6 @@
 //! Julia.
 
 use crate::cnf::{Clauses, CnfError};
-use crate::intersect::IntersectError;
 use crate::solve::{Backend, Control, SolveError, Solver, Status};
 use rayon::prelude::*;
 use std::{
@@ -57,14 +52,7 @@ use std::{
 };
 use unitrisat_cdd::{Limits, limited};
 
-mod incremental;
-
 pub use unitrisat_cdd::unlimited;
-
-pub use incremental::{
-    IncrementalProgress, incremental, incremental_with_pairs, incremental_with_pairs_and_progress,
-    incremental_with_progress,
-};
 
 /// When a search may stop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -284,9 +272,7 @@ pub trait Classify: Sync {
     }
 
     /// Registers a solver interruption flag for optional external cancellation.
-    /// Setting it aborts a search without a normal termination reason. An
-    /// incremental solver can reset its pause flag between solver calls;
-    /// cancellation owners must keep signalling until the search exits.
+    /// Setting it aborts a search without a normal termination reason.
     /// The default hook does nothing.
     fn register_stop(&self, _stop: &Arc<AtomicBool>) {}
 }
@@ -316,10 +302,6 @@ pub enum EnumerateError<E: std::error::Error + 'static> {
     /// The formula could not be generated.
     #[error(transparent)]
     Formula(#[from] CnfError),
-    /// The intersection clauses of incremental solving could not be
-    /// computed.
-    #[error(transparent)]
-    Intersect(#[from] IntersectError),
     /// The [`Classify`] hook failed.
     #[error("triangulation check failed: {0}")]
     Check(#[source] E),

@@ -1,7 +1,7 @@
 //! Central simplices: the simplices whose interior contains one fixed generic
 //! point of the polytope.
 //!
-//! Julia's parallel split and incremental modes rest on such a point
+//! Julia's parallel split mode rests on such a point
 //! (`find_generic_point`, `compute_central_indices`). The point lies in the
 //! interior of the polytope and on no hyperplane spanned by a face of a
 //! simplex, so every triangulation by these simplices has exactly one simplex

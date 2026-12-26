@@ -1,5 +1,5 @@
 use super::*;
-use crate::cnf::{Cnf, compact, formula, reduced};
+use crate::cnf::{Cnf, compact, formula};
 use crate::families::{cross_polytope, hypercube, scaled_simplex};
 use crate::hull::facets;
 use crate::intersect::intersecting_pairs;
@@ -8,16 +8,15 @@ use crate::matrix::Matrix;
 use std::{collections::BTreeSet, sync::atomic::AtomicUsize, time::Duration};
 
 /// A polytope with everything the modes need.
-pub(super) struct Polytope {
-    pub(super) points: Matrix,
-    pub(super) labels: Vec<u32>,
-    pub(super) full: Cnf,
-    pub(super) reduced: Cnf,
-    pub(super) compact: Cnf,
-    pub(super) central: Central,
+struct Polytope {
+    points: Matrix,
+    labels: Vec<u32>,
+    full: Cnf,
+    compact: Cnf,
+    central: Central,
 }
 
-pub(super) fn polytope(vertices: &Matrix, restriction: Restriction) -> Polytope {
+fn polytope(vertices: &Matrix, restriction: Restriction) -> Polytope {
     let facets = facets(vertices).unwrap();
     let points = lattice_points(vertices, &facets).unwrap();
     let labels = simplices(&points, restriction).unwrap();
@@ -27,7 +26,6 @@ pub(super) fn polytope(vertices: &Matrix, restriction: Restriction) -> Polytope 
     let central = central(&points, &labels, &faces).unwrap();
     Polytope {
         full: formula(count, &pairs, &faces).unwrap(),
-        reduced: reduced(count, &faces, &central).unwrap(),
         compact: compact(count, &faces, &central).unwrap(),
         points,
         labels,
@@ -37,7 +35,7 @@ pub(super) fn polytope(vertices: &Matrix, restriction: Restriction) -> Polytope 
 
 /// The test polytopes with their triangulation counts. The unimodular counts
 /// of the 3-cube (72) and the twice-dilated 3-simplex (192) are Julia's.
-pub(super) fn polytopes() -> Vec<(&'static str, Polytope, u64)> {
+fn polytopes() -> Vec<(&'static str, Polytope, u64)> {
     vec![
         (
             "square",
@@ -72,10 +70,10 @@ pub(super) fn polytopes() -> Vec<(&'static str, Polytope, u64)> {
     ]
 }
 
-pub(super) const BACKENDS: [Backend; 2] = [Backend::PicoSat, Backend::Cadical];
+const BACKENDS: [Backend; 2] = [Backend::PicoSat, Backend::Cadical];
 
 #[test]
-fn kissat_rejects_enumeration_filters_and_incremental_before_work() {
+fn kissat_rejects_enumeration_and_filters_before_work() {
     struct Filter;
     impl Classify for Filter {
         type Error = Infallible;
@@ -109,20 +107,6 @@ fn kissat_rejects_enumeration_filters_and_incremental_before_work() {
             )))
         ));
     }
-    let result = incremental_with_pairs(
-        &p.reduced,
-        &p.points,
-        &p.labels,
-        &first,
-        &Filter,
-        &|_, _, _, _, _| panic!("unsupported incremental source must not run"),
-    );
-    assert!(matches!(
-        result,
-        Err(EnumerateError::Solve(SolveError::KissatUnsupported(
-            "incremental solving"
-        )))
-    ));
 }
 
 #[cfg(not(windows))]
@@ -148,18 +132,12 @@ fn kissat_serial_and_split_find_a_first_triangulation() {
 enum Mode {
     Serial,
     ParallelSplit,
-    Incremental,
     Compact,
 }
 
-const MODES: [Mode; 4] = [
-    Mode::Serial,
-    Mode::ParallelSplit,
-    Mode::Incremental,
-    Mode::Compact,
-];
+const MODES: [Mode; 3] = [Mode::Serial, Mode::ParallelSplit, Mode::Compact];
 
-pub(super) fn all(backend: Backend) -> Options {
+fn all(backend: Backend) -> Options {
     Options {
         backend,
         goal: Goal::All,
@@ -179,7 +157,6 @@ fn run<C: Classify>(
     match mode {
         Mode::Serial => serial(&p.full, options, classify),
         Mode::ParallelSplit => parallel_split(&p.full, p.central.simplices(), options, classify),
-        Mode::Incremental => incremental(&p.reduced, &p.points, &p.labels, options, classify),
         Mode::Compact => serial(&p.compact, options, classify),
     }
 }
@@ -434,18 +411,8 @@ fn a_failing_hook_ends_the_search_with_its_error() {
 
 #[test]
 fn inputs_of_other_simplices_are_rejected() {
-    let polytopes = polytopes();
-    let (square, cube) = (&polytopes[0].1, &polytopes[1].1);
+    let (_, square, _) = polytopes().swap_remove(0);
     let options = all(Backend::PicoSat);
-    let result = incremental(
-        &cube.reduced,
-        &square.points,
-        &square.labels,
-        &options,
-        &AnyTriangulation,
-    );
-    let variables = cube.reduced.variables();
-    assert!(matches!(result, Err(EnumerateError::Mismatch(v)) if v == variables));
     let result = parallel_split(&square.full, &[99], &options, &AnyTriangulation);
     let variables = square.full.variables();
     assert!(matches!(result, Err(EnumerateError::Mismatch(v)) if v == variables));
@@ -458,13 +425,11 @@ fn no_simplices_means_no_triangulation() {
     let faces = faces(&square, &facets, &[]).unwrap();
     let center = central(&square, &[], &faces).unwrap();
     let full = formula(0, &[], &faces).unwrap();
-    let small = reduced(0, &faces, &center).unwrap();
     for backend in BACKENDS {
         let options = all(backend);
         for result in [
             serial(&full, &options, &AnyTriangulation),
             parallel_split(&full, center.simplices(), &options, &AnyTriangulation),
-            incremental(&small, &square, &[], &options, &AnyTriangulation),
         ] {
             let result = result.unwrap();
             assert_eq!((result.outcome, result.found), (Outcome::Complete, 0));
@@ -487,7 +452,6 @@ fn flag_sat_all_enumeration_modes_match_independent_classification() {
                     .unwrap()
             };
             let full = encode(p.full.clone());
-            let reduced = encode(p.reduced.clone());
             assert!(full.variables() > full.simplex_variables());
             for backend in BACKENDS {
                 let options = all(backend);
@@ -495,15 +459,6 @@ fn flag_sat_all_enumeration_modes_match_independent_classification() {
                 for actual in [
                     serial(&full, &options, &AnyTriangulation),
                     parallel_split(&full, p.central.simplices(), &options, &AnyTriangulation),
-                    incremental(&reduced, &p.points, &p.labels, &options, &AnyTriangulation),
-                    incremental_with_pairs(
-                        &reduced,
-                        &p.points,
-                        &p.labels,
-                        &options,
-                        &AnyTriangulation,
-                        &crate::intersect::stream_pairs,
-                    ),
                 ] {
                     let actual = actual.unwrap();
                     assert_eq!(actual.outcome, Outcome::Complete);

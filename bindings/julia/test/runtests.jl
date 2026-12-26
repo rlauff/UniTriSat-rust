@@ -16,7 +16,7 @@ end
     vertices = [0 0 0; 1 0 0; 0 1 0; 0 0 1]
     request = (protocol=1, input=(kind="matrices", matrices=[UniTriSat._input_matrix(vertices)]),
         threads=2, settings=(backend="gpu", unimodular=true, regular=true, flag=true,
-        find_all=true, keep="none", solver="cadical", mode="incremental",
+        find_all=true, keep="none", solver="cadical", mode="split",
         max_solutions="5", max_regularity_tests="3"))
     # A triangulatable input with no target: no retained target can be plotted.
     primary = [UniTriSat.Structs.TriangulationResult(Vector{Matrix{Int}}[], 3, 0, 0, 0,
@@ -105,14 +105,20 @@ end
     end
 end
 
+@testset "Removed options warn" begin
+    empty_batch = Matrix{Int}[]
+    @test_logs (:warn, r"incremental_solving has no effect") triangulate(empty_batch;
+        incremental_solving=true, terminal_output="")
+end
+
 @testset "Kissat validates compatibility before an empty batch" begin
     empty_batch = Matrix{Int}[]
-    for kwargs in ((incremental_solving=true,), (regular=true,),
+    for kwargs in ((regular=true,),
                    (flag_triangulation=true,), (find_all=true,),
                    (regular=true, flag_triangulation=true))
         @test_throws ArgumentError triangulate(empty_batch; solver="kissat", kwargs...)
     end
-    for split in (false, true), device in ("cpu", "gpu")
+    for split in (nothing, false, true), device in ("cpu", "gpu")
         if Sys.iswindows()
             @test_throws ArgumentError triangulate(empty_batch; solver="kissat",
                 parallel_split_solving=split, intersection_backend=device, terminal_output="")

@@ -6,10 +6,9 @@ non-flag ones. Combining them keeps the independent check and prints a warning
 that it is redundant. The library option is `unitrisat::Settings::flag_sat`
 (`Settings::with_flag_sat(true)`).
 
-The encoding works with serial, split and incremental solving, and with CPU or
-GPU intersection generation. Kissat supports it in first-solution serial/split
-searches; its existing restrictions on `--flag`, `--regular`, `--all` and
-incremental mode still apply. Boolean resume settings are restored unless
+The encoding works in every solving mode. Kissat supports it in first-solution
+searches; its existing restrictions on `--flag`, `--regular` and `--all` still
+apply. Boolean resume settings are restored unless
 explicitly overridden, for example `--flag-sat=false`. Enabling it on resume
 keeps completed results and warns about the changed request.
 

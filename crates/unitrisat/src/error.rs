@@ -313,7 +313,6 @@ fn search_kind<E: std::error::Error + 'static>(
     match error {
         EnumerateError::Solve(error) => solve_kind(error),
         EnumerateError::Formula(error) => cnf_kind(error),
-        EnumerateError::Intersect(error) => intersect_kind(error),
         EnumerateError::Check(error) => check(error),
         _ => ErrorKind::Internal,
     }

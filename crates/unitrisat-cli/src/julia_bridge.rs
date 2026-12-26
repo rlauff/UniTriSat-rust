@@ -115,9 +115,11 @@ enum Solver {
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum SearchMode {
+    Auto,
     Serial,
     Split,
-    Incremental,
+    // Older adapters ask for modes that the compact formula replaced.
+    #[serde(alias = "incremental")]
     Compact,
 }
 
@@ -196,9 +198,9 @@ impl RequestSettings {
                     Simplices::Nondegenerate
                 })
                 .with_mode(match self.mode {
+                    SearchMode::Auto => Mode::Auto,
                     SearchMode::Serial => Mode::Serial,
                     SearchMode::Split => Mode::Split,
-                    SearchMode::Incremental => Mode::Incremental,
                     SearchMode::Compact => Mode::Compact,
                 })
                 .with_solver(match self.solver {
@@ -480,7 +482,6 @@ mod tests {
             json!({"kind":"file","path":"/missing-kissat-input"}),
         ] {
             for (key, option) in [
-                ("mode", json!("incremental")),
                 ("find_all", json!(true)),
                 ("regular", json!(true)),
                 ("flag", json!(true)),
@@ -502,7 +503,7 @@ mod tests {
     #[test]
     #[cfg(not(windows))]
     fn kissat_bridge_retains_first_unfiltered_triangulation() {
-        for mode in ["serial", "split", "compact"] {
+        for mode in ["auto", "serial", "split", "compact", "incremental"] {
             let mut value = request();
             value["settings"]["solver"] = json!("kissat");
             value["settings"]["find_all"] = json!(false);

@@ -210,8 +210,6 @@ pub enum ModeArg {
     Serial,
     /// The compact formula split by the central simplices over the threads.
     Split,
-    /// One solver on a reduced formula; intersection clauses arrive while it solves.
-    Incremental,
     /// One solver on a formula linear in the number of simplices.
     Compact,
 }
@@ -222,7 +220,6 @@ impl From<ModeArg> for Mode {
             ModeArg::Auto => Self::Auto,
             ModeArg::Serial => Self::Serial,
             ModeArg::Split => Self::Split,
-            ModeArg::Incremental => Self::Incremental,
             ModeArg::Compact => Self::Compact,
         }
     }
@@ -254,7 +251,7 @@ pub enum Solver {
     Picosat,
     /// CaDiCaL.
     Cadical,
-    /// Kissat (first, unfiltered searches in serial, split or compact mode).
+    /// Kissat (first, unfiltered searches).
     Kissat,
 }
 
@@ -382,7 +379,6 @@ pub(crate) fn settings_message(error: &SettingsError) -> String {
         }
         SettingsError::KissatUnsupported(option) => {
             let flag = match option {
-                KissatConflict::Incremental => "--mode=incremental".into(),
                 KissatConflict::Regular => "--regular".into(),
                 KissatConflict::FlagCarrier => "--flag-carrier".into(),
                 KissatConflict::Flag => "--flag".into(),
@@ -420,6 +416,18 @@ fn whole_number<T: std::str::FromStr<Err = std::num::ParseIntError>>(
     })
 }
 
+/// The message for an option or value of earlier versions, given the
+/// parser's name of the option (with its value name, if any) and the value.
+fn removed(option: &str, value: &str) -> Option<&'static str> {
+    let option = option.split([' ', '=']).next().unwrap_or(option);
+    Some(match (option, value) {
+        ("--mode", "incremental") => {
+            "--mode=incremental was removed\nit added the intersecting pairs of simplices while solving; the compact formula needs none\nhint: leave out --mode, or use --mode=compact or --mode=split"
+        }
+        _ => return None,
+    })
+}
+
 /// Says what to do about an argument that is neither an option nor the input
 /// file: a value given to an option that takes it only after `=`, or a second
 /// file.
@@ -428,6 +436,13 @@ fn explain_extra_argument(error: clap::Error, args: &[OsString]) -> clap::Error 
     let Some(ContextValue::String(extra)) = error.get(ContextKind::InvalidArg) else {
         return error;
     };
+    let value = match error.get(ContextKind::InvalidValue) {
+        Some(ContextValue::String(value)) => value.as_str(),
+        _ => "",
+    };
+    if let Some(text) = removed(extra, value) {
+        return clap::Error::raw(error.kind(), format!("{}\n", message::indented(text)));
+    }
     if error.kind() != ErrorKind::UnknownArgument || extra.starts_with('-') {
         return error;
     }

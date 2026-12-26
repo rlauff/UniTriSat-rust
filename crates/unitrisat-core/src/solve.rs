@@ -2,7 +2,7 @@
 //!
 //! [`Solver`] is the single interface the enumeration modes drive. It runs
 //! PicoSAT (Julia's default, `PicoSAT.itersolve`), CaDiCaL (Julia's
-//! `solve_cadical_standard` and incremental mode), or one-shot Kissat:
+//! `solve_cadical_standard`), or one-shot Kissat:
 //! - [`Solver::add_clause`] adds a clause, also between solves;
 //! - [`Solver::solve`] solves under assumptions that hold for that solve only,
 //!   and stops when the [`Control`]'s flag is set or its deadline passes;

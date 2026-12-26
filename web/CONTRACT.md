@@ -63,7 +63,6 @@ All flags of `unitrisat --help` work, with these differences:
 
 - `--out` and `--print-triangulations` are set by the worker. Do not send them (`--out` is rejected as a duplicate, exit code 2).
 - One thread. `--parallel` is ignored with a warning on stderr; do not offer it. `--mode split` works like `serial`.
-- `--mode incremental` works but finds all intersections first, so it has no advantage; do not offer it.
 - `--backend gpu` falls back to the CPU. `--solver kissat` is refused (exit code 2); `picosat` and `cadical` work.
 - `--checkpoint` is useless: files vanish with the run.
 - Memory limit 4 GB; large inputs end with `crash`. `--timeout <seconds>` and `--max-solutions <N>` give a clean end (`capped`).

@@ -109,7 +109,7 @@ pub struct Compact<'a> {
 
 impl<'a> Compact<'a> {
     /// The formula for `simplices` simplices with the `faces` and `central`
-    /// set of the same simplices (see [`super::reduced`]), borrowed or owned.
+    /// set of the same simplices, borrowed or owned.
     pub fn new(
         simplices: usize,
         faces: &'a Faces,

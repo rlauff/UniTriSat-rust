@@ -507,7 +507,6 @@ fn regular_learn_conflicts_are_strict_certified_subsets_and_prune_multiple_model
 
 #[test]
 fn regular_learn_all_modes_preserve_regular_and_quadratic_target_sets() {
-    use crate::enumerate::{incremental, incremental_with_pairs};
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(2)
         .build()
@@ -522,13 +521,6 @@ fn regular_learn_all_modes_preserve_regular_and_quadratic_target_sets() {
         ] {
             let baseline = setup.check();
             let learning = baseline.with_learning(true);
-            let center = central(&setup.points, &setup.labels, &setup.faces).unwrap();
-            let reduced = crate::cnf::reduced(
-                setup.cnf.simplex_variables() as usize,
-                &setup.faces,
-                &center,
-            )
-            .unwrap();
             for flag_sat in [false, true] {
                 let encode = |cnf| {
                     if flag_sat {
@@ -544,7 +536,6 @@ fn regular_learn_all_modes_preserve_regular_and_quadratic_target_sets() {
                     }
                 };
                 let full = encode(setup.cnf.clone());
-                let reduced = encode(reduced.clone());
                 for backend in [Backend::PicoSat, Backend::Cadical] {
                     let opts = Options {
                         backend,
@@ -559,28 +550,13 @@ fn regular_learn_all_modes_preserve_regular_and_quadratic_target_sets() {
                     let baseline_quadratic = Quadratic::new(flag, &baseline, None);
                     let expected_regular = serial(&full, &opts, &baseline).unwrap();
                     let expected_quadratic = serial(&full, &opts, &baseline_quadratic).unwrap();
-                    for mode in 0..4 {
+                    for mode in 0..2 {
                         let quadratic = Quadratic::new(flag, &learning, None);
                         macro_rules! run {
                             ($classifier:expr) => {
                                 match mode {
                                     0 => serial(&full, &opts, $classifier),
-                                    1 => parallel_split(&full, &setup.central, &opts, $classifier),
-                                    2 => incremental(
-                                        &reduced,
-                                        &setup.points,
-                                        &setup.labels,
-                                        &opts,
-                                        $classifier,
-                                    ),
-                                    _ => incremental_with_pairs(
-                                        &reduced,
-                                        &setup.points,
-                                        &setup.labels,
-                                        &opts,
-                                        $classifier,
-                                        &crate::intersect::stream_pairs,
-                                    ),
+                                    _ => parallel_split(&full, &setup.central, &opts, $classifier),
                                 }
                                 .unwrap()
                             };

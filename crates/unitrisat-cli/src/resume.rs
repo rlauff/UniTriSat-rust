@@ -124,7 +124,11 @@ impl SavedSettings {
         let settings = Settings::default()
             .with_intersection_backend(self.backend.parse().map_err(|_| invalid())?)
             .with_simplices(self.simplices.parse().map_err(|_| invalid())?)
-            .with_mode(self.mode.parse().map_err(|_| invalid())?)
+            .with_mode(match self.mode.as_str() {
+                // Of versions that had it; one solver, as in compact mode.
+                "incremental" => Mode::Compact,
+                mode => mode.parse().map_err(|_| invalid())?,
+            })
             .with_solver(self.solver.parse().map_err(|_| invalid())?)
             .with_goal(if self.all { Goal::All } else { Goal::First })
             .with_regular(self.regular)

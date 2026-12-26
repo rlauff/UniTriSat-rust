@@ -31,7 +31,6 @@ struct Case {
     central: Central,
     pairs: Vec<(u32, u32)>,
     full: Cnf,
-    reduced: Cnf,
     triangulations: Vec<Vec<u32>>,
     expected_count: Option<u64>,
     expected_regular: Option<u64>,
@@ -135,7 +134,6 @@ impl Case {
             .collect::<Result<_>>()?;
         ensure(pairs == expected_pairs, "pairs differ")?;
         let full = cnf::formula(count, &pairs, &faces)?;
-        let reduced = cnf::reduced(count, &faces, &central)?;
         let mut expected_clauses = vec![(1..=i32::try_from(count)?).collect::<Vec<_>>()];
         for &(a, b) in &expected_pairs {
             expected_clauses.push(vec![-(i32::try_from(a)? + 1), -(i32::try_from(b)? + 1)]);
@@ -211,16 +209,6 @@ impl Case {
                     )?,
                     count,
                 )?;
-                verify_enumeration(
-                    &enumerate::incremental(
-                        &reduced,
-                        &points,
-                        &simplices,
-                        &opt,
-                        &AnyTriangulation,
-                    )?,
-                    count,
-                )?;
             }
             Some(count)
         } else {
@@ -236,7 +224,6 @@ impl Case {
             central,
             pairs,
             full,
-            reduced,
             triangulations,
             expected_count,
             expected_regular: if classify {
@@ -297,10 +284,6 @@ impl Case {
             "cnf_full",
             cnf::formula(count, black_box(&self.pairs), &self.faces)
         );
-        stage!(
-            "cnf_reduced",
-            cnf::reduced(count, black_box(&self.faces), &self.central)
-        );
         if self.expected_count.is_some() {
             for (label, backend) in [("picosat", Backend::PicoSat), ("cadical", Backend::Cadical)] {
                 let opt = options(backend, Keep::None);
@@ -313,17 +296,6 @@ impl Case {
                     enumerate::parallel_split(
                         black_box(&self.full),
                         self.central.simplices(),
-                        &opt,
-                        &AnyTriangulation
-                    )
-                );
-                // Incremental includes streamed intersection work by contract.
-                stage!(
-                    BenchmarkId::new("enumerate_incremental", label),
-                    enumerate::incremental(
-                        black_box(&self.reduced),
-                        &self.points,
-                        &self.simplices,
                         &opt,
                         &AnyTriangulation
                     )

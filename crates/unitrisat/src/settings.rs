@@ -49,7 +49,7 @@ pub enum Solver {
     /// CaDiCaL 2.2.1. Supports every option.
     Cadical,
     /// Kissat 4.0.4: first-target searches without `regular`, `flag` or
-    /// `flag_carrier`, in serial or split mode only, since it cannot add
+    /// `flag_carrier`, in every mode; it cannot add
     /// clauses after its first solve ([`SettingsError::KissatUnsupported`]
     /// otherwise). [`Settings::flag_sat`] is supported. Unavailable on
     /// Windows ([`SettingsError::KissatUnavailable`]).
@@ -81,16 +81,13 @@ pub enum Mode {
     /// group of central simplices, on the threads of the current rayon pool.
     /// Each solver holds the whole formula.
     Split,
-    /// One solver on a reduced formula; intersection clauses are computed
-    /// on the other threads and added while it solves.
-    Incremental,
     /// One solver on a formula linear in the number of simplices, with
     /// auxiliary variables; no intersections are computed.
     /// [`Solver::Kissat`] is usually the fastest solver for the first
     /// triangulation of a large polytope.
     Compact,
 }
-vocabulary!(Mode, "mode", [Auto => "auto", Serial => "serial", Split => "split", Incremental => "incremental", Compact => "compact"]);
+vocabulary!(Mode, "mode", [Auto => "auto", Serial => "serial", Split => "split", Compact => "compact"]);
 
 /// Where simplex intersections are computed. Both are exact.
 #[non_exhaustive]
@@ -323,7 +320,7 @@ pub enum SettingsError {
     #[error("Kissat is unavailable on this platform; use PicoSAT or CaDiCaL")]
     KissatUnavailable,
     /// Kissat cannot add clauses after its first solve, so it supports only
-    /// first-target, unfiltered searches in serial or split mode. The
+    /// first-target, unfiltered searches. The
     /// payload names the first incompatible setting.
     #[error(
         "Kissat is incompatible with {0}: it cannot add clauses after solving; use PicoSAT or CaDiCaL"
@@ -360,8 +357,6 @@ pub enum SettingsError {
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum KissatConflict {
-    /// [`Mode::Incremental`].
-    Incremental,
     /// [`Settings::regular`].
     Regular,
     /// [`Settings::flag_carrier`].
@@ -376,7 +371,6 @@ impl fmt::Display for KissatConflict {
     /// A short English description, for example `regularity filtering`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::Incremental => "incremental mode",
             Self::Regular => "regularity filtering",
             Self::FlagCarrier => "carrier filtering",
             Self::Flag => "flag filtering",
@@ -538,9 +532,7 @@ impl Settings {
             return Err(SettingsError::ShortFirstRequiresUnimodular);
         }
         if self.solver == Solver::Kissat {
-            let unsupported = if self.mode == Mode::Incremental {
-                Some(KissatConflict::Incremental)
-            } else if self.regular {
+            let unsupported = if self.regular {
                 Some(KissatConflict::Regular)
             } else if self.flag_carrier {
                 Some(KissatConflict::FlagCarrier)
@@ -612,10 +604,7 @@ mod tests {
         round_trips(Goal::ALL, &["first", "all"]);
         round_trips(Simplices::ALL, &["unimodular", "nondegenerate"]);
         round_trips(Solver::ALL, &["picosat", "cadical", "kissat"]);
-        round_trips(
-            Mode::ALL,
-            &["auto", "serial", "split", "incremental", "compact"],
-        );
+        round_trips(Mode::ALL, &["auto", "serial", "split", "compact"]);
         round_trips(IntersectionBackend::ALL, &["cpu", "gpu"]);
         round_trips(
             crate::Outcome::ALL,
@@ -640,7 +629,7 @@ mod tests {
             .with_max_solutions(cap)
             .with_max_regularity_tests(cap)
             .with_timeout(timeout)
-            .with_mode(Mode::Incremental)
+            .with_mode(Mode::Split)
             .with_solver(Solver::Cadical)
             .with_intersection_backend(IntersectionBackend::Gpu);
         let expected = Settings {
@@ -656,7 +645,7 @@ mod tests {
             max_solutions: cap,
             max_regularity_tests: cap,
             timeout,
-            mode: Mode::Incremental,
+            mode: Mode::Split,
             solver: Solver::Cadical,
             intersection_backend: IntersectionBackend::Gpu,
         };
@@ -715,12 +704,6 @@ mod tests {
                     .with_short_first(Some(false))
                     .with_goal(Goal::All),
                 Ok(()),
-            ),
-            (
-                kissat.with_mode(Mode::Incremental).with_regular(true),
-                Err(SettingsError::KissatUnsupported(
-                    KissatConflict::Incremental,
-                )),
             ),
             (
                 kissat.with_regular(true),

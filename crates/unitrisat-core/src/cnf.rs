@@ -1,7 +1,7 @@
 //! The SAT formula whose models are the triangulations.
 //!
 //! Port of the formula that Julia's `process_polytope` hands to the solver
-//! when incremental solving is off. Variable `s + 1` stands for simplex `s`
+//! for one solver. Variable `s + 1` stands for simplex `s`
 //! (zero-based, in the order of [`crate::lattice::simplices`]), so the
 //! variables are the dense range `1..=n` that [`crate::solve::Solver`]
 //! requires. The clauses are, in Julia's order:
@@ -28,15 +28,12 @@
 //! Simplex variables remain the prefix `1..=simplex_variables()`; auxiliary
 //! variables follow them and are excluded from enumeration output.
 //!
-//! [`reduced`] is the smaller formula of Julia's incremental mode
-//! (`compute_intersections_incremental`), which replaces the intersection
-//! clauses by clauses that only need the central simplices and the faces.
 //! [`compact`] is a formula linear in the number of simplices, with auxiliary
 //! variables, that needs no intersecting pairs at all.
 //! The central-simplex split of the parallel mode adds one clause to
 //! [`formula`] per subproblem (see [`crate::enumerate`]).
 
-use crate::lattice::{Central, Faces};
+use crate::lattice::Faces;
 use crate::solve::MAX_VARIABLES;
 
 mod compact;
@@ -247,92 +244,6 @@ pub fn formula(simplices: usize, pairs: &[(u32, u32)], faces: &Faces) -> Result<
     let mut builder = Builder::new(simplices, faces, clauses, literals)?;
     builder.non_emptiness()?;
     builder.pairs(pairs.iter().copied())?;
-    builder.face_clauses(faces)?;
-    Ok(builder.cnf)
-}
-
-/// Julia's reduced formula of incremental solving, for the same simplices
-/// and faces as [`formula`] and their [`Central`] set
-/// ([`crate::lattice::central`]). Its clauses are, in this order:
-/// 1. **non-emptiness**, as in [`formula`];
-/// 2. **central:** `c_1 ∨ c_2 ∨ ...` over the central simplices, and
-///    `-c_i ∨ -c_j` for every two of them: exactly one central simplex is
-///    used. With no central simplex this is the empty clause: the simplices
-///    do not cover the polytope (Julia raises an error instead);
-/// 3. **separation:** `-(s + 1) ∨ -(t + 1)` for every two simplices
-///    `s < t` that share a face with their opposite vertices on the same
-///    side of it (they overlap near the face), sorted, each pair once and
-///    none that the central clauses already contain;
-/// 4. **face covering**, as in [`formula`].
-///
-/// Its models are the same triangulations as those of [`formula`]: the
-/// face clauses and separation clauses make the simplices meet face to face
-/// without overlapping across a face, and exactly one simplex covers the
-/// generic point, so every point is covered exactly once. The intersection
-/// clauses of [`formula`] are all satisfied by every model, so incremental
-/// solving adds them while it solves, to speed up propagation.
-///
-/// Julia collects the separation clauses per thread and then removes
-/// duplicates, so its order depends on scheduling; here they are sorted.
-pub fn reduced(simplices: usize, faces: &Faces, central: &Central) -> Result<Cnf, CnfError> {
-    let mismatch = CnfError::Faces(simplices);
-    let center = central.simplices();
-    let mut separation = Vec::new();
-    let mut sides = [Vec::new(), Vec::new()];
-    for (f, face) in (0u32..).zip(faces.iter()) {
-        sides.iter_mut().for_each(Vec::clear);
-        let positive = central.sides(faces, f).ok_or(mismatch)?;
-        for (&s, &positive) in face.simplices.iter().zip(positive) {
-            sides
-                .get_mut(usize::from(positive))
-                .ok_or(mismatch)?
-                .push(s);
-        }
-        for side in &sides {
-            for (a, &s) in side.iter().enumerate() {
-                for &t in side.iter().skip(a.saturating_add(1)) {
-                    let both_central =
-                        center.binary_search(&s).is_ok() && center.binary_search(&t).is_ok();
-                    if !both_central {
-                        separation.push((s, t));
-                    }
-                }
-            }
-        }
-    }
-    separation.sort_unstable();
-    separation.dedup();
-
-    let central_pairs = center
-        .len()
-        .saturating_mul(center.len().saturating_sub(1))
-        .checked_div(2)
-        .unwrap_or(0);
-    let (face_clauses, face_literals) = face_clause_size(faces);
-    let clauses = central_pairs
-        .saturating_add(separation.len())
-        .saturating_add(face_clauses)
-        .saturating_add(2);
-    let literals = simplices
-        .saturating_add(center.len())
-        .saturating_add(central_pairs.saturating_mul(2))
-        .saturating_add(separation.len().saturating_mul(2))
-        .saturating_add(face_literals);
-    let mut builder = Builder::new(simplices, faces, clauses, literals)?;
-    builder.non_emptiness()?;
-    for &c in center {
-        let literal = builder.literal(c)?;
-        builder.cnf.literals.push(literal);
-    }
-    builder.cnf.end_clause();
-    let central_pair_list = center.iter().enumerate().flat_map(|(a, &s)| {
-        center
-            .iter()
-            .skip(a.saturating_add(1))
-            .map(move |&t| (s, t))
-    });
-    builder.pairs(central_pair_list)?;
-    builder.pairs(separation.into_iter())?;
     builder.face_clauses(faces)?;
     Ok(builder.cnf)
 }

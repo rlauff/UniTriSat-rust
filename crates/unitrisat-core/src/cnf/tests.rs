@@ -39,12 +39,6 @@ impl Pipeline {
         formula(self.simplex_count(), &self.pairs, &faces)
     }
 
-    fn reduced(&self) -> Result<Cnf, CnfError> {
-        let faces = faces(&self.points, &self.facets, &self.labels).unwrap();
-        let central = central(&self.points, &self.labels, &faces).unwrap();
-        reduced(self.simplex_count(), &faces, &central)
-    }
-
     fn compact(&self) -> Result<Cnf, CnfError> {
         let faces = faces(&self.points, &self.facets, &self.labels).unwrap();
         let central = central(&self.points, &self.labels, &faces).unwrap();
@@ -269,69 +263,6 @@ fn rejects_faces_of_other_simplices() {
 }
 
 #[test]
-fn reduced_formula_has_the_same_models() {
-    for (name, vertices) in polytopes() {
-        for restriction in [Restriction::Unimodular, Restriction::Nondegenerate] {
-            let p = Pipeline::new(&vertices, restriction);
-            let full = p.formula().unwrap();
-            let reduced = p.reduced().unwrap();
-            let all = clauses(&reduced);
-            assert_eq!(reduced.variables(), full.variables());
-            // Non-emptiness first, the central clause second.
-            assert_eq!(all[0], clauses(&full)[0]);
-            let central: Vec<i32> = all[1].clone();
-            assert!(!central.is_empty() && central.iter().all(|&l| l > 0));
-            // Every binary clause excludes an intersecting pair, each once.
-            let pairs: BTreeSet<(u32, u32)> = p.pairs.iter().copied().collect();
-            let binary: Vec<(u32, u32)> = all[2..]
-                .iter()
-                .filter(|c| c.len() == 2 && c[0] < 0 && c[1] < 0)
-                .map(|c| ((-c[0] - 1) as u32, (-c[1] - 1) as u32))
-                .collect();
-            let distinct: BTreeSet<(u32, u32)> = binary.iter().copied().collect();
-            assert_eq!(distinct.len(), binary.len(), "{name}: repeated pair");
-            assert!(distinct.is_subset(&pairs), "{name}: non-intersecting pair");
-            assert!(binary.len() <= pairs.len());
-            // The face clauses come last, unchanged.
-            let face_clauses = clauses(&full).len() - 1 - p.pairs.len();
-            assert_eq!(
-                all[all.len() - face_clauses..],
-                clauses(&full)[1 + p.pairs.len()..]
-            );
-            for backend in [Backend::PicoSat, Backend::Cadical] {
-                assert_eq!(
-                    models(backend, &reduced),
-                    models(backend, &full),
-                    "{name}, {restriction:?}, {backend:?}"
-                );
-            }
-        }
-    }
-}
-
-#[test]
-fn reduced_formula_rejects_other_faces_and_handles_no_simplices() {
-    let p = Pipeline::new(&hypercube(3).unwrap(), Restriction::Unimodular);
-    let n = p.simplex_count();
-    let faces = faces(&p.points, &p.facets, &p.labels).unwrap();
-    let center = central(&p.points, &p.labels, &faces).unwrap();
-    for wrong in [0, n - 1, n + 1] {
-        assert_eq!(reduced(wrong, &faces, &center), Err(CnfError::Faces(wrong)));
-    }
-    // No simplices: nothing is central, and the central clause is empty.
-    let none = faces_of(&p, &[]);
-    let nothing = central(&p.points, &[], &none).unwrap();
-    let cnf = reduced(0, &none, &nothing).unwrap();
-    assert_eq!(clauses(&cnf), [Vec::<i32>::new(), Vec::new()]);
-}
-
-fn faces_of(p: &Pipeline, labels: &[u32]) -> crate::lattice::Faces {
-    faces(&p.points, &p.facets, labels).unwrap()
-}
-
-/// Exhaust every selected subfamily, including empty complexes and missing
-/// cliques of size 3, 4 and 5. A triangle-only encoding fails these cases.
-#[test]
 fn flag_sat_exhaustively_matches_checker_and_clique_definition() {
     for (points, width) in [(3_usize, 1_usize), (4, 2), (5, 3), (5, 4)] {
         let facets: Vec<Vec<u32>> = (0_u32..1 << points)
@@ -434,7 +365,7 @@ fn symmetry_lex_constraints_preserve_geometric_orbit_representatives() {
             let symmetries =
                 crate::symmetry::detect(&p.points, &p.labels, p.points.columns() + 1).unwrap();
             assert!(!symmetries.is_empty());
-            for base in [p.formula().unwrap(), p.reduced().unwrap()] {
+            for base in [p.formula().unwrap(), p.compact().unwrap()] {
                 for flag in [false, true] {
                     let base = if flag {
                         with_flag(
@@ -467,7 +398,7 @@ fn symmetry_lex_constraints_preserve_geometric_orbit_representatives() {
                     assert!(!actual.is_empty());
                     assert!(actual.len() < original.len());
                     // Every full transformation maps models to models, even
-                    // for the generic-point reduced formula and flag clauses.
+                    // for the generic-point formula and flag clauses.
                     for model in &original {
                         for pairs in &symmetries.comparisons {
                             let mut image: Vec<_> = model

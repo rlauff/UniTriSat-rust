@@ -14,7 +14,7 @@ flagness) behind unitrisat.
   nondegenerate simplices and their faces.
 - Exact simplex intersection tests (`i64`, widened to `i128`).
 - The SAT encoding, solver drivers (PicoSAT, CaDiCaL, Kissat) and the
-  serial, split and incremental enumerations.
+  serial and split enumerations.
 - Exact regularity (cddlib LPs over GMP rationals) and flag checks, symmetry
   detection, and the input parser.
 

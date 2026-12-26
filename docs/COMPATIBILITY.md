@@ -71,7 +71,7 @@ Kissat 4.0.4 is available through the existing `rustsat-kissat` binding for
 first-solution searches without classification filters. Serial and split modes
 are supported, as are independent parallel jobs and CPU/GPU intersections.
 The static `--flag-sat` encoding is compatible with Kissat first-solution searches.
-Incremental mode, full enumeration, regularity filtering and `--flag` or
+Full enumeration, regularity filtering and `--flag` or
 `--flag-carrier` postfiltering
 are rejected before computation. Saved settings and direct Rust library calls
 use the same compatibility checks. No solver is silently substituted.
@@ -95,7 +95,6 @@ See [JULIA.md](JULIA.md) for usage and [BRIDGE.md](BRIDGE.md) for the protocol.
 - `use_normaliz=true` warns and uses Rust's exact lattice implementation.
 - Input validation and exact projection always run. The historical unused
   `validate` option does not disable them.
-- Incremental Julia calls use CaDiCaL, warning if PicoSAT was requested.
 - `return_triangulations="none"` returns aggregate counts with no per-polytope
   retained results. Lower-bound results emit warnings because legacy result
   fields do not include a status field.
@@ -128,9 +127,9 @@ part of the completed exact migration.
 | `regular=false`, `flag_triangulation=false` | Existing Rust classification hooks. Preserve the documented lower-bound meaning of regular counts with both filters enabled. |
 | `find_all=false` | `Goal::First`; true is `Goal::All`. First/capped subsets can differ by solver order. |
 | `return_triangulations="first"` | `Retain::First`, or `All`/`None`; retained indices resolve to simplex coordinate matrices. `none` also empties the final per-polytope result vector but preserves aggregate counters. |
-| `solver="picosat"` | PicoSAT/CaDiCaL selection, plus Kissat for compatible first-solution searches. Kissat rejects incompatible options; legacy PicoSAT incremental mode switches to CaDiCaL and disables split mode. |
-| `parallel_split_solving=true` | Split unless incremental selected; false gives serial. Preserve Julia defaults independently from CLI defaults. |
-| `incremental_solving=false` | Existing incremental pipeline when true, including actual GPU streamed intersection when GPU requested and available. |
+| `solver="picosat"` | PicoSAT/CaDiCaL selection, plus Kissat for compatible first-solution searches. Kissat rejects incompatible options. |
+| `parallel_split_solving=true` | Now `nothing` by default: the Rust library chooses. `true` splits, `false` uses one solver. |
+| `incremental_solving=false` | Removed mode: `true` warns and has no effect. |
 | `intersection_backend="cpu"` | Existing CPU/GPU selector and documented exact fallback. |
 | `flag_SAT=false` | True selects `Settings.flag_sat` (SAT flag clauses) in addition to the flag check, matching the original package; true without `flag_triangulation=true` is rejected, as there. Sent as the optional bridge field `flag_sat`. |
 | `validate=false` | This is already an unused configuration field in the old public implementation; accepting it does not promise an extra validator. |

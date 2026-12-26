@@ -94,7 +94,7 @@ use std::sync::{
 };
 use unitrisat_core::families;
 
-const MODES: [Mode; 4] = [Mode::Serial, Mode::Split, Mode::Incremental, Mode::Compact];
+const MODES: [Mode; 3] = [Mode::Serial, Mode::Split, Mode::Compact];
 
 fn all() -> Settings {
     Settings::default().with_goal(Goal::All)

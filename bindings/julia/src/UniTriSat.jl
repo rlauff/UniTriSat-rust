@@ -53,12 +53,12 @@ function _triangulate(input;
     validate::Bool=false, plot::Bool=false, use_normaliz::Bool=false,
     return_triangulations::String="first", solver::String="picosat",
     incremental_solving::Bool=false, check_full_dimensionality::Bool=false,
-    parallel_split_solving::Bool=true)
+    parallel_split_solving::Union{Nothing,Bool}=nothing)
 
     intersection_backend in ("cpu", "gpu") || throw(ArgumentError("intersection_backend must be cpu or gpu"))
     solver in ("picosat", "cadical", "kissat") || throw(ArgumentError("solver must be picosat, cadical, or kissat"))
     if solver == "kissat"
-        option = incremental_solving ? "incremental_solving" : regular ? "regular" :
+        option = regular ? "regular" :
                  flag_triangulation ? "flag_triangulation" : find_all ? "find_all" : nothing
         isnothing(option) || throw(ArgumentError("Kissat is incompatible with $option: it cannot add clauses after solving; use PicoSAT or CaDiCaL"))
         Sys.iswindows() && throw(ArgumentError("Kissat is unavailable on Windows; use PicoSAT or CaDiCaL"))
@@ -74,11 +74,12 @@ function _triangulate(input;
         @warn "Unknown return_triangulations; falling back to first" return_triangulations
         return_triangulations = "first"
     end
-    if incremental_solving && solver != "cadical"
-        @warn "Incremental solving switches the Julia interface to CaDiCaL"
-        solver = "cadical"
+    if incremental_solving
+        @warn "incremental_solving has no effect: this mode was removed, and the default search replaces it"
     end
-    mode = incremental_solving ? "incremental" : parallel_split_solving ? "split" : "serial"
+    # The default lets the Rust library choose. One solver or one per thread on
+    # the complete formula can be asked for.
+    mode = isnothing(parallel_split_solving) ? "auto" : parallel_split_solving ? "split" : "compact"
     settings = (
         backend=intersection_backend, unimodular=unimodular, regular=regular,
         flag=flag_triangulation, find_all=find_all, keep=return_triangulations, solver=solver, mode=mode,

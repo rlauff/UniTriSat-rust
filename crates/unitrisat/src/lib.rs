@@ -165,7 +165,7 @@
 //! |---|---|
 //! | [`Solver::PicoSat`] (default) | Supports every option. |
 //! | [`Solver::Cadical`] | Supports every option. |
-//! | [`Solver::Kissat`] | First-target searches without `regular`, `flag` or `flag_carrier`, in serial, split or compact mode: it cannot take clauses after its first solve. Not available on Windows. |
+//! | [`Solver::Kissat`] | First-target searches without `regular`, `flag` or `flag_carrier`: it cannot take clauses after its first solve. Not available on Windows. |
 //!
 //! [`Settings::mode`] picks how the formula is solved:
 //!
@@ -174,7 +174,6 @@
 //! | [`Mode::Auto`] (default) | [`Mode::Compact`], with [`Settings::short_first`] for the first unimodular target; with [`Goal::All`] on several threads mostly [`Mode::Split`]. |
 //! | [`Mode::Serial`] | One solver on the full formula. |
 //! | [`Mode::Split`] | The formula of [`Mode::Compact`], split by which simplex contains a fixed generic interior point: one solver per group of these simplices, on the rayon threads. |
-//! | [`Mode::Incremental`] | One solver on a reduced formula; intersection clauses are computed on the other threads and added while it solves. |
 //! | [`Mode::Compact`] | One solver on a formula linear in the number of simplices, with auxiliary variables and no intersection computation. [`Solver::Kissat`] is usually the fastest solver for the first triangulation of a large polytope. |
 //!
 //! [`Settings::flag_sat`] encodes flagness in the formula,
@@ -193,13 +192,12 @@
 //! ([arXiv 2606.11014](https://arxiv.org/abs/2606.11014)), which can also show
 //! that there is none.
 //! The background, measurements and trade-offs are documented on GitHub:
-//! [performance], [flag encoding], [carrier filtering], [symmetry breaking],
-//! [regularity learning] and [incremental solving].
+//! [performance], [flag encoding], [carrier filtering], [symmetry breaking] and
+//! [regularity learning].
 //!
 //! # Threads and progress
 //!
-//! A search runs on the threads of the current [rayon] pool (in incremental
-//! mode, on as many threads as it has): the global pool by default, or your
+//! A search runs on the threads of the current [rayon] pool: the global pool by default, or your
 //! own when the search is built and run inside `pool.install`. A [`Search`]
 //! stays on the thread that built it (it is not `Send`); its [`Report`] and
 //! [`Error`] can go anywhere. Visitors may run concurrently on several
@@ -286,7 +284,6 @@
 //! [carrier filtering]: https://github.com/rlauff/UniTriSat-rust/blob/main/docs/FLAG_CARRIER.md
 //! [symmetry breaking]: https://github.com/rlauff/UniTriSat-rust/blob/main/docs/SYMMETRY.md
 //! [regularity learning]: https://github.com/rlauff/UniTriSat-rust/blob/main/docs/REGULAR_LEARNING.md
-//! [incremental solving]: https://github.com/rlauff/UniTriSat-rust/blob/main/docs/INCREMENTAL.md
 //! [rayon]: https://docs.rs/rayon
 //! [repository README]: https://github.com/rlauff/UniTriSat-rust#readme
 //! [`CITATION.cff`]: https://github.com/rlauff/UniTriSat-rust/blob/main/CITATION.cff

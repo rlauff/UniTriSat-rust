@@ -91,7 +91,7 @@ fn parallel_preserves_counts_statuses_and_original_indices() {
         format!("{}{}{}", TRIANGLE, "[[0,0],[2,0],[0,2]]\n", TRIANGLE),
     )
     .unwrap();
-    for mode in ["serial", "split", "incremental", "compact"] {
+    for mode in ["serial", "split", "compact"] {
         for extra in [&[][..], &["--max-solutions", "1"][..]] {
             let mut args = vec![
                 "--all",
@@ -173,13 +173,13 @@ fn direct_flags_work_before_or_after_filename_and_aliases_are_typed() {
         "--solver",
         "cadical",
         "--mode",
-        "incremental",
+        "split",
         "input.txt",
     ])
     .unwrap();
     let s = first.search.settings(ModeArg::Serial, Solver::Picosat);
     assert_eq!(s.intersection_backend, IntersectionBackend::Gpu);
-    assert_eq!(s.mode, Mode::Incremental);
+    assert_eq!(s.mode, Mode::Split);
     assert_eq!(s.solver, unitrisat::Solver::Cadical);
     assert_eq!(s.goal, Goal::All);
     assert!(s.regular && s.flag);
@@ -193,7 +193,7 @@ fn direct_flags_work_before_or_after_filename_and_aliases_are_typed() {
         "--solver",
         "cadical",
         "--mode",
-        "incremental",
+        "split",
     ])
     .unwrap();
     assert_eq!(first.search, second.search);
@@ -360,7 +360,6 @@ fn tsv_with_both_streams_on_terminal_never_redraws_over_result_rows() {
 #[test]
 fn kissat_conflicts_fail_during_parsing_before_input_is_opened() {
     for incompatible in [
-        vec!["--mode", "incremental"],
         vec!["--all"],
         vec!["--find-all"],
         vec!["--regular"],
@@ -469,7 +468,7 @@ fn snapshot_inherits_settings_and_explicit_defaults_clear_saved_values() {
         "--flag-sat",
         "--break-symmetries",
         "--solver=cadical",
-        "--mode=incremental",
+        "--mode=split",
         "--backend=gpu",
         "--simplices=nondegenerate",
         "--max-solutions=9",
@@ -608,11 +607,7 @@ fn quiet_filtered_runs_and_table_only_keep_counts_and_stage_samples() {
         );
         assert_eq!(quiet.unwrap(), timed.unwrap());
         assert!(err.is_empty());
-        for stage in [
-            "Lattice geometry",
-            "Formula and intersections",
-            "Search and classification",
-        ] {
+        for stage in ["Lattice geometry", "Formula ", "Search and classification"] {
             let row = out.lines().find(|line| line.starts_with(stage)).unwrap();
             assert_eq!(row.split_whitespace().last(), Some("2"));
         }
@@ -627,7 +622,7 @@ fn flag_sat_is_independent_and_redundant_check_warns_even_when_quiet() {
     let parsed = parse(&[input.to_str().unwrap(), "--flag-sat"]).unwrap();
     assert!(parsed.search.flag_sat);
     assert!(!parsed.search.flag);
-    for mode in ["--mode=serial", "--mode=split", "--mode=incremental"] {
+    for mode in ["--mode=serial", "--mode=split", "--mode=compact"] {
         for solver in ["--solver=picosat", "--solver=cadical"] {
             let (result, out, err) = run(
                 &input,
@@ -720,7 +715,7 @@ fn regular_learning_requires_regular_and_reports_observed_counts() {
     let tree = tempfile::tempdir().unwrap();
     let input = tree.path().join("points");
     fs::write(&input, TRIANGLE).unwrap();
-    for mode in ["--mode=serial", "--mode=split", "--mode=incremental"] {
+    for mode in ["--mode=serial", "--mode=split", "--mode=compact"] {
         let (result, out, err) = run(
             &input,
             &[
@@ -1067,7 +1062,7 @@ fn different_request_results_are_retained_without_current_query_claims() {
                 checkpoint.to_str().unwrap(),
                 original,
                 "--solver=cadical",
-                "--mode=incremental",
+                "--mode=split",
             ])
             .unwrap();
             let restored =
@@ -1446,7 +1441,7 @@ fn flag_carrier_outputs_measured_flag_counts_in_every_mode() {
     let tree = tempfile::tempdir().unwrap();
     let input = tree.path().join("square");
     fs::write(&input, "[[0,0],[1,0],[1,1],[0,1]]\n").unwrap();
-    for mode in ["--mode=serial", "--mode=split", "--mode=incremental"] {
+    for mode in ["--mode=serial", "--mode=split", "--mode=compact"] {
         for regular in ["--regular=false", "--regular"] {
             let (result, out, err) = run(
                 &input,
@@ -1674,6 +1669,29 @@ fn the_default_mode_depends_on_the_goal_and_an_explicit_one_wins() {
             );
         }
         fs::remove_file(&checkpoint).unwrap();
+    }
+}
+
+#[test]
+fn removed_options_say_what_replaces_them() {
+    for (args, parts) in [
+        (
+            &["--mode=incremental"][..],
+            [
+                "--mode=incremental was removed\n  ",
+                "\n  hint: leave out --mode",
+            ],
+        ),
+        (
+            &["--mode", "incremental"],
+            ["--mode=incremental was removed\n  ", "--mode=split\n"],
+        ),
+    ] {
+        let error = parse(&[&["polytopes.txt"], args].concat()).unwrap_err();
+        assert_eq!(error.exit_code(), 2);
+        for part in parts {
+            assert!(error.to_string().contains(part), "{error}");
+        }
     }
 }
 

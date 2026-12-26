@@ -88,7 +88,7 @@ git; binary `unitrisat`). This is a Rust port of the Julia package
   optional symmetry breaking for first-solution searches
   (`--break-symmetries`).
 - SAT solvers PicoSAT (default), CaDiCaL and Kissat (first-solution searches,
-  not on Windows); serial, split and incremental solving modes.
+  not on Windows); serial, split and compact solving modes.
 - Exact bounded-integer intersection kernels (`i64`, widening to `i128`), and
   an optional CUDA backend (`--features cuda`, `--backend=gpu`) with automatic
   exact CPU fallback.
@@ -112,7 +112,7 @@ git; binary `unitrisat`). This is a Rust port of the Julia package
   `unitrisat.js` and `worker.js`, which run it in a web worker from static
   files (`web/CONTRACT.md`). One thread, at most 4 GB, without Kissat, the
   GPU backend, `--parallel` and resuming. Where no thread can be started, the
-  pair search, incremental mode and the progress observer run on the caller.
+  pair search and the progress observer run on the caller.
 - Rust library `unitrisat` with a stable search API:
   - `Search` runs one search, from vertices (`Search::new`) or on a
     precomputed `Geometry` (`Search::on`), and returns a `Report` with an
@@ -151,8 +151,15 @@ git; binary `unitrisat`). This is a Rust port of the Julia package
 ### Changed
 
 Breaking changes for code that used the library before this release, as a
-path or git dependency:
+path or git dependency, and for users of the command-line tool of that time.
+The git tag `pairwise-formula` has the last version with the removed parts.
 
+- Incremental mode is gone: `Mode::Incremental`, `Progress::Incremental`,
+  `KissatConflict::Incremental` and `--mode=incremental`. The compact formula
+  has no intersection clauses to add while solving. The tool says so, saved
+  checkpoints with that mode resume in compact mode, and
+  `incremental_solving=true` in Julia warns and has no effect. Julia's
+  `parallel_split_solving` is now `nothing` by default (the library chooses).
 - The `job` module and `Detailed`/`JobError` are gone. Use `Search` and its
   `Report`, or `triangulate`, which now returns a `Report`; errors are
   `unitrisat::Error`. Resumable batch jobs moved into the command-line tool.

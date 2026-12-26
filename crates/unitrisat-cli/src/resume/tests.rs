@@ -27,7 +27,7 @@ fn row(index: u64, status: Status) -> Row {
 fn completed_rows_restored_interrupted_job_restarts() {
     let (_dir, input, checkpoint) = fixture();
     let settings = Settings::default()
-        .with_mode(Mode::Incremental)
+        .with_mode(Mode::Split)
         .with_solver(unitrisat::Solver::Cadical)
         .with_intersection_backend(IntersectionBackend::Gpu)
         .with_simplices(unitrisat::Simplices::Nondegenerate)
@@ -652,7 +652,6 @@ fn kissat_checkpoint_versions_round_trip_and_reject_invalid_saved_settings() {
             settings
         );
         for (key, value) in [
-            ("mode", serde_json::json!("incremental")),
             ("all", serde_json::json!(true)),
             ("regular", serde_json::json!(true)),
             ("flag", serde_json::json!(true)),
@@ -996,8 +995,9 @@ fn snapshots_written_with_carrier_and_symmetry_fields_load() {
     let restored = Session::open(None, Some(&checkpoint), None, None).unwrap();
     assert_eq!(
         restored.settings(),
+        // The former incremental mode resumes in compact mode.
         Settings::default()
-            .with_mode(Mode::Incremental)
+            .with_mode(Mode::Compact)
             .with_regular(true)
             .with_flag_carrier(true)
             .with_break_symmetries(true)
@@ -1042,7 +1042,7 @@ fn saved_settings_round_trip_every_field_and_value() {
     let saved = SavedSettings::from(
         Settings::default()
             .with_simplices(Simplices::Nondegenerate)
-            .with_mode(Mode::Incremental)
+            .with_mode(Mode::Split)
             .with_solver(Solver::Cadical)
             .with_intersection_backend(IntersectionBackend::Gpu),
     );
@@ -1053,6 +1053,6 @@ fn saved_settings_round_trip_every_field_and_value() {
             saved.mode.as_str(),
             saved.solver.as_str()
         ),
-        ("gpu", "nondegenerate", "incremental", "cadical")
+        ("gpu", "nondegenerate", "split", "cadical")
     );
 }

@@ -116,9 +116,6 @@ pub(crate) struct Reporter {
     points: Option<usize>,
     simplices: Option<usize>,
     solving: bool,
-    clauses_added: usize,
-    interruptions: u64,
-    incremental_available: bool,
     classification: Option<ClassificationCounts>,
     tally: Tally,
     no_triangulation: u64,
@@ -152,9 +149,6 @@ impl Reporter {
             points: None,
             simplices: None,
             solving: false,
-            clauses_added: 0,
-            interruptions: 0,
-            incremental_available: false,
             classification: None,
             tally: Tally::default(),
             no_triangulation: 0,
@@ -257,10 +251,6 @@ impl Reporter {
                 (s.effective_mode() == Mode::Split).to_string(),
             ),
             (
-                "Incremental Solving:",
-                (s.effective_mode() == Mode::Incremental).to_string(),
-            ),
-            (
                 "Compact formula:",
                 (s.effective_mode() == Mode::Compact).to_string(),
             ),
@@ -318,9 +308,6 @@ impl Reporter {
         self.points = None;
         self.simplices = None;
         self.solving = false;
-        self.clauses_added = 0;
-        self.interruptions = 0;
-        self.incremental_available = false;
         self.classification = None;
         self.running(out, false)
     }
@@ -335,18 +322,7 @@ impl Reporter {
             Progress::Simplices { count } => self.simplices = Some(count),
             Progress::Solving => {
                 self.solving = true;
-                self.incremental_available = true;
                 self.classification = Some(ClassificationCounts::default());
-            }
-            Progress::Incremental {
-                clauses_added,
-                interruptions,
-            } => {
-                entering_search = self.settings.effective_mode() == Mode::Incremental
-                    && (self.clauses_added != clauses_added || self.interruptions != interruptions);
-                self.incremental_available = true;
-                self.clauses_added = clauses_added;
-                self.interruptions = interruptions;
             }
             Progress::Classification {
                 triangulations,
@@ -543,18 +519,6 @@ impl Reporter {
             hms(elapsed),
             eta
         );
-        if self.settings.effective_mode() == Mode::Incremental && self.incremental_available {
-            let _ = writeln!(
-                text,
-                "{:<30}{}",
-                "Intersection clauses added:", self.clauses_added
-            );
-            let _ = writeln!(
-                text,
-                "{:<30}{}",
-                "Solver interruptions:", self.interruptions
-            );
-        }
         if let Some(c) = self.classification {
             for (enabled, rejected_label, pending_label, positive, negative) in [
                 (
@@ -634,13 +598,9 @@ impl Reporter {
                 "\nTiming Summary (completed jobs; restored stages included)\n{:<34} {:>12} {:>12} {:>12} {:>8}",
                 "Stage", "Total (s)", "Mean (s)", "Max (s)", "Calls"
             );
-            for (label, stat) in [
-                "Lattice geometry",
-                "Formula and intersections",
-                "Search and classification",
-            ]
-            .into_iter()
-            .zip(self.timings)
+            for (label, stat) in ["Lattice geometry", "Formula", "Search and classification"]
+                .into_iter()
+                .zip(self.timings)
             {
                 let mean = if stat.count == 0 {
                     0.0
@@ -680,7 +640,6 @@ pub(crate) struct WorkerSnapshot {
     stage: WorkerStage,
     points: Option<usize>,
     simplices: Option<usize>,
-    incremental: Option<(usize, u64)>,
     classification: Option<ClassificationCounts>,
 }
 
@@ -706,13 +665,8 @@ impl WorkerSnapshot {
             }
             Progress::Solving => {
                 self.stage = WorkerStage::Search;
-                self.incremental = Some((0, 0));
                 self.classification = Some(ClassificationCounts::default());
             }
-            Progress::Incremental {
-                clauses_added,
-                interruptions,
-            } => self.incremental = Some((clauses_added, interruptions)),
             Progress::Classification {
                 triangulations,
                 regular,
@@ -747,8 +701,6 @@ impl WorkerSnapshot {
 /// Preserve inline labels/order with a stable stage width and compact numeric columns.
 fn worker_rows(workers: &[WorkerSnapshot], count: usize, total: u64, settings: Settings) -> String {
     let has_class = workers.iter().any(|w| w.classification.is_some());
-    let has_incremental = settings.effective_mode() == Mode::Incremental
-        && workers.iter().any(|w| w.incremental.is_some());
     let pending = |c: ClassificationCounts, regular: bool| {
         let (positive, negative) = if regular {
             (c.regular, c.non_regular)
@@ -826,14 +778,6 @@ fn worker_rows(workers: &[WorkerSnapshot], count: usize, total: u64, settings: S
                 "NF=",
                 state.classification.map(|c| c.non_flag),
             ),
-            (
-                has_incremental,
-                "C=",
-                state
-                    .incremental
-                    .map(|v| u64::try_from(v.0).unwrap_or(u64::MAX)),
-            ),
-            (has_incremental, "I=", state.incremental.map(|v| v.1)),
             (
                 rp,
                 "RP=",
@@ -1002,13 +946,8 @@ impl ParallelReporter {
             report.settings,
         ));
         text.push('\n');
-        if report.settings.regular
-            || report.settings.checks_flag()
-            || report.settings.effective_mode() == Mode::Incremental
-        {
-            text.push_str(
-                "NR/NF: non-regular/non-flag; RP/FP: pending/untested; C: intersections; I: stops\n",
-            );
+        if report.settings.regular || report.settings.checks_flag() {
+            text.push_str("NR/NF: non-regular/non-flag; RP/FP: pending/untested\n");
         }
         let elapsed = report.elapsed();
         let eta = report.eta(

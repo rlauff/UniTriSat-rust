@@ -61,8 +61,7 @@ use ladder::{Candidates, Ladder};
 ///   events and live counts; a [`StopToken`] ends the search from another
 ///   thread.
 ///
-/// Searches use the threads of the current rayon pool, or in incremental
-/// mode as many threads as it has. To choose the pool, build and run the
+/// Searches use the threads of the current rayon pool. To choose the pool, build and run the
 /// search inside it: `pool.install(|| Search::new(..).run())`. A panic
 /// anywhere in the search, including in a callback, becomes an
 /// [`ErrorKind::Internal`] error.
@@ -567,7 +566,7 @@ impl<'a> Candidate<'a> {
 /// - between the steps that build the SAT formula, and in serial and split
 ///   mode while the CPU computes the intersecting simplex pairs, before each
 ///   simplex's row of pairs;
-/// - while loading the formula into the solver (except in incremental mode),
+/// - while loading the formula into the solver,
 ///   right before solving, and throughout solving.
 ///
 /// The work between two checks runs to its end, so a search can return
@@ -576,7 +575,7 @@ impl<'a> Candidate<'a> {
 /// verifying a triangulation that was built directly, detecting symmetries
 /// ([`Settings::break_symmetries`]), adding the flag or carrier constraints
 /// ([`Settings::flag_sat`], [`Settings::flag_carrier`]), computing the
-/// central simplices (split, incremental and compact mode), or computing all pairs on
+/// central simplices, or computing all pairs on
 /// the GPU ([`IntersectionBackend::Gpu`]). A search that ends before solving
 /// has zero counts, and still returns its geometry when asked to keep it, but
 /// without any simplices if it ended while listing them
@@ -837,12 +836,10 @@ pub struct StageTimes {
     /// Projection, hull, lattice points, simplices and faces (zero with
     /// [`Search::on`]).
     pub lattice: Duration,
-    /// Formula, and the intersections except in incremental mode. In compact
-    /// mode most of it is generated while the solver loads it, which counts
-    /// as `search`.
+    /// Formula. In compact and split mode most of it is generated while the
+    /// solvers load it, which counts as `search`.
     pub formula: Duration,
-    /// Classifier setup, solving and classification (and incremental
-    /// intersections).
+    /// Classifier setup, solving and classification.
     pub search: Duration,
 }
 
@@ -856,8 +853,7 @@ pub struct StageTimes {
 /// 2. [`Formula`](Progress::Formula), then [`Solving`](Progress::Solving),
 ///    unless there is no candidate simplex or the search was stopped or
 ///    timed out before solving;
-/// 3. while solving, repeated [`Incremental`](Progress::Incremental) counts
-///    (incremental mode only) and [`Classification`](Progress::Classification)
+/// 3. while solving, repeated [`Classification`](Progress::Classification)
 ///    counts (only with a regularity or flag check), about every 100 ms;
 /// 4. [`Finished`](Progress::Finished).
 ///
@@ -888,20 +884,11 @@ pub enum Progress {
     Formula {
         /// Its variables.
         variables: u32,
-        /// Its clauses (in incremental mode without the intersection
-        /// clauses, which arrive while solving).
+        /// Its clauses.
         clauses: usize,
     },
     /// Solving begins.
     Solving,
-    /// Live counters of an incremental search.
-    #[non_exhaustive]
-    Incremental {
-        /// Intersection clauses added to the solver so far.
-        clauses_added: usize,
-        /// Times the solver was paused to add clauses.
-        interruptions: u64,
-    },
     /// Live classification counts. Rejections count only completed negative
     /// tests; skipped regularity tests are not rejections.
     #[non_exhaustive]
@@ -1536,7 +1523,6 @@ pub(crate) enum Formula<'g> {
     Compact(Compact<'g>, Option<NonZeroUsize>),
     /// The compact formula with further constraints.
     Stored(Cnf, Option<Split>),
-    Incremental(Cnf, IntersectionBackend),
 }
 
 impl<'g> Formula<'g> {
@@ -1633,16 +1619,6 @@ impl<'g> Formula<'g> {
                     Some(Self::Compact(formula, groups))
                 }
             }
-            Mode::Incremental => {
-                let Some(central) = central()? else {
-                    return Ok(None);
-                };
-                let cnf = cnf::reduced(count, geometry.faces(), &central)?;
-                if interrupted() {
-                    return Ok(None);
-                }
-                constrain(cnf)?.map(|cnf| Self::Incremental(cnf, settings.intersection_backend))
-            }
         };
         // Solving starts right after; a stop now saves the solver setup.
         Ok(formula.filter(|_| !interrupted()))
@@ -1651,29 +1627,17 @@ impl<'g> Formula<'g> {
     /// Numbers of variables and clauses.
     fn size(&self) -> (u32, usize) {
         match self {
-            Self::Serial(cnf) | Self::Stored(cnf, _) | Self::Incremental(cnf, _) => {
-                (cnf.variables(), cnf.len())
-            }
+            Self::Serial(cnf) | Self::Stored(cnf, _) => (cnf.variables(), cnf.len()),
             Self::Compact(formula, _) => (formula.variables(), formula.clauses()),
         }
     }
 
     /// Runs the enumeration of this formula with `classify`.
-    pub(crate) fn search_direct<const PROGRESS: bool, C: Classify>(
+    fn search_direct<C: Classify>(
         &self,
-        geometry: &Geometry,
         options: &Options,
         classify: &C,
-        observer: &mut (impl FnMut(Progress) + ?Sized),
     ) -> Result<Enumeration, EnumerateError<C::Error>> {
-        let points = geometry.projected_points();
-        let labels = geometry.labels();
-        let mut incremental_observer = |progress: enumerate::IncrementalProgress| {
-            observer(Progress::Incremental {
-                clauses_added: progress.clauses_added,
-                interruptions: progress.interruptions,
-            });
-        };
         match self {
             Self::Serial(full) => enumerate::serial(full, options, classify),
             Self::Compact(formula, None) => enumerate::serial(formula, options, classify),
@@ -1685,40 +1649,6 @@ impl<'g> Formula<'g> {
             Self::Stored(cnf, Some(Split { central, groups })) => {
                 enumerate::split_into(groups.get(), cnf, central, options, classify)
             }
-            Self::Incremental(reduced, IntersectionBackend::Gpu) if PROGRESS => {
-                enumerate::incremental_with_pairs_and_progress(
-                    reduced,
-                    points,
-                    labels,
-                    options,
-                    classify,
-                    &unitrisat_gpu::stream_pairs,
-                    &mut incremental_observer,
-                )
-            }
-            Self::Incremental(reduced, IntersectionBackend::Gpu) => {
-                enumerate::incremental_with_pairs(
-                    reduced,
-                    points,
-                    labels,
-                    options,
-                    classify,
-                    &unitrisat_gpu::stream_pairs,
-                )
-            }
-            Self::Incremental(reduced, IntersectionBackend::Cpu) if PROGRESS => {
-                enumerate::incremental_with_progress(
-                    reduced,
-                    points,
-                    labels,
-                    options,
-                    classify,
-                    &mut incremental_observer,
-                )
-            }
-            Self::Incremental(reduced, IntersectionBackend::Cpu) => {
-                enumerate::incremental(reduced, points, labels, options, classify)
-            }
         }
     }
 
@@ -1726,24 +1656,17 @@ impl<'g> Formula<'g> {
     /// `PROGRESS` is set and a test is counted.
     pub(crate) fn search<const PROGRESS: bool, C: Classify>(
         &self,
-        geometry: &Geometry,
         options: &Options,
         classify: &C,
         tests: classification_progress::Tests<'_>,
         observer: &mut impl FnMut(Progress),
     ) -> Result<Enumeration, EnumerateError<C::Error>> {
         if PROGRESS && (tests.regular.is_some() || tests.flag.is_some()) {
-            if matches!(self, Self::Incremental(..)) {
-                observer(Progress::Incremental {
-                    clauses_added: 0,
-                    interruptions: 0,
-                });
-            }
-            classification_progress::observe(classify, tests, observer, |tracked, observer| {
-                self.search_direct::<true, _>(geometry, options, tracked, observer)
+            classification_progress::observe(classify, tests, observer, |tracked| {
+                self.search_direct(options, tracked)
             })
         } else {
-            self.search_direct::<PROGRESS, _>(geometry, options, classify, observer)
+            self.search_direct(options, classify)
         }
     }
 }
@@ -1769,7 +1692,6 @@ impl Searcher<'_, '_> {
     {
         let (Some(visitor), Some(cancel)) = (self.visitor, self.options.cancel.as_deref()) else {
             return Ok(self.formula.search::<PROGRESS, _>(
-                self.geometry,
                 self.options,
                 classify,
                 tests,
@@ -1784,13 +1706,9 @@ impl Searcher<'_, '_> {
             cancel,
             stopped: AtomicBool::new(false),
         };
-        Ok(self.formula.search::<PROGRESS, _>(
-            self.geometry,
-            self.options,
-            &visited,
-            tests,
-            observer,
-        )?)
+        Ok(self
+            .formula
+            .search::<PROGRESS, _>(self.options, &visited, tests, observer)?)
     }
 }
 

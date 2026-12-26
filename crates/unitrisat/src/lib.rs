@@ -129,9 +129,7 @@
 //! - With both `regular` and `flag`, non-flag triangulations are no longer
 //!   tested for regularity once a regular one is seen, so
 //!   [`Counts::regular`] is a lower bound. The flag and quadratic counts stay
-//!   exact. [`Settings::max_regularity_tests`] caps those extra tests; if it
-//!   skipped one before any regular triangulation was seen,
-//!   [`Counts::regularity_limited`] is set.
+//!   exact.
 //! - [`Settings::flag_sat`] restricts the SAT search to flag
 //!   triangulations: [`Counts::triangulations`] then counts only those,
 //!   and [`Counts::regular`] is `None` (regular flag triangulations are

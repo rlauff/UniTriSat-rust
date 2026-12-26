@@ -17,7 +17,7 @@ end
     request = (protocol=1, input=(kind="matrices", matrices=[UniTriSat._input_matrix(vertices)]),
         threads=2, settings=(unimodular=true, regular=true, flag=true,
         find_all=true, keep="none", solver="cadical", mode="split",
-        max_solutions="5", max_regularity_tests="3"))
+        max_solutions="5"))
     # A triangulatable input with no target: no retained target can be plotted.
     primary = [UniTriSat.Structs.TriangulationResult(Vector{Matrix{Int}}[], 3, 0, 0, 0,
         0.1, UniTriSat.Structs.StepStat[])]
@@ -111,6 +111,10 @@ end
         incremental_solving=true, terminal_output="")
     @test_logs (:warn, r"GPU backend was removed") triangulate(empty_batch;
         intersection_backend="gpu", terminal_output="")
+    withenv("UNITRISAT_MAX_REGULARITY_TESTS" => "3") do
+        @test_logs (:warn, r"MAX_REGULARITY_TESTS has no effect") triangulate(empty_batch;
+            terminal_output="")
+    end
 end
 
 @testset "Kissat validates compatibility before an empty batch" begin

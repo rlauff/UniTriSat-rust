@@ -441,13 +441,6 @@ impl Reporter {
                 "Capped or timed out:", t.capped
             );
         }
-        if t.reglimited > 0 {
-            let _ = writeln!(
-                text,
-                "{:<width$}{} (regularity unknown)",
-                "Regularity limited:", t.reglimited
-            );
-        }
         if t.failed > 0 {
             let _ = writeln!(text, "{:<width$}{}", "Failed:", t.failed);
         }

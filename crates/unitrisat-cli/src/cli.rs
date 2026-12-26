@@ -112,12 +112,6 @@ impl Cli {
                     format!("{}\n", message::indented(&settings_message(&error))),
                 )
             })?;
-            if settings.max_regularity_tests.is_some() && !(settings.regular && settings.flag) {
-                return Err(clap::Error::raw(
-                    clap::error::ErrorKind::ArgumentConflict,
-                    format!("{REGULARITY_TESTS_MESSAGE}\n"),
-                ));
-            }
         }
         Ok(cli)
     }
@@ -159,7 +153,6 @@ impl Cli {
         override_field!("flag_sat", flag_sat);
         override_field!("short_first", short_first);
         override_field!("max_solutions", max_solutions);
-        override_field!("max_regularity_tests", max_regularity_tests);
         override_field!("timeout", timeout);
         let values = self.runtime_values();
         let baseline = self.parsed_runtime.clone().unwrap_or_default();
@@ -274,11 +267,6 @@ pub struct SearchArgs {
     /// row is then "capped" and its counts are lower bounds.
     #[arg(long, value_name = "N", default_value_t = 0, value_parser = whole_number::<u64>)]
     pub max_solutions: u64,
-    /// With --regular --flag: stop testing regularity on non-flag
-    /// triangulations after N tests in total, 0 for no limit; the row is then
-    /// "reglimit" if no regular triangulation was seen.
-    #[arg(long, value_name = "N", default_value_t = 0, value_parser = whole_number::<u64>)]
-    pub max_regularity_tests: u64,
     /// Interrupt a polytope's search after this many seconds; the row is
     /// then "capped" and its counts are lower bounds.
     #[arg(long, value_name = "SECONDS", value_parser = timeout)]
@@ -306,14 +294,9 @@ impl SearchArgs {
             .with_flag_sat(self.flag_sat)
             .with_short_first(self.short_first)
             .with_max_solutions(NonZeroU64::new(self.max_solutions))
-            .with_max_regularity_tests(NonZeroU64::new(self.max_regularity_tests))
             .with_timeout(self.timeout.filter(|t| !t.is_zero()))
     }
 }
-
-/// `--max-regularity-tests` without anything to test.
-pub(crate) const REGULARITY_TESTS_MESSAGE: &str =
-    "--max-regularity-tests requires --regular and --flag";
 
 /// The message of a settings conflict, in terms of the command-line flags.
 pub(crate) fn settings_message(error: &SettingsError) -> String {
@@ -387,6 +370,9 @@ fn removed(option: &str, value: &str) -> Option<&'static str> {
         }
         ("--flag-carrier", _) => {
             "--flag-carrier was removed\n--flag and --flag-sat find the same flag triangulations\nhint: use --flag, or --flag-sat"
+        }
+        ("--max-regularity-tests", _) => {
+            "--max-regularity-tests was removed\nevery regularity test that a search needs now runs\nhint: leave it out, or limit the search with --timeout or --max-solutions"
         }
         _ => return None,
     })
@@ -495,8 +481,6 @@ pub struct Tally {
     pub historical: u64,
     /// Rows with status `capped`.
     pub capped: u64,
-    /// Rows with status `reglimit`.
-    pub reglimited: u64,
     /// Polytopes whose job failed (no row).
     pub failed: u64,
 }
@@ -510,7 +494,6 @@ impl Tally {
         bump(&mut self.flag, row.flag > 0);
         bump(&mut self.quadratic, row.quadratic > 0);
         bump(&mut self.capped, row.status == Status::Capped);
-        bump(&mut self.reglimited, row.status == Status::RegLimit);
     }
 }
 

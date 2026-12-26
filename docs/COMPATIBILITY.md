@@ -18,8 +18,7 @@ capped/timed-out subsets can differ with solver order or scheduling. A truncated
 count is a lower bound; zero in an incomplete search does not prove absence.
 Solution caps are global across split workers; the former Julia split runner
 applied its cap per worker. Without flag filtering every encountered solution
-is tested for regularity; a regularity limit is reported only when a required
-test was actually skipped. Exact regularity witnesses are checked.
+is tested for regularity. Exact regularity witnesses are checked.
 
 The file-based CLI has no dataset, chunk or table commands. Plain TSV rows
 remain available with `--output-format=tsv`. Human output includes stage and
@@ -122,4 +121,4 @@ part of the completed exact migration.
 | `use_normaliz=false` | Rust uses its exact cdd pipeline. True emits a deprecation warning and uses that same Rust engine; it does not load Normaliz. |
 | `plot=false` | True invokes the preserved Python renderer through lightweight Julia presentation glue. Plotting is kept as a supported feature; supported legacy views are D3 directly and D4–6 boundary views. Original D2 plotting was a no-op; the adapter reports it as unsupported. |
 | `terminal_output="final"`, `log_file=""` | Julia presentation layer can print summaries and append logs; exact colors/timestamps/live display are not numerical compatibility. |
-| `UNITRISAT_MAX_SOLUTIONS`, `UNITRISAT_MAX_REGULARITY_TESTS` | Preserve positive-integer environment cap behavior through existing Rust settings; do not substitute the CLI's finite default cap. |
+| `UNITRISAT_MAX_SOLUTIONS` | Preserve positive-integer environment cap behavior through existing Rust settings; do not substitute the CLI's finite default cap. |

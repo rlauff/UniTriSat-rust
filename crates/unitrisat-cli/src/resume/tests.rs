@@ -35,7 +35,6 @@ fn completed_rows_restored_interrupted_job_restarts() {
         .with_flag(true)
         .with_flag_sat(true)
         .with_max_solutions(NonZeroU64::new(15))
-        .with_max_regularity_tests(NonZeroU64::new(4))
         .with_timeout(Some(Duration::new(60, 123)));
     let session = Session::open(Some(&input), None, Some(&checkpoint), Some(settings)).unwrap();
     assert_eq!(session.total(), 2);
@@ -52,12 +51,12 @@ fn completed_rows_restored_interrupted_job_restarts() {
     assert_eq!(resumed.completed(1).unwrap(), Some(row(1, Status::Capped)));
     assert!(resumed.completed(2).unwrap().is_none());
     resumed.begin(2).unwrap();
-    resumed.finish(row(2, Status::RegLimit)).unwrap();
+    resumed.finish(row(2, Status::Capped)).unwrap();
     resumed.save().unwrap();
     let final_run = Session::open(None, Some(&checkpoint), None, None).unwrap();
     let completed = final_run.completed(2).unwrap().unwrap();
-    assert_eq!(completed.status, Status::RegLimit);
-    assert!(completed.seconds >= row(2, Status::RegLimit).seconds);
+    assert_eq!(completed.status, Status::Capped);
+    assert!(completed.seconds >= row(2, Status::Capped).seconds);
 }
 
 #[test]
@@ -292,16 +291,13 @@ fn sparse_checkpoint_keeps_later_completed_work_and_all_active_jobs() {
     for index in [6, 2, 5, 1] {
         session.begin(index).unwrap();
     }
-    session.finish(row(5, Status::RegLimit)).unwrap();
+    session.finish(row(5, Status::Capped)).unwrap();
     session.finish(row(2, Status::Capped)).unwrap();
     let saved = saved_value(&session, &checkpoint);
     assert_eq!(saved["active"], serde_json::json!([1, 6]));
     assert_eq!(saved["attempts"].as_array().unwrap().len(), 2);
     let resumed = Session::open(None, Some(&checkpoint), None, None).unwrap();
-    assert_eq!(
-        resumed.completed(5).unwrap(),
-        Some(row(5, Status::RegLimit))
-    );
+    assert_eq!(resumed.completed(5).unwrap(), Some(row(5, Status::Capped)));
     assert_eq!(resumed.completed(2).unwrap(), Some(row(2, Status::Capped)));
     for index in [1, 3, 4, 6] {
         assert_eq!(resumed.completed(index).unwrap(), None);
@@ -886,14 +882,33 @@ fn edited(checkpoint: &Path, input: &Path, edit: &dyn Fn(&mut serde_json::Value)
 }
 
 #[test]
+fn rows_with_the_removed_status_are_lower_bounds() {
+    let (_dir, input, checkpoint) = fixture();
+    edited(&checkpoint, &input, &|_| {});
+    let text = fs::read_to_string(&checkpoint).unwrap();
+    assert_eq!(text.matches("\\tok\\t").count(), 1);
+    fs::write(&checkpoint, text.replace("\\tok\\t", "\\treglimit\\t")).unwrap();
+    let session = Session::open(None, Some(&checkpoint), None, None).unwrap();
+    assert_eq!(session.completed(1).unwrap(), Some(row(1, Status::Capped)));
+}
+
+#[test]
 fn checkpoints_with_a_removed_option_on_are_refused_by_name() {
     let (_dir, input, checkpoint) = fixture();
     // The field, its value when it is on and off, the option, and whether
     // results found with it still answer the request without it.
     let (yes, no) = (serde_json::json!(true), serde_json::json!(false));
+    let (five, null) = (serde_json::json!(5), serde_json::Value::Null);
     for (field, on, off, option, same) in [
         ("regular_learn", &yes, &no, "--regular-learn", false),
         ("flag_carrier", &yes, &no, "--flag-carrier", false),
+        (
+            "max_regularity_tests",
+            &five,
+            &null,
+            "--max-regularity-tests",
+            false,
+        ),
         ("break_symmetries", &yes, &no, "--break-symmetries", true),
     ] {
         edited(&checkpoint, &input, &|s| s[field] = on.clone());
@@ -1003,7 +1018,6 @@ fn saved_settings_round_trip_every_field_and_value() {
         base.with_short_first(Some(true)),
         base.with_short_first(Some(false)),
         base.with_max_solutions(NonZeroU64::new(9)),
-        base.with_max_regularity_tests(NonZeroU64::new(5)),
         base.with_timeout(Some(Duration::new(7, 11))),
     ]);
     for settings in variants {

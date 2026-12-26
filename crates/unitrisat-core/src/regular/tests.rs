@@ -7,7 +7,7 @@ use crate::hull::facets;
 use crate::lattice::{Restriction, central, faces, lattice_points, simplices};
 use crate::quadratic::Quadratic;
 use crate::solve::Backend;
-use std::{collections::BTreeSet, num::NonZeroU64};
+use std::collections::BTreeSet;
 
 /// A point set with its simplices, faces, formula and central simplices.
 struct Setup {
@@ -384,11 +384,10 @@ fn degenerate_simplices_are_an_error() {
     );
 }
 
-/// The regularity-test cap together with [`Quadratic`]: the flag and quadratic
-/// counts never depend on it, the regular count is a lower bound, and
-/// `limited` only without a regular triangulation.
+/// The flag and quadratic counts of [`Quadratic`] are exact, the regular count
+/// is a lower bound that is 0 only without a regular triangulation.
 #[test]
-fn regularity_test_cap_in_the_quadratic_search() {
+fn counts_of_the_quadratic_search() {
     for (name, vertices, triangulations, regular) in julia_cases() {
         let setup = Setup::of_vertices(&vertices, Restriction::Unimodular);
         let check = setup.check();
@@ -406,9 +405,9 @@ fn regularity_test_cap_in_the_quadratic_search() {
                 quadratic += u64::from(check.is_regular(&t).unwrap());
             }
         }
-        let uncapped = Quadratic::new(flag, &check, None);
-        let result = serial(&setup.cnf, &options(Keep::None), &uncapped).unwrap();
-        let counts = uncapped.counts();
+        let both = Quadratic::new(flag, &check);
+        let result = serial(&setup.cnf, &options(Keep::None), &both).unwrap();
+        let counts = both.counts();
         assert_eq!(result.found, triangulations, "{name}");
         assert_eq!(
             (result.targets, counts.flag, counts.quadratic),
@@ -416,21 +415,6 @@ fn regularity_test_cap_in_the_quadratic_search() {
             "{name}"
         );
         assert!(counts.regular <= regular && (counts.regular > 0) == (regular > 0));
-        assert!(!counts.limited);
-        for cap in [1, 2, 5] {
-            let capped = Quadratic::new(flag, &check, NonZeroU64::new(cap));
-            let result = serial(&setup.cnf, &options(Keep::None), &capped).unwrap();
-            let counts = capped.counts();
-            assert_eq!(result.found, triangulations, "{name} cap {cap}");
-            assert_eq!(
-                (result.targets, counts.flag, counts.quadratic),
-                (quadratic, flags, quadratic),
-                "{name} cap {cap}"
-            );
-            assert!(counts.regular <= regular);
-            assert!(!counts.limited || counts.regular == 0);
-            assert!(counts.tests <= cap.max(flags) + flags);
-        }
     }
 }
 
@@ -475,11 +459,11 @@ fn all_modes_give_the_same_regular_and_quadratic_target_sets() {
                         setup.points.rows(),
                     )
                     .unwrap();
-                    let baseline_quadratic = Quadratic::new(flag, &baseline, None);
+                    let baseline_quadratic = Quadratic::new(flag, &baseline);
                     let expected_regular = serial(&full, &opts, &baseline).unwrap();
                     let expected_quadratic = serial(&full, &opts, &baseline_quadratic).unwrap();
                     for mode in 0..2 {
-                        let quadratic = Quadratic::new(flag, &baseline, None);
+                        let quadratic = Quadratic::new(flag, &baseline);
                         macro_rules! run {
                             ($classifier:expr) => {
                                 match mode {

@@ -31,26 +31,15 @@ fn rows_are_written_as_chunk_run_writes_them() {
         row_text(&row(Status::Capped, 0.000_12)),
         "17\tcapped\t74\t72\t64\t0\t0.0001\n"
     );
-    assert_eq!(
-        row_text(&row(Status::RegLimit, 0.0)),
-        "17\treglimit\t74\t72\t64\t0\t0.0000\n"
-    );
 }
 
 #[test]
 fn status_follows_the_outcome() {
-    for limited in [false, true] {
-        let exact = if limited {
-            Status::RegLimit
-        } else {
-            Status::Ok
-        };
-        assert_eq!(status(Outcome::Complete, limited), exact);
-        assert_eq!(status(Outcome::Found, limited), exact);
-        // Lower bounds are never `ok`.
-        assert_eq!(status(Outcome::Capped, limited), Status::Capped);
-        assert_eq!(status(Outcome::TimedOut, limited), Status::Capped);
-        assert_eq!(status(Outcome::Stopped, limited), Status::Capped);
+    assert_eq!(status(Outcome::Complete), Status::Ok);
+    assert_eq!(status(Outcome::Found), Status::Ok);
+    // Lower bounds are never `ok`.
+    for outcome in [Outcome::Capped, Outcome::TimedOut, Outcome::Stopped] {
+        assert_eq!(status(outcome), Status::Capped);
     }
 }
 

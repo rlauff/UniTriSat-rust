@@ -616,7 +616,7 @@ fn worker_stage_transitions_keep_following_columns_fixed_across_frames() {
 
 #[test]
 fn flag_negative_summary_requires_completion_even_when_models_were_rejected() {
-    for status in [Status::Ok, Status::Capped, Status::RegLimit] {
+    for status in [Status::Ok, Status::Capped] {
         let settings = Settings::default().with_flag_sat(true);
         let mut report = Reporter::new(TerminalOutput::parse("final").unwrap(), false, 1, settings);
         let row = Row {

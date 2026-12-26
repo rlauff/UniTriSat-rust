@@ -68,9 +68,7 @@ pub enum Mode {
     /// on [`Settings::short_first`], unless that is set. With [`Goal::All`]
     /// it splits the search as [`Mode::Split`] does if the current rayon pool
     /// has several threads, into so many groups that the formulas in the
-    /// solvers stay below some gigabytes. It does not split with
-    /// [`Settings::max_regularity_tests`], where counts would depend on the
-    /// number of threads.
+    /// solvers stay below some gigabytes.
     #[default]
     Auto,
     /// The formula of [`Mode::Compact`], split by which simplex contains a
@@ -169,8 +167,8 @@ pub struct Settings {
     /// simplices, which finds triangulations of polytopes far too large for
     /// the complete list. In this order, until a set has a target:
     ///
-    /// 1. With [`Mode::Auto`], any of the flag options and neither
-    ///    `max_solutions` nor `max_regularity_tests`: two searches that list
+    /// 1. With [`Mode::Auto`], any of the flag options and no
+    ///    `max_solutions`: two searches that list
     ///    no simplices. One changes heights until they induce a quadratic
     ///    triangulation, which is verified exactly (up to 5000 lattice points; beyond 500 with one kind of start heights only,
     ///    two attempts of at most a second each). The other is a SAT search over the edges with
@@ -206,8 +204,7 @@ pub struct Settings {
     /// The simplices outside the last set are never listed.
     /// [`Report::geometry`](crate::Report::geometry) and the counts describe
     /// that last set only, [`Geometry::has_all_simplices`] tells whether it
-    /// has all simplices, and `max_solutions` and `max_regularity_tests` apply
-    /// to each set. No effect with [`Search::on`](crate::Search::on), whose
+    /// has all simplices, and `max_solutions` applies to each set. No effect with [`Search::on`](crate::Search::on), whose
     /// geometry has all simplices already.
     ///
     /// - `None`, the default: automatic. Used with [`Mode::Auto`],
@@ -229,12 +226,6 @@ pub struct Settings {
     /// the search then ends [`Outcome::Capped`](crate::Outcome::Capped).
     /// Default: `None` (no limit).
     pub max_solutions: Option<NonZeroU64>,
-    /// With both `regular` and `flag`: once this many regularity tests have
-    /// run (flag triangulations included), stop testing non-flag
-    /// triangulations. Flag triangulations are always tested. Has no effect
-    /// otherwise. See [`Counts::regularity_limited`](crate::Counts::regularity_limited).
-    /// Default: `None` (no limit).
-    pub max_regularity_tests: Option<NonZeroU64>,
     /// Interrupt the search this long after [`Search::run`](crate::Search::run)
     /// was called; it then ends
     /// [`Outcome::TimedOut`](crate::Outcome::TimedOut). The deadline is
@@ -356,8 +347,6 @@ impl Settings {
         with_short_first(short_first: Option<bool>);
         /// Sets [`Settings::max_solutions`].
         with_max_solutions(max_solutions: Option<NonZeroU64>);
-        /// Sets [`Settings::max_regularity_tests`].
-        with_max_regularity_tests(max_regularity_tests: Option<NonZeroU64>);
         /// Sets [`Settings::timeout`].
         with_timeout(timeout: Option<Duration>);
         /// Sets [`Settings::mode`].
@@ -391,7 +380,6 @@ impl Settings {
     /// cap, where any triangulations may be the counted ones).
     pub(crate) const fn splits_by_itself(&self) -> bool {
         matches!((self.mode, self.goal), (Mode::Auto, Goal::All))
-            && self.max_regularity_tests.is_none()
     }
 
     /// Whether a search from vertices looks in small candidate sets first:
@@ -538,7 +526,6 @@ mod tests {
             .with_flag_sat(true)
             .with_short_first(Some(true))
             .with_max_solutions(cap)
-            .with_max_regularity_tests(cap)
             .with_timeout(timeout)
             .with_mode(Mode::Split)
             .with_solver(Solver::Cadical);
@@ -550,7 +537,6 @@ mod tests {
             flag_sat: true,
             short_first: Some(true),
             max_solutions: cap,
-            max_regularity_tests: cap,
             timeout,
             mode: Mode::Split,
             solver: Solver::Cadical,
@@ -566,7 +552,6 @@ mod tests {
                 flag_sat: false,
                 short_first: None,
                 max_solutions: None,
-                max_regularity_tests: None,
                 timeout: None,
                 mode: Mode::Auto,
                 solver: Solver::PicoSat,

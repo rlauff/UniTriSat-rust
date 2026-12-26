@@ -80,14 +80,16 @@ function _triangulate(input;
     if incremental_solving
         @warn "incremental_solving has no effect: this mode was removed, and the default search replaces it"
     end
+    if !isnothing(_environment_limit("UNITRISAT_MAX_REGULARITY_TESTS"))
+        @warn "UNITRISAT_MAX_REGULARITY_TESTS has no effect: the cap was removed, and every regularity test that is needed runs"
+    end
     # The default lets the Rust library choose. One solver or one per thread on
     # the complete formula can be asked for.
     mode = isnothing(parallel_split_solving) ? "auto" : parallel_split_solving ? "split" : "compact"
     settings = (
         unimodular=unimodular, regular=regular,
         flag=flag_triangulation, find_all=find_all, keep=return_triangulations, solver=solver, mode=mode,
-        max_solutions=_environment_limit("UNITRISAT_MAX_SOLUTIONS"),
-        max_regularity_tests=_environment_limit("UNITRISAT_MAX_REGULARITY_TESTS"))
+        max_solutions=_environment_limit("UNITRISAT_MAX_SOLUTIONS"))
     # The optional protocol field is sent only when set, so requests without
     # flag_SAT stay valid for bridge executables that predate it.
     flag_SAT && (settings = merge(settings, (flag_sat=true,)))

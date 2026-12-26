@@ -25,10 +25,6 @@ pub enum Status {
     /// The search was cut short by the solution cap or the timeout: the
     /// counts are lower bounds.
     Capped,
-    /// The regularity-test cap skipped a test before any regular
-    /// triangulation was seen: the regular count is a lower bound. The
-    /// quadratic target count of a completed search remains exact.
-    RegLimit,
     /// No result: the polytope was skipped or its job failed. The row has
     /// no counts (written as -1).
     Skipped,
@@ -36,14 +32,13 @@ pub enum Status {
 
 impl Status {
     /// Every status, the closed vocabulary of the result rows.
-    pub const ALL: [Self; 4] = [Self::Ok, Self::Capped, Self::RegLimit, Self::Skipped];
+    pub const ALL: [Self; 3] = [Self::Ok, Self::Capped, Self::Skipped];
 
     /// The status as written in a result row.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Ok => "ok",
             Self::Capped => "capped",
-            Self::RegLimit => "reglimit",
             Self::Skipped => "skipped",
         }
     }
@@ -158,7 +153,7 @@ impl Row {
         let counts = &report.counts;
         Self {
             index,
-            status: status(report.outcome, counts.regularity_limited),
+            status: status(report.outcome),
             triangulations: counts.triangulations,
             // Under a flag restriction the library reports the regular flag
             // triangulations as quadratic only; rows keep them in both columns.
@@ -170,12 +165,9 @@ impl Row {
     }
 }
 
-/// The row status of a search that ended with `outcome`; `limited` says
-/// that the regularity-test cap skipped a test before any regular
-/// triangulation was seen.
-pub(crate) fn status(outcome: Outcome, limited: bool) -> Status {
+/// The row status of a search that ended with `outcome`.
+pub(crate) fn status(outcome: Outcome) -> Status {
     match outcome {
-        Outcome::Complete | Outcome::Found if limited => Status::RegLimit,
         Outcome::Complete | Outcome::Found => Status::Ok,
         // A lower bound, never `ok`.
         _ => Status::Capped,

@@ -14,7 +14,6 @@ use unitrisat_core::{families, flag::Flag, quadratic::Quadratic};
 enum Status {
     Ok,
     Capped,
-    RegLimit,
 }
 
 /// The counts of a search as a result row (0 for unclassified counts).
@@ -35,7 +34,6 @@ impl Row {
         Self {
             index,
             status: match report.outcome {
-                Outcome::Complete | Outcome::Found if counts.regularity_limited => Status::RegLimit,
                 Outcome::Complete | Outcome::Found => Status::Ok,
                 _ => Status::Capped,
             },
@@ -190,7 +188,6 @@ fn settings() -> Settings {
         flag_sat: false,
         short_first: None,
         max_solutions: None,
-        max_regularity_tests: None,
         timeout: None,
     }
 }
@@ -661,7 +658,7 @@ fn progress_skipped_regularity_tests_never_count_as_negative() {
             };
             let regular = Counted::<_, true>::new(NeverRegular);
             let flag = Counted::<_, true>::new(Flag::new(geometry.labels(), 4, 8).unwrap());
-            let quadratic = Quadratic::new(flag, &regular, NonZeroU64::new(1));
+            let quadratic = Quadratic::new(flag, &regular);
             let mut last = None;
             let found = formula
                 .search::<true, _>(
@@ -694,8 +691,8 @@ fn progress_skipped_regularity_tests_never_count_as_negative() {
                 (72, 0, 64, 8, 0)
             );
             assert_eq!(non_regular, quadratic.counts().tests);
-            assert!((64..=65).contains(&non_regular));
-            assert!(quadratic.counts().limited);
+            // Without a regular one, the non-flag ones are tested as well.
+            assert_eq!(non_regular, 72);
             assert_eq!(found.outcome, enumerate::Outcome::Complete);
         }
     }

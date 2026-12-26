@@ -66,7 +66,7 @@ function _response(raw::AbstractString)
         n, r, f, q = [_integer(getproperty(counts, field); nonnegative=true)
                       for field in (:triangulations, :regular, :flag, :quadratic)]
         r <= n && f <= n && q <= min(r, f) || error("Inconsistent Rust bridge counts")
-        item.status in ("ok", "capped", "reglimit") || error("Invalid Rust bridge status")
+        item.status in ("ok", "capped") || error("Invalid Rust bridge status")
         item.status == "ok" || @warn "Rust search returned lower-bound counts" status=String(item.status)
         item.solutions isa JSON3.Array || error("Rust bridge solutions must be an array")
         solutions = Vector{Matrix{Int}}[]

@@ -54,8 +54,7 @@ git; binary `unitrisat`). This is a Rust port of the Julia package
   also uses variables for comparisons of heights (`fibre::Options::order`), and
   a facet without a triangulation of the requested type settles the polytope
   (`fibre::Options::faces`). If they have no early answer,
-  they take growing turns with the search described above. They are not used with `--max-solutions` or
-  `--max-regularity-tests`.
+  they take growing turns with the search described above. They are not used with `--max-solutions`.
 - The final summary of a first-solution search for flag or quadratic
   triangulations, in any mode, says "No unimodular flag triangulation" or "No
   quadratic triangulation", since such a search need not have looked at the
@@ -87,7 +86,7 @@ git; binary `unitrisat`). This is a Rust port of the Julia package
   not on Windows); split and compact solving modes.
 - Command-line tool for text files of polytopes: parallel processing of
   several polytopes (`--parallel`), per-polytope limits (`--max-solutions`,
-  `--timeout`, `--max-regularity-tests`) reported as lower bounds, live
+  `--timeout`) reported as lower bounds, live
   progress with an estimated time remaining, and TSV output.
 - `--print-triangulations` and `--out=FILE`: the found triangulations as one
   JSON line per polytope, in the input coordinates.
@@ -169,6 +168,9 @@ The git tag `pairwise-formula` has the last version with the removed parts.
   `SettingsError::RegularLearnRequiresRegular` and, in the low-level stages,
   the conflicts of a `Classification`. A checkpoint with this option on is
   refused with a message that names the last version that can resume it.
+- `--max-regularity-tests` and `Settings::max_regularity_tests` are gone, with
+  `Counts::regularity_limited` and the row status `reglimit`. Checkpoints as
+  above; such rows of an old checkpoint are read as `capped`.
 - `--flag-carrier` and `Settings::flag_carrier` are gone, with the methods
   `Settings::checks_flag` (now the same as `flag`) and
   `Settings::restricts_to_flag` (now the same as `flag_sat`). Checkpoints as

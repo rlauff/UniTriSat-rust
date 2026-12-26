@@ -457,7 +457,6 @@ fn snapshot_inherits_settings_and_explicit_defaults_clear_saved_values() {
         "--mode=split",
         "--simplices=nondegenerate",
         "--max-solutions=9",
-        "--max-regularity-tests=4",
         "--timeout=7",
         "--parallel=2",
         "--terminal-output=none",
@@ -472,12 +471,12 @@ fn snapshot_inherits_settings_and_explicit_defaults_clear_saved_values() {
         Session::open_positional(&checkpoint, None, |s, r| inherited.resolve(s, r)).unwrap();
     assert_eq!(restored.settings(), session.settings());
     assert_eq!(restored.runtime().unwrap(), session.runtime().unwrap());
-    let cap = parse(&[checkpoint.to_str().unwrap(), "--max-regularity-tests=2"]).unwrap();
+    let cap = parse(&[checkpoint.to_str().unwrap(), "--max-solutions=2"]).unwrap();
     assert_eq!(
         Session::open_positional(&checkpoint, None, |s, r| cap.resolve(s, r))
             .unwrap()
             .settings()
-            .max_regularity_tests
+            .max_solutions
             .unwrap()
             .get(),
         2
@@ -492,7 +491,6 @@ fn snapshot_inherits_settings_and_explicit_defaults_clear_saved_values() {
         "--mode=auto",
         "--simplices=unimodular",
         "--max-solutions=0",
-        "--max-regularity-tests=0",
         "--timeout=0",
         "--parallel=0",
         "--terminal-output=all",
@@ -1401,6 +1399,13 @@ fn removed_options_say_what_replaces_them() {
             [
                 "--flag-carrier was removed\n  ",
                 "\n  hint: use --flag, or --flag-sat",
+            ],
+        ),
+        (
+            &["--regular", "--max-regularity-tests", "5"],
+            [
+                "--max-regularity-tests was removed\n  ",
+                "\n  hint: leave it out",
             ],
         ),
         (

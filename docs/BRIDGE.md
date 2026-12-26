@@ -19,7 +19,6 @@ rejected):
   "input": {"kind": "matrices", "matrices": [[["0", "0"], ["1", "0"], ["0", "1"]]]},
   "threads": 1,
   "settings": {
-    "backend": "cpu",
     "unimodular": true,
     "regular": false,
     "flag": false,
@@ -27,8 +26,7 @@ rejected):
     "keep": "first",
     "solver": "picosat",
     "mode": "split",
-    "max_solutions": null,
-    "max_regularity_tests": null
+    "max_solutions": null
   }
 }
 ```
@@ -41,7 +39,8 @@ with no results; individual matrices must be nonempty and rectangular.
 `flag_sat` is an optional boolean, default `false`: `true` adds the SAT flag
 encoding of `--flag-sat` and requires `"flag": true`. Adapters send it only when
 true, so requests without `flag_sat` stay valid for older bridge executables.
-`backend` (from older adapters) is ignored, `solver` is `picosat|cadical|kissat` (Kissat only for
+Older adapters also send `backend`, which is ignored, and
+`max_regularity_tests`, which must be null. `solver` is `picosat|cadical|kissat` (Kissat only for
 first-target searches without `regular` or `flag`), `mode` is
 `auto|split|compact` (`serial` and `incremental`, from older adapters, mean
 `compact`), and `keep` is `none|first|all`. `keep` retains target
@@ -75,7 +74,7 @@ fields without changing the version. A step list may be empty when no stage was
 performed. Every timing is finite and nonnegative. Stage names describe actual
 timed operations; neither side invents allocation measurements.
 
-`status` is `ok|capped|reglimit` with the existing Rust job meanings; no skipped
+`status` is `ok|capped` with the existing Rust job meanings; no skipped
 row can occur in a successful bridge response. `ok` includes complete and
 first-target outcomes. The adapter warns for lower-bound results because the
 original public result layout has no status field. It must not report a

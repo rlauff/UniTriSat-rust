@@ -96,6 +96,7 @@ struct SavedSettings {
     #[serde(default)]
     short_first: Option<bool>,
     max_solutions: Option<NonZeroU64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     max_regularity_tests: Option<NonZeroU64>,
     timeout: Option<Duration>,
 }
@@ -120,7 +121,7 @@ impl From<Settings> for SavedSettings {
             break_symmetries: false,
             short_first: s.short_first,
             max_solutions: s.max_solutions,
-            max_regularity_tests: s.max_regularity_tests,
+            max_regularity_tests: None,
             timeout: s.timeout,
         }
     }
@@ -133,6 +134,10 @@ impl SavedSettings {
             (self.regular_learn, "--regular-learn"),
             (self.break_symmetries, "--break-symmetries"),
             (self.flag_carrier, "--flag-carrier"),
+            (
+                self.max_regularity_tests.is_some(),
+                "--max-regularity-tests",
+            ),
         ]
         .into_iter()
         .find_map(|(on, option)| on.then_some(option))
@@ -151,7 +156,9 @@ impl SavedSettings {
     /// Whether results with these settings answer the request `now`.
     fn same_query(&self, now: Settings) -> Result<bool, ResumeError> {
         // Breaking symmetries kept the answers.
-        Ok(!self.regular_learn && !self.flag_carrier && same_query(self.decode()?, now))
+        let changed =
+            self.regular_learn || self.flag_carrier || self.max_regularity_tests.is_some();
+        Ok(!changed && same_query(self.decode()?, now))
     }
 
     /// The settings without the removed options.
@@ -171,7 +178,6 @@ impl SavedSettings {
             .with_flag_sat(self.flag_sat)
             .with_short_first(self.short_first)
             .with_max_solutions(self.max_solutions)
-            .with_max_regularity_tests(self.max_regularity_tests)
             .with_timeout(self.timeout);
         Ok(settings)
     }
@@ -248,15 +254,26 @@ fn same_query(a: Settings, b: Settings) -> bool {
         && a.flag == b.flag
         && a.flag_sat == b.flag_sat
         && a.max_solutions == b.max_solutions
-        && a.max_regularity_tests == b.max_regularity_tests
         && a.timeout == b.timeout
+}
+
+/// A saved row. Its counts are lower bounds if it has the status that earlier
+/// versions gave a search with too many regularity tests.
+fn row_text<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    Ok(String::deserialize(deserializer)?.replacen("\treglimit\t", "\tcapped\t", 1))
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
 enum Attempt {
-    Completed { row: String },
-    Failed { index: u64, error: String },
+    Completed {
+        #[serde(deserialize_with = "row_text")]
+        row: String,
+    },
+    Failed {
+        index: u64,
+        error: String,
+    },
 }
 
 impl Attempt {
@@ -818,11 +835,6 @@ impl Session {
                 crate::cli::settings_message(&error)
             )));
         }
-        if settings.max_regularity_tests.is_some() && !(settings.regular && settings.flag) {
-            return Err(ResumeError::Invalid(
-                crate::cli::REGULARITY_TESTS_MESSAGE.into(),
-            ));
-        }
         let mut warnings = Vec::new();
         if settings.flag_sat && settings.flag {
             warnings.push("--flag is redundant with --flag-sat\n--flag-sat already finds only flag triangulations; --flag independently checks each of them again".into());
@@ -1167,7 +1179,7 @@ impl Session {
         Ok(())
     }
 
-    /// Retain a completed result. Capped and regularity-limited rows retain their
+    /// Retain a completed result. Capped rows retain their
     /// explicit status and remain completed according to the original settings.
     pub fn finish(&self, row: Row) -> Result<Row, ResumeError> {
         self.finish_timed(row, None)

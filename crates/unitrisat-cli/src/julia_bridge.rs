@@ -132,10 +132,12 @@ struct RequestSettings {
     keep: Retention,
     solver: Solver,
     mode: SearchMode,
-    // `deserialize_with` requires these fields to be present, even for null.
+    // `deserialize_with` requires this field to be present, even for null.
     #[serde(deserialize_with = "required_option")]
     max_solutions: Option<String>,
-    #[serde(deserialize_with = "required_option")]
+    /// Older adapters send the cap on the regularity tests, which is gone;
+    /// null unless the user set it.
+    #[serde(default)]
     max_regularity_tests: Option<String>,
 }
 
@@ -180,6 +182,11 @@ impl RequestSettings {
             // alongside its per-triangulation flag check.
             return Err(invalid("flag_SAT=true requires flag_triangulation=true"));
         }
+        if self.max_regularity_tests.is_some() {
+            return Err(invalid(
+                "the cap on regularity tests (UNITRISAT_MAX_REGULARITY_TESTS) was removed",
+            ));
+        }
         Ok((
             Settings::default()
                 .with_simplices(if self.unimodular {
@@ -205,8 +212,7 @@ impl RequestSettings {
                 .with_regular(self.regular)
                 .with_flag(self.flag)
                 .with_flag_sat(self.flag_sat)
-                .with_max_solutions(cap(self.max_solutions.as_deref())?)
-                .with_max_regularity_tests(cap(self.max_regularity_tests.as_deref())?),
+                .with_max_solutions(cap(self.max_solutions.as_deref())?),
             match self.keep {
                 Retention::None => Retain::None,
                 Retention::First => Retain::First,

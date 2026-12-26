@@ -474,7 +474,7 @@ pub enum Retain {
 /// | neither `regular` nor a flag option | `None` | `None` |
 /// | `regular` | `Some(_)` | `None` |
 /// | `flag` | `None` | `Some(_)` |
-/// | `regular` and `flag` | `Some(_)` on flag triangulations; on others `Some(_)` until a regular triangulation is seen or the test cap is reached, then `None` | `Some(_)` |
+/// | `regular` and `flag` | `Some(_)` on flag triangulations; on others `Some(_)` until a regular triangulation is seen, then `None` | `Some(_)` |
 /// | `flag_sat` (alone or added to the above) | unchanged | `Some(true)` unless an exact check says otherwise |
 #[derive(Clone, Copy, Debug)]
 pub struct Candidate<'a> {
@@ -504,8 +504,7 @@ impl<'a> Candidate<'a> {
     /// `None` without [`Settings::regular`]. With both `regular` and a flag
     /// check (quadratic searches), the search tests every flag
     /// triangulation but skips the test on non-flag ones once a regular
-    /// triangulation is seen, or beyond
-    /// [`Settings::max_regularity_tests`]; it is then `None` too.
+    /// triangulation is seen; it is then `None` too.
     #[must_use]
     pub fn regular(&self) -> Option<bool> {
         self.regular
@@ -714,10 +713,6 @@ pub struct Counts {
     /// on the order in which the threads find the triangulations. Lazy checks
     /// called from visitors are not counted.
     pub regularity_tests: Option<u64>,
-    /// The regularity-test cap ([`Settings::max_regularity_tests`]) skipped
-    /// a test before any regular triangulation was seen: whether a regular
-    /// triangulation exists is unknown, even if the search completed.
-    pub regularity_limited: bool,
 }
 
 /// How a search ended, and so what its [`Counts`] mean.
@@ -1389,8 +1384,7 @@ impl Job<'_, '_> {
             (true, true) => {
                 let regular = classification_progress::Counted::<_, PROGRESS>::new(regularity());
                 let flag = classification_progress::Counted::<_, PROGRESS>::new(geometry.flag()?);
-                let quadratic = Quadratic::new(flag, &regular, settings.max_regularity_tests)
-                    .with_flag_only(flag_only);
+                let quadratic = Quadratic::new(flag, &regular).with_flag_only(flag_only);
                 let found = search.run::<PROGRESS, _>(
                     &quadratic,
                     classification_progress::Tests {
@@ -1413,7 +1407,6 @@ impl Job<'_, '_> {
                     flag: Some(counts.flag),
                     quadratic: Some(counts.quadratic),
                     regularity_tests: Some(counts.tests),
-                    regularity_limited: counts.limited,
                 };
                 (found, counts)
             }

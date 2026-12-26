@@ -60,8 +60,8 @@ and uses Rust; the Rust lattice pipeline uses exact cdd arithmetic. Stage alloca
 counts are unavailable (`alloc_bytes == -1`), not zero. Run time includes bridge
 and plotting overhead; individual stage timings measure the Rust worker.
 
-`UNITRISAT_MAX_SOLUTIONS` and `UNITRISAT_MAX_REGULARITY_TESTS` retain their
-positive-integer cap meanings. As in the migrated Rust CLI, a cap is global
+`UNITRISAT_MAX_SOLUTIONS` retains its positive-integer cap meaning;
+`UNITRISAT_MAX_REGULARITY_TESTS` has no effect any more and gives a warning. As in the migrated Rust CLI, a cap is global
 across split workers; the old Julia split implementation capped each worker.
 Truncated results emit a warning and their counts are lower bounds. Complete
 uncapped results preserve the mathematical meaning; first and capped subsets

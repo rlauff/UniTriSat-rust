@@ -90,7 +90,6 @@ time remaining.
 | `--parallel[=N]` | Process multiple polytopes concurrently; bare flag uses four workers. |
 | `--simplices=nondegenerate` | Allow any full-dimensional simplex instead of only unimodular ones. |
 | `--max-solutions N`, `--timeout SECONDS` | Limit work per polytope; incomplete counts are lower bounds. |
-| `--max-regularity-tests N` | With `--regular --flag`: stop testing regularity on non-flag triangulations after N tests; the row is then `reglimit` if no regular triangulation was seen. |
 | `--output-format=tsv --terminal-output=none` | Print machine-readable result rows without progress reports. |
 | `--print-triangulations` | Print every triangulation of the requested type that was found (the counted ones), as one JSON line per polytope. |
 | `--out=FILE` | Write the `--print-triangulations` lines to FILE instead of standard output; implies `--print-triangulations`. |
@@ -157,7 +156,7 @@ to rerun them. Colour is used only on a terminal and not if `NO_COLOR` is set.
 
 | Exit status | Meaning |
 | --- | --- |
-| 0 | The run finished. Searches may have hit a limit (row status `capped` or `reglimit`). |
+| 0 | The run finished. Searches may have hit a limit (row status `capped`). |
 | 1 | A polytope failed, or the run could not go on. |
 | 2 | Usage error: unknown, invalid or conflicting options. |
 | 130 | Ctrl+C stopped the run and the results were saved. |

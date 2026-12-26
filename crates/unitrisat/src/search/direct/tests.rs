@@ -66,7 +66,6 @@ fn applies_only_where_the_targets_are_the_same() {
         quadratic().with_mode(Mode::Compact),
         quadratic().with_mode(Mode::Split),
         quadratic().with_max_solutions(one),
-        quadratic().with_max_regularity_tests(one),
     ] {
         assert!(!applies(&settings), "{settings:?}");
     }

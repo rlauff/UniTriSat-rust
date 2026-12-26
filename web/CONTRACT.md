@@ -51,7 +51,7 @@ so run your own elapsed-time clock on the page.
 ### Triangulation line
 
 `index`: 1-based position in the input. `status`: `ok`, `capped` (`--timeout`/`--max-solutions` hit, not complete),
-`reglimit`, `skipped`. `points`: all lattice points of the polytope in input coordinates.
+`skipped`. `points`: all lattice points of the polytope in input coordinates.
 `triangulations`: list of triangulations = lists of simplices = lists of 0-based indices into `points`;
 empty = none of the requested type (a proof if `status` is `ok`). A polytope that fails has no line, only stderr.
 Without `--all`: at most one triangulation. With `--all` a line can be many megabytes: `JSON.parse` is fine, putting

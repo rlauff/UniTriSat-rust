@@ -162,10 +162,6 @@ fn usage_errors_say_what_to_write_instead() {
             &["--short-first cannot be combined with --all\n  "],
         ),
         (
-            &["points", "--max-regularity-tests=3"],
-            &["--max-regularity-tests requires"],
-        ),
-        (
             &["points", "--out=x", "--print-triangulations=false"],
             &["--out cannot be combined"],
         ),

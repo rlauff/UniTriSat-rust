@@ -113,8 +113,8 @@ pub(super) enum Answer {
 /// `flag` and `flag_sat` have the same targets.
 /// No option concerns the use of points: a unimodular simplex contains no
 /// lattice points but its vertices, so all are used.
-/// Limits on encountered triangulations or regularity tests refer to the
-/// candidate sets, so with them only the ladder applies, as in every mode that
+/// A limit on encountered triangulations refers to the candidate sets, so with
+/// it only the ladder applies, as in every mode that
 /// was asked for by name.
 pub(super) fn applies(settings: &Settings) -> bool {
     settings.mode == Mode::Auto
@@ -122,7 +122,6 @@ pub(super) fn applies(settings: &Settings) -> bool {
         && settings.simplices == Simplices::Unimodular
         && (settings.flag || settings.flag_sat)
         && settings.max_solutions.is_none()
-        && settings.max_regularity_tests.is_none()
 }
 
 /// Whether a search with these settings is content with any unimodular or
@@ -134,7 +133,6 @@ pub(super) fn rescues(settings: &Settings) -> bool {
         && settings.simplices == Simplices::Unimodular
         && !(settings.flag || settings.flag_sat)
         && settings.max_solutions.is_none()
-        && settings.max_regularity_tests.is_none()
 }
 
 /// The limits of the whole search.

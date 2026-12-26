@@ -35,6 +35,11 @@ git; binary `unitrisat`). This is a Rust port of the Julia package
   `Search::for_each_candidate`); `--short-first=false` turns it off. With
   `Search::retain` alone, the geometry of such a report has only the simplices
   of the last candidate set (`Geometry::has_all_simplices`).
+- The direct construction uses the threads of the current rayon pool and gives
+  the same triangulation for every number of threads. A regular unimodular
+  triangulation that its exact certificate accepts is returned without formula
+  and SAT solver, unless the caller, a visitor or `Search::retain` sees the
+  geometry. With `--parallel` each polytope has one thread.
 - Without `--mode`, first-solution searches with `--flag`, `--flag-sat` or
   `--flag-carrier` start with two searches that list no simplices: a height
   search for quadratic triangulations (after Corey and Payne,

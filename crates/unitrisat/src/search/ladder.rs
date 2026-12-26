@@ -79,7 +79,7 @@ const RESTARTS: usize = 7;
 
 /// Simplices of one front at most. Fronts end at their first defect, so only
 /// triangulations with more simplices are given up.
-const FRONT_CAP: usize = 3_000_000;
+const FRONT_CAP: usize = 40_000_000;
 
 /// Short simplices offered to the fronts as seeds, for polytopes without a
 /// unimodular corner.

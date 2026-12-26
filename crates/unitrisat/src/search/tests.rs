@@ -972,8 +972,6 @@ fn a_front_reports_and_counts_like_any_candidate_set() {
             [
                 Progress::Points { count: 35 },
                 Progress::Simplices { count: 64 },
-                Progress::Formula { .. },
-                Progress::Solving,
                 Progress::Finished { .. },
             ]
         ),
@@ -990,6 +988,49 @@ fn a_front_reports_and_counts_like_any_candidate_set() {
     let labels = |r: &Report| r.geometry.as_ref().unwrap().labels().to_vec();
     assert_eq!(labels(&a), labels(&b));
     assert_eq!(a.heights, b.heights);
+}
+
+/// No solver runs after a front, but who sees the triangulation must see the
+/// same as after a solver, faces included.
+#[test]
+fn a_front_shows_a_complete_geometry() {
+    let vertices = families::scaled_simplex(3, 4).unwrap();
+    for (regular, go_on) in [(false, true), (true, true), (true, false)] {
+        let settings = Settings::default().with_regular(regular);
+        let visits = std::sync::atomic::AtomicUsize::new(0);
+        let report = Search::new(&vertices, &settings)
+            .retain(Retain::First)
+            .for_each_target(|candidate| {
+                visits.fetch_add(1, Ordering::SeqCst);
+                assert!(candidate.is_target());
+                assert_eq!(candidate.regular(), regular.then_some(true));
+                assert!(candidate.triangulation().is_regular().unwrap());
+                assert_eq!(candidate.triangulation().simplices().len(), 64);
+                if go_on {
+                    ControlFlow::Continue(())
+                } else {
+                    ControlFlow::Break(())
+                }
+            })
+            .run()
+            .unwrap();
+        assert!(report.heights.is_some(), "found by a front");
+        assert_eq!(report.outcome, Outcome::Found);
+        assert_eq!(visits.into_inner(), 1);
+        let t = report.retained().next().unwrap();
+        assert!(t.regularity_witness().unwrap().is_some());
+        let geometry = report.geometry.as_ref().unwrap();
+        let direct = unitrisat_core::lattice::faces(
+            geometry.projected_points(),
+            geometry.hull_facets(),
+            geometry.labels(),
+        )
+        .unwrap();
+        assert!(*geometry.faces() == direct);
+        // It lacks the other simplices, so it is still no input for a search.
+        assert!(!geometry.has_all_simplices());
+        assert!(Search::on(geometry, &settings).run().is_err());
+    }
 }
 
 #[test]

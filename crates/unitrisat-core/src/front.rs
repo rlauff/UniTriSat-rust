@@ -25,8 +25,9 @@
 //! regular triangulation of the lifting: every simplex is clean, so they are
 //! cells of one subdivision, and every internal ridge has its neighbour, so
 //! they are all cells reachable from the seed, which is all of them. It is
-//! unimodular by construction. [`regular_triangulation`] still verifies the
-//! result with the certificate below instead of relying on this. With
+//! unimodular by construction. A *strict* front looks for points below most of
+//! its simplices only among the apexes, so it may miss defects of the first
+//! kind; [`regular_triangulation`] therefore relies on the certificate below. With
 //! defects the result is a candidate set for a SAT search
 //! ([`crate::cnf::compact()`]), best united over several liftings.
 //!
@@ -67,11 +68,19 @@
 //!
 //! All arithmetic is exact and checked: heights and coordinates are `i64`,
 //! the inverse is computed fraction-free in `i128`, the combined heights are
-//! `rug` integers. `stop` is polled once per batch of 256 analysed simplices
-//! (each costs `O(n d^2)`) and between the steps of the certificate, which is
-//! where a deadline goes.
+//! `rug` integers. Where a bound shows that no value can exceed `2^63`, an
+//! analysis uses wrapping `i64` arithmetic, which is then exact: one pass over
+//! the points for the first level, the lower levels only where it ties, and
+//! the apexes of each ridge from the points sorted by the ridge normal (the
+//! sortings are cached, as few normals recur in most triangulations). Inverses
+//! are computed in floating point and accepted only after an exact check.
+//! `stop` is polled once per batch of 256 analysed simplices (each costs
+//! `O(n d)`) and between the steps of the certificate, which is where a
+//! deadline goes.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
+use std::sync::{Arc, RwLock};
 
 use rayon::prelude::*;
 use rug::Integer;
@@ -96,8 +105,38 @@ pub enum FrontError {
     Generic,
 }
 
-/// Simplices analysed between two polls of `stop`.
+/// Simplices analysed between two polls of `stop`, at first; later a quarter
+/// of those analysed before, up to [`LARGE_BATCH`], so that threads have
+/// enough to share and a front that fails early does little in vain.
 const BATCH: usize = 256;
+
+/// Simplices between two polls of `stop` at most, in a front and in the certificate.
+const LARGE_BATCH: usize = 8192;
+
+/// Simplices of a batch that one task analyses.
+const TASK: usize = 32;
+
+/// Parts of a hash table that threads fill at the same time.
+fn shards() -> usize {
+    rayon::current_num_threads().clamp(1, 64)
+}
+
+/// Whether the bit of `position` is set.
+fn is_known(known: u32, position: usize) -> bool {
+    u32::try_from(position).is_ok_and(|p| p < 32 && known.wrapping_shr(p) & 1 == 1)
+}
+
+/// The part of a table of `shards` parts that holds `key`.
+fn shard(key: u128, shards: usize) -> usize {
+    if shards <= 1 {
+        return 0;
+    }
+    let mut hash = Fold::default();
+    hash.write_u128(key);
+    // Not the bits that the table itself uses.
+    let hash = mix(hash.finish());
+    usize::try_from(hash.checked_rem(shards as u64).unwrap_or(0)).unwrap_or(0)
+}
 
 /// Result of [`front`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -113,6 +152,7 @@ pub struct Front {
 }
 
 /// What [`Work::analyze`] finds for one simplex.
+#[derive(Debug, PartialEq, Eq)]
 struct Analysis {
     clean: bool,
     below: usize,
@@ -126,6 +166,174 @@ struct Work<'a> {
     points: &'a Matrix,
     levels: &'a [Vec<i64>],
     width: usize,
+    /// Per coordinate, then `1` for the constant: the largest absolute value.
+    extent: Vec<i128>,
+    /// Per level: the largest absolute height.
+    tallest: Vec<i128>,
+    /// Per point: its height on the first level, then its coordinates.
+    packed: Vec<i64>,
+    /// [`Slices`] per primitive ridge normal (first nonzero entry positive).
+    slices: RwLock<HashMap<Vec<i64>, Arc<Slices>, Fast>>,
+}
+
+/// The points ordered by the value of one linear form, and then by label: the
+/// points at lattice distance one beyond a ridge with this normal are one run.
+struct Slices {
+    order: Vec<(i64, u32)>,
+    min: i64,
+    max: i64,
+}
+
+/// Points stored in [`Work::slices`] at most, over all normals: in polytopes
+/// whose triangulations have few ridge directions (boxes, dilated simplices,
+/// alcoved polytopes) every normal fits; otherwise the scan takes over.
+const SLICED: usize = 1 << 24;
+
+/// A strict front looks for points below a simplex among all points for its
+/// first `SAMPLED` simplices, where most failing fronts fail, and then for
+/// every 16th; for the others only among the apexes. A point that is missed
+/// costs time, not correctness: then some ridge is not convex, or the
+/// simplices are no triangulation, and the certificate refuses them.
+const SAMPLED: usize = 4096;
+
+/// Hasher for the integer keys of the front (labels and normals, not chosen
+/// by an adversary): one multiply per word and a final [`mix`].
+#[derive(Default)]
+struct Fold(u64);
+
+impl Hasher for Fold {
+    fn finish(&self) -> u64 {
+        mix(self.0)
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for chunk in bytes.chunks(8) {
+            let mut word = [0u8; 8];
+            for (w, &b) in word.iter_mut().zip(chunk) {
+                *w = b;
+            }
+            self.write_u64(u64::from_le_bytes(word));
+        }
+    }
+
+    fn write_u64(&mut self, x: u64) {
+        self.0 = (self.0.rotate_left(26) ^ x).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+
+    fn write_u128(&mut self, x: u128) {
+        let [low, high] =
+            [x, x.wrapping_shr(64)].map(|v| u64::try_from(v & u128::from(u64::MAX)).unwrap_or(0));
+        self.write_u64(low);
+        self.write_u64(high);
+    }
+
+    fn write_usize(&mut self, x: usize) {
+        self.write_u64(u64::try_from(x).unwrap_or(u64::MAX));
+    }
+}
+
+type Fast = BuildHasherDefault<Fold>;
+
+/// The inverse of a square integer matrix (`k` rows of `k`) if it is
+/// unimodular, as rows. A floating-point Gauss-Jordan inverse is rounded and
+/// accepted only if its exact product with `rows` is the identity, which
+/// proves it is the inverse; otherwise [`unimodular_inverse`] decides.
+fn fast_inverse(rows: &[Vec<i64>]) -> Result<Option<Vec<Vec<i64>>>, FrontError> {
+    let k = rows.len();
+    let mut m: Vec<Vec<f64>> = Vec::with_capacity(k);
+    for (i, row) in rows.iter().enumerate() {
+        if row.len() != k {
+            return Err(FrontError::Shape);
+        }
+        #[allow(clippy::cast_precision_loss, reason = "only a guess, verified below")]
+        let line = row
+            .iter()
+            .map(|&v| v as f64)
+            .chain((0..k).map(|j| f64::from(u8::from(i == j))));
+        m.push(line.collect());
+    }
+    let mut ok = true;
+    for c in 0..k {
+        let pivot_at = m
+            .iter()
+            .enumerate()
+            .skip(c)
+            .max_by(|a, b| {
+                let x = a.1.get(c).map_or(0.0, |v| v.abs());
+                let y = b.1.get(c).map_or(0.0, |v| v.abs());
+                x.total_cmp(&y)
+            })
+            .map(|(i, _)| i);
+        let Some(p) = pivot_at else {
+            ok = false;
+            break;
+        };
+        m.swap(c, p);
+        let (head, tail) = m.split_at_mut(c);
+        let Some((pivot_row, rest)) = tail.split_first_mut() else {
+            ok = false;
+            break;
+        };
+        let pivot = pivot_row.get(c).copied().unwrap_or(0.0);
+        if pivot.abs() < 1e-9 {
+            ok = false;
+            break;
+        }
+        let scale = pivot.recip();
+        for v in pivot_row.iter_mut() {
+            *v *= scale;
+        }
+        for row in head.iter_mut().chain(rest.iter_mut()) {
+            let f = row.get(c).copied().unwrap_or(0.0);
+            if f != 0.0 {
+                for (v, &pv) in row.iter_mut().zip(pivot_row.iter()) {
+                    *v -= f * pv;
+                }
+            }
+        }
+    }
+    if ok {
+        let mut out: Vec<Vec<i64>> = Vec::with_capacity(k);
+        for row in &m {
+            let mut line = Vec::with_capacity(k);
+            for &v in row.iter().skip(k) {
+                let r = v.round();
+                if !r.is_finite() || r.abs() >= 1e15 || (v - r).abs() > 0.25 {
+                    ok = false;
+                    break;
+                }
+                #[allow(clippy::cast_possible_truncation, reason = "integral and below 2^50")]
+                line.push(r as i64);
+            }
+            out.push(line);
+        }
+        // Exact check: rows times out is the identity.
+        if ok {
+            for (i, row) in rows.iter().enumerate() {
+                for j in 0..k {
+                    let mut sum = 0i128;
+                    for (&a, line) in row.iter().zip(&out) {
+                        let b = line.get(j).copied().ok_or(FrontError::Shape)?;
+                        sum = i128::from(a)
+                            .checked_mul(i128::from(b))
+                            .and_then(|p| sum.checked_add(p))
+                            .ok_or(FrontError::Overflow)?;
+                    }
+                    if sum != i128::from(i == j) {
+                        ok = false;
+                    }
+                }
+            }
+        }
+        if ok {
+            return Ok(Some(out));
+        }
+    }
+    unimodular_inverse(
+        rows.iter()
+            .map(|r| r.iter().map(|&v| i128::from(v)).collect())
+            .collect(),
+    )
 }
 
 /// Fraction-free Gauss-Jordan elimination: the inverse of a square integer
@@ -227,11 +435,11 @@ pub(crate) fn simplex_inverse(
 ) -> Result<Option<Vec<Vec<i64>>>, FrontError> {
     let mut rows = Vec::with_capacity(simplex.len());
     for &s in simplex {
-        let mut row: Vec<i128> = point(points, s)?.iter().map(|&v| i128::from(v)).collect();
+        let mut row: Vec<i64> = point(points, s)?.to_vec();
         row.push(1);
         rows.push(row);
     }
-    unimodular_inverse(rows)
+    fast_inverse(&rows)
 }
 
 /// Bits per label so that `width` labels below `n` fit a 128-bit key.
@@ -245,17 +453,354 @@ fn key_bits(n: usize, width: usize) -> Result<u32, FrontError> {
     }
 }
 
+/// Appends the `width` labels of a key made by [`pack`].
+fn unpack(bits: u32, width: usize, key: u128, out: &mut Vec<u32>) {
+    let start = out.len();
+    let mask = u128::MAX.wrapping_shr(u128::BITS.saturating_sub(bits));
+    let mut rest = key;
+    for _ in 0..width {
+        out.push(u32::try_from(rest & mask).unwrap_or(u32::MAX));
+        rest = rest.wrapping_shr(bits);
+    }
+    if let Some(labels) = out.get_mut(start..) {
+        labels.reverse();
+    }
+}
+
 /// The labels packed into one key.
 fn pack(bits: u32, labels: impl Iterator<Item = u32>) -> u128 {
     labels.fold(0u128, |k, x| k.wrapping_shl(bits) | u128::from(x))
 }
 
-impl Work<'_> {
+/// The smallest `row · key` over the rows of `packed` (`S` values each) named
+/// by `run`, and the labels that attain it, ascending. Wrapping arithmetic as
+/// in [`sweep`]. `None` if a label has no such row.
+fn lowest<const S: usize>(
+    packed: &[i64],
+    run: &[(i64, u32)],
+    key: &[i64],
+) -> Option<(i64, Vec<u32>)> {
+    let key: &[i64; S] = key.try_into().ok()?;
+    let mut best = i64::MAX;
+    let mut tied = Vec::new();
+    for &(_, label) in run {
+        let start = usize::try_from(label).ok()?.checked_mul(S)?;
+        let row: &[i64; S] = packed.get(start..start.checked_add(S)?)?.try_into().ok()?;
+        let e = row
+            .iter()
+            .zip(key)
+            .fold(0i64, |s, (&a, &b)| s.wrapping_add(a.wrapping_mul(b)));
+        if e < best {
+            best = e;
+            tied.clear();
+        }
+        if e == best {
+            tied.push(label);
+        }
+    }
+    Some((best, tied))
+}
+
+/// The points `x` (rows of `packed`, `S` values each) with
+/// `x · key - constant` negative, counted, and those where it is zero. The
+/// caller has bounded every partial sum below `2^63`, so wrapping arithmetic
+/// is exact. `None` if the rows do not have `S` values.
+fn sweep<const S: usize>(
+    packed: &[i64],
+    key: &[i64],
+    constant: i64,
+) -> Option<(usize, Vec<usize>)> {
+    let key: &[i64; S] = key.try_into().ok()?;
+    let mut below = 0usize;
+    let mut zeros = Vec::new();
+    for (x, row) in packed.chunks_exact(S).enumerate() {
+        let row: &[i64; S] = row.try_into().ok()?;
+        let e = row
+            .iter()
+            .zip(key)
+            .fold(0i64, |s, (&a, &b)| s.wrapping_add(a.wrapping_mul(b)))
+            .wrapping_sub(constant);
+        if e < 0 {
+            below = below.saturating_add(1);
+        } else if e == 0 {
+            zeros.push(x);
+        }
+    }
+    Some((below, zeros))
+}
+
+impl<'a> Work<'a> {
+    fn new(points: &'a Matrix, levels: &'a [Vec<i64>], width: usize) -> Self {
+        let mut extent = vec![0i128; points.columns()];
+        for row in points.iter_rows() {
+            for (e, &v) in extent.iter_mut().zip(row) {
+                *e = (*e).max(i128::from(v).abs());
+            }
+        }
+        extent.push(1);
+        let tallest = levels
+            .iter()
+            .map(|l| l.iter().map(|&h| i128::from(h).abs()).max().unwrap_or(0))
+            .collect();
+        let mut packed = Vec::with_capacity(points.rows().saturating_mul(width));
+        let first = levels.first().map_or(&[][..], Vec::as_slice);
+        for (row, &h) in points.iter_rows().zip(first) {
+            packed.push(h);
+            packed.extend_from_slice(row);
+        }
+        Self {
+            points,
+            levels,
+            width,
+            extent,
+            tallest,
+            packed,
+            slices: RwLock::new(HashMap::default()),
+        }
+    }
+
     /// `None` if the simplex is not unimodular.
-    fn analyze(&self, simplex: &[u32]) -> Result<Option<Analysis>, FrontError> {
+    /// Unless `full`, a simplex may be called clean although a point other
+    /// than its apexes is below it (see [`SAMPLED`]). The ridges whose bit is
+    /// set in `known` may be left out: they get no apex.
+    fn analyze(
+        &self,
+        simplex: &[u32],
+        full: bool,
+        known: u32,
+    ) -> Result<Option<Analysis>, FrontError> {
         let Some(inverse) = simplex_inverse(self.points, simplex)? else {
             return Ok(None);
         };
+        if let Some(found) = self.local(simplex, &inverse, full, known)? {
+            return Ok(Some(found));
+        }
+        self.scan(simplex, &inverse).map(Some)
+    }
+
+    /// The points ordered by `normal · x`, from the cache or computed and
+    /// cached; `None` if the values may overflow or the cache is full.
+    fn slices(&self, normal: &[i64]) -> Option<Arc<Slices>> {
+        if let Some(found) = self.slices.read().ok()?.get(normal) {
+            return Some(Arc::clone(found));
+        }
+        let mut bound = 0i128;
+        for (&u, &e) in normal.iter().zip(&self.extent) {
+            bound = bound.checked_add(i128::from(u).checked_abs()?.checked_mul(e)?)?;
+        }
+        if bound >= i128::from(i64::MAX) {
+            return None;
+        }
+        // |normal · x| <= bound < 2^63 for every point, so no partial sum wraps.
+        let mut order: Vec<(i64, u32)> = Vec::with_capacity(self.points.rows());
+        for (x, row) in self.points.iter_rows().enumerate() {
+            let value = row
+                .iter()
+                .zip(normal)
+                .fold(0i64, |s, (&c, &u)| s.wrapping_add(c.wrapping_mul(u)));
+            order.push((value, u32::try_from(x).ok()?));
+        }
+        order.sort_unstable();
+        let min = order.first()?.0;
+        let max = order.last()?.0;
+        let found = Arc::new(Slices { order, min, max });
+        let mut cache = self.slices.write().ok()?;
+        let stored = cache.len().saturating_mul(self.points.rows());
+        if stored < SLICED {
+            cache.insert(normal.to_vec(), Arc::clone(&found));
+        }
+        Some(found)
+    }
+
+    /// The analysis of [`Work::scan`] without a scan for the apexes: the points
+    /// at distance one beyond each ridge are looked up in [`Work::slices`], and
+    /// the heights above the simplex use wrapping `i64` arithmetic where a
+    /// bound shows it is exact. `None` if a bound or the cache does not allow
+    /// this; the result is the same as that of the scan otherwise.
+    fn local(
+        &self,
+        simplex: &[u32],
+        inverse: &[Vec<i64>],
+        full: bool,
+        known: u32,
+    ) -> Result<Option<Analysis>, FrontError> {
+        // e_l(x) = h_l(x) - form_l · (x, 1), with form_l[c] = sum_i inverse[c][i] h_l(s_i).
+        let mut forms: Vec<Vec<i64>> = Vec::with_capacity(self.levels.len());
+        for (level, &tallest) in self.levels.iter().zip(&self.tallest) {
+            let mut form = Vec::with_capacity(self.width);
+            let mut bound = tallest;
+            for (line, &e) in inverse.iter().zip(&self.extent) {
+                let mut v = 0i128;
+                for (&m, &s) in line.iter().zip(simplex) {
+                    let s = usize::try_from(s).map_err(|_| FrontError::Shape)?;
+                    let h = level.get(s).copied().ok_or(FrontError::Shape)?;
+                    v = i128::from(m)
+                        .checked_mul(i128::from(h))
+                        .and_then(|p| v.checked_add(p))
+                        .ok_or(FrontError::Overflow)?;
+                }
+                let Some(b) = v
+                    .checked_abs()
+                    .and_then(|a| a.checked_mul(e))
+                    .and_then(|a| bound.checked_add(a))
+                else {
+                    return Ok(None);
+                };
+                bound = b;
+                let Ok(v) = i64::try_from(v) else {
+                    return Ok(None);
+                };
+                form.push(v);
+            }
+            // |e_l(x)| and all its partial sums are at most `bound`.
+            if bound >= i128::from(i64::MAX) {
+                return Ok(None);
+            }
+            forms.push(form);
+        }
+        let height = |l: usize, x: usize, row: &[i64]| -> i64 {
+            let (Some(level), Some(form)) = (self.levels.get(l), forms.get(l)) else {
+                return 0;
+            };
+            let (last, linear) = form.split_last().unwrap_or((&0, &[]));
+            let start = level.get(x).copied().unwrap_or(0).wrapping_sub(*last);
+            row.iter()
+                .zip(linear)
+                .fold(start, |s, (&c, &w)| s.wrapping_sub(c.wrapping_mul(w)))
+        };
+        // The heights of x on the levels after the first, until one is nonzero.
+        let lower = |x: usize, row: &[i64]| -> Vec<i64> {
+            (1..self.levels.len()).map(|l| height(l, x, row)).collect()
+        };
+        // First level for all points at once: e_0(x) = (h_0(x), x) · key - form_0[d].
+        let (constant, linear) = forms
+            .first()
+            .and_then(|f| f.split_last())
+            .ok_or(FrontError::Shape)?;
+        let key: Vec<i64> = std::iter::once(1)
+            .chain(linear.iter().map(|&w| w.wrapping_neg()))
+            .collect();
+        let (mut below, zeros) = if full {
+            let swept = match self.width {
+                3 => sweep::<3>(&self.packed, &key, *constant),
+                4 => sweep::<4>(&self.packed, &key, *constant),
+                5 => sweep::<5>(&self.packed, &key, *constant),
+                6 => sweep::<6>(&self.packed, &key, *constant),
+                7 => sweep::<7>(&self.packed, &key, *constant),
+                8 => sweep::<8>(&self.packed, &key, *constant),
+                9 => sweep::<9>(&self.packed, &key, *constant),
+                _ => None,
+            };
+            let Some(swept) = swept else {
+                return Ok(None);
+            };
+            swept
+        } else {
+            (0, Vec::new())
+        };
+        let mut clean = below == 0;
+        for &x in &zeros {
+            if !clean {
+                break;
+            }
+            let row = self.points.iter_rows().nth(x).ok_or(FrontError::Shape)?;
+            let negative = (1..self.levels.len())
+                .map(|l| height(l, x, row))
+                .find(|&v| v != 0)
+                .is_some_and(|v| v < 0);
+            clean = !negative;
+        }
+        let d = self.width.saturating_sub(1);
+        let mut partner = Vec::with_capacity(self.width);
+        let mut missing = 0usize;
+        let mut normal = vec![0i64; d];
+        for i in 0..self.width {
+            if is_known(known, i) {
+                partner.push(None);
+                continue;
+            }
+            // lambda_i(x) = offset + normal · x.
+            for (u, line) in normal.iter_mut().zip(inverse) {
+                *u = line.get(i).copied().ok_or(FrontError::Shape)?;
+            }
+            let offset = inverse
+                .get(d)
+                .and_then(|line| line.get(i))
+                .copied()
+                .ok_or(FrontError::Shape)?;
+            let negative = normal.iter().find(|&&u| u != 0).is_some_and(|&u| u < 0);
+            if negative {
+                for u in &mut normal {
+                    let Some(v) = u.checked_neg() else {
+                        return Ok(None);
+                    };
+                    *u = v;
+                }
+            }
+            let Some(slices) = self.slices(&normal) else {
+                return Ok(None);
+            };
+            // With sign s = -1 if negated: lambda_i(x) = offset + s v(x), v the cached value.
+            let (Some(minus), Some(target)) = (offset.checked_neg(), offset.checked_add(1)) else {
+                return Ok(None);
+            };
+            let (beyond, target) = if negative {
+                (slices.max > offset, target)
+            } else {
+                (
+                    slices.min < minus,
+                    target.checked_neg().ok_or(FrontError::Overflow)?,
+                )
+            };
+            let start = slices.order.partition_point(|&(v, _)| v < target);
+            let run = slices.order.get(start..).unwrap_or_default();
+            let run = run
+                .get(..run.partition_point(|&(v, _)| v == target))
+                .unwrap_or_default();
+            let lowest = match self.width {
+                3 => lowest::<3>(&self.packed, run, &key),
+                4 => lowest::<4>(&self.packed, run, &key),
+                5 => lowest::<5>(&self.packed, run, &key),
+                6 => lowest::<6>(&self.packed, run, &key),
+                7 => lowest::<7>(&self.packed, run, &key),
+                8 => lowest::<8>(&self.packed, run, &key),
+                9 => lowest::<9>(&self.packed, run, &key),
+                _ => None,
+            };
+            let Some((value, tied)) = lowest else {
+                return Ok(None);
+            };
+            // Ties on the first level are decided by the lower ones, then by label.
+            let mut best: Option<(Vec<i64>, u32)> = None;
+            for label in tied {
+                let x = usize::try_from(label).map_err(|_| FrontError::Shape)?;
+                let mine = lower(x, point(self.points, label)?);
+                if best.as_ref().is_none_or(|b| mine < b.0) {
+                    best = Some((mine, label));
+                }
+            }
+            if let Some((rest, _)) = best.as_ref().filter(|_| !full) {
+                // `value` is below 2^63 with the constant, by the bound above.
+                let e = value.wrapping_sub(*constant);
+                let sign = std::iter::once(&e).chain(rest).find(|&&v| v != 0);
+                below = below.saturating_add(usize::from(e < 0));
+                clean &= sign.is_none_or(|&v| v > 0);
+            }
+            if beyond && best.is_none() {
+                missing = missing.saturating_add(1);
+            }
+            partner.push(best.map(|b| b.1));
+        }
+        Ok(Some(Analysis {
+            clean,
+            below,
+            partner,
+            missing,
+        }))
+    }
+
+    /// The analysis by a scan over all points with checked arithmetic.
+    fn scan(&self, simplex: &[u32], inverse: &[Vec<i64>]) -> Result<Analysis, FrontError> {
         // Heights of the vertices of the simplex, per level.
         let mut corner = Vec::with_capacity(self.levels.len());
         for level in self.levels {
@@ -273,7 +818,7 @@ impl Work<'_> {
         let mut lambda = vec![0i64; self.width];
         let mut key = vec![0i64; self.levels.len()];
         for (x, row) in self.points.iter_rows().enumerate() {
-            barycentric(&inverse, row, &mut lambda)?;
+            barycentric(inverse, row, &mut lambda)?;
             for ((k, level), heights) in key.iter_mut().zip(self.levels).zip(&corner) {
                 let mut e = level.get(x).copied().ok_or(FrontError::Shape)?;
                 for (&l, &h) in lambda.iter().zip(heights) {
@@ -307,13 +852,24 @@ impl Work<'_> {
             .filter(|(b, far)| **far && b.is_none())
             .count();
         let partner = best.into_iter().map(|b| b.map(|b| b.1)).collect();
-        Ok(Some(Analysis {
+        Ok(Analysis {
             clean,
             below,
             partner,
             missing,
-        }))
+        })
     }
+}
+
+/// What one task of a [`front`] finds.
+#[derive(Default)]
+struct Task {
+    /// The simplices that were not dropped, flat.
+    kept: Vec<u32>,
+    defects: usize,
+    /// The keys of their neighbours, with the part of the table for them and
+    /// the bit of the ridge between.
+    next: Vec<(usize, u128, u32)>,
 }
 
 /// `simplex` with the vertex at `position` replaced by `apex`, ascending.
@@ -333,7 +889,9 @@ fn replaced(simplex: &[u32], position: usize, apex: u32) -> Vec<u32> {
 /// unimodular simplex (`d + 1` labels); the front first walks from it to a
 /// clean simplex. Simplices with more than `below` points strictly under them
 /// on the first level are dropped. At most `cap` simplices are queued. A
-/// `strict` front ends after the batch with its first defect. `stop` is
+/// `strict` front ends after the batch with its first defect, and looks for
+/// points below its simplices only by samples, so that its result needs the
+/// certificate even without defects. `stop` is
 /// polled before every batch.
 pub fn front(
     points: &Matrix,
@@ -354,11 +912,7 @@ pub fn front(
     }
     let bits = key_bits(n, width)?;
     let pack = |s: &[u32]| pack(bits, s.iter().copied());
-    let work = Work {
-        points,
-        levels,
-        width,
-    };
+    let work = Work::new(points, levels, width);
     let mut out = Front {
         simplices: Vec::new(),
         defects: 0,
@@ -372,7 +926,7 @@ pub fn front(
     // sees defects and retries with another seed or lifting.
     for hop in 0..width.saturating_mul(20) {
         out.analysed = out.analysed.saturating_add(1);
-        let Some(a) = work.analyze(&first)? else {
+        let Some(a) = work.analyze(&first, true, 0)? else {
             break;
         };
         if a.clean || stop() {
@@ -383,16 +937,25 @@ pub fn front(
             first = replaced(&first, position, apex);
         }
     }
-    let mut seen: HashSet<u128> = HashSet::new();
-    seen.insert(pack(&first));
-    let mut queue = vec![first];
+    // The keys of all simplices queued so far, in parts for the threads, with a bit for each
+    // ridge across which the simplex was reached. There the apex is known: if both simplices are
+    // clean, each is the neighbour of the other, and else the certificate of a strict front fails.
+    let shards = shards();
+    let mut seen: Vec<HashMap<u128, u32, Fast>> = vec![HashMap::default(); shards];
+    let key = pack(&first);
+    if let Some(part) = seen.get_mut(shard(key, shards)) {
+        part.insert(key, 0);
+    }
+    let mut queued = 1usize;
+    // Flat: `width` labels per simplex. Those before `at` are done.
+    let mut queue = first;
     let mut at = 0usize;
-    // The queued simplices are analysed in batches, in parallel; the result does not depend on the threads.
-    while let Some(batch) = queue.get(at..).filter(|b| !b.is_empty()) {
+    // First in, first out in batches: neither the threads nor the batches change the result.
+    while let Some(rest) = queue.get(at..).filter(|b| !b.is_empty()) {
         if strict && out.defects > 0 {
             break;
         }
-        if queue.len() >= cap {
+        if queued >= cap {
             out.defects = out.defects.saturating_add(1);
             break;
         }
@@ -401,34 +964,94 @@ pub fn front(
             out.defects = out.defects.saturating_add(1);
             break;
         }
-        let batch = batch.get(..BATCH.min(batch.len())).unwrap_or(batch);
-        let analyses: Vec<Option<Analysis>> = batch
-            .par_iter()
-            .map(|s| work.analyze(s))
-            .collect::<Result<_, _>>()?;
-        let mut next = Vec::new();
-        for (simplex, analysis) in batch.iter().zip(analyses) {
-            out.analysed = out.analysed.saturating_add(1);
-            let Some(a) = analysis.filter(|a| a.below <= below) else {
-                out.defects = out.defects.saturating_add(1);
-                continue;
-            };
-            out.defects = out
-                .defects
-                .saturating_add(a.missing)
-                .saturating_add(usize::from(!a.clean));
-            out.simplices.extend_from_slice(simplex);
-            for (position, apex) in a.partner.iter().enumerate() {
-                if let Some(apex) = *apex {
-                    let other = replaced(simplex, position, apex);
-                    if seen.insert(pack(&other)) {
-                        next.push(other);
+        let done = out.simplices.len().checked_div(width).unwrap_or(0);
+        let size = (done >> 2).clamp(BATCH, LARGE_BATCH);
+        let batch = rest
+            .get(..size.saturating_mul(width).min(rest.len()))
+            .unwrap_or(rest);
+        let full = !strict || done < SAMPLED;
+        let tasks: Vec<Task> = batch
+            .par_chunks(TASK.saturating_mul(width))
+            .map(|simplices| {
+                let mut task = Task::default();
+                let mut other: Vec<u32> = Vec::with_capacity(width);
+                for (i, simplex) in simplices.chunks_exact(width).enumerate() {
+                    let key = pack(simplex);
+                    let known = seen
+                        .get(shard(key, shards))
+                        .and_then(|part| part.get(&key))
+                        .filter(|_| strict)
+                        .map_or(0, |&known| known);
+                    let full = full || i.trailing_zeros() >= 4;
+                    let analysis = work.analyze(simplex, full, known)?;
+                    let Some(a) = analysis.filter(|a| a.below <= below) else {
+                        task.defects = task.defects.saturating_add(1);
+                        continue;
+                    };
+                    task.defects = task
+                        .defects
+                        .saturating_add(a.missing)
+                        .saturating_add(usize::from(!a.clean));
+                    task.kept.extend_from_slice(simplex);
+                    for (position, apex) in a.partner.iter().enumerate() {
+                        let Some(apex) = *apex else { continue };
+                        other.clear();
+                        other.extend(
+                            simplex.iter().enumerate().map(
+                                |(i, &s)| {
+                                    if i == position { apex } else { s }
+                                },
+                            ),
+                        );
+                        other.sort_unstable();
+                        let key = pack(&other);
+                        let back = other.iter().position(|&l| l == apex).unwrap_or(0);
+                        let back = u32::try_from(back).ok().and_then(|b| 1u32.checked_shl(b));
+                        task.next.push((shard(key, shards), key, back.unwrap_or(0)));
                     }
                 }
-            }
+                Ok(task)
+            })
+            .collect::<Result<_, FrontError>>()?;
+        // Every part keeps its new keys with their place in the batch, which gives the order.
+        let mut new: Vec<(usize, u128)> = seen
+            .par_iter_mut()
+            .enumerate()
+            .flat_map_iter(|(own, part)| {
+                let next = tasks.iter().flat_map(|task| &task.next).enumerate();
+                let mut new = Vec::new();
+                for (place, &(shard, key, back)) in next {
+                    if shard != own {
+                        continue;
+                    }
+                    let known = part.entry(key).or_insert_with(|| {
+                        new.push((place, key));
+                        0
+                    });
+                    *known |= back;
+                }
+                new
+            })
+            .collect();
+        if shards > 1 {
+            new.par_sort_unstable();
+        }
+        out.analysed = out
+            .analysed
+            .saturating_add(batch.len().checked_div(width).unwrap_or(0));
+        for task in &tasks {
+            out.defects = out.defects.saturating_add(task.defects);
+            out.simplices.extend_from_slice(&task.kept);
         }
         at = at.saturating_add(batch.len());
-        queue.append(&mut next);
+        if at >= queue.len() >> 1 {
+            queue.drain(..at);
+            at = 0;
+        }
+        queued = queued.saturating_add(new.len());
+        for (_, key) in new {
+            unpack(bits, width, key, &mut queue);
+        }
     }
     Ok(out)
 }
@@ -611,22 +1234,91 @@ pub fn lifting(
     Ok(vec![first, second, third])
 }
 
-/// The ridges of a list of unimodular simplices, each in at most two of them.
+/// What one pass over a list of unimodular simplices finds, each ridge in at
+/// most two of them; the inverses are not kept.
 struct Paired {
-    /// The inverse of each simplex (see [`simplex_inverse`]).
-    inverses: Vec<Vec<Vec<i64>>>,
-    /// Ridges in two simplices: the first simplex, the position of its
-    /// opposite vertex, and the opposite vertex of the second simplex, which
-    /// lies at lattice distance one beyond the ridge.
-    interior: Vec<(usize, usize, u32)>,
     /// Ridges in one simplex: the simplex and the position of its opposite vertex.
     boundary: Vec<(usize, usize)>,
+    /// The number of simplices with the generic point of round 0 (see
+    /// [`generic_weights`]) in their interior, `None` if it lies on the
+    /// boundary of one.
+    covered: Option<usize>,
+    /// With levels: the bound of [`regular_heights`] if every internal ridge
+    /// is strictly convex, else `None`.
+    convex: Option<i128>,
+}
+
+/// One ridge in [`paired`]: the first simplex, the position of its opposite
+/// vertex, that vertex, and whether a second simplex came.
+struct Ridge {
+    simplex: usize,
+    apex: u32,
+    slot: u8,
+    twice: bool,
+}
+
+/// One simplex in [`paired`]: its inverse, where the generic point lies
+/// ([`generic_side`]), and the key of each ridge with its part of the table.
+struct Checked {
+    inverse: Vec<Vec<i64>>,
+    side: Option<bool>,
+    ridges: Vec<(usize, u128)>,
+}
+
+/// The barycentric weights of the generic point of a round.
+fn generic_weights(round: u64, width: usize) -> Vec<i128> {
+    (0..width)
+        .map(|i| {
+            let i = u64::try_from(i).unwrap_or(u64::MAX);
+            i128::from((mix(round.wrapping_mul(1000).wrapping_add(i)) >> 34).saturating_add(1))
+        })
+        .collect()
+}
+
+/// Where the point `sum_k weights[k] first[k]` (scaled) lies for the simplex
+/// with this inverse: `Some(true)` inside, `Some(false)` outside, `None` on
+/// its boundary.
+fn generic_side(
+    points: &Matrix,
+    first: &[u32],
+    weights: &[i128],
+    inverse: &[Vec<i64>],
+    lambda: &mut Vec<i64>,
+) -> Result<Option<bool>, FrontError> {
+    let mut sums = vec![0i128; weights.len()];
+    for (&label, &weight) in first.iter().zip(weights) {
+        barycentric(inverse, point(points, label)?, lambda)?;
+        for (sum, &l) in sums.iter_mut().zip(lambda.iter()) {
+            *sum = weight
+                .checked_mul(i128::from(l))
+                .and_then(|p| sum.checked_add(p))
+                .ok_or(FrontError::Overflow)?;
+        }
+    }
+    Ok(if sums.iter().all(|&v| v > 0) {
+        Some(true)
+    } else if sums.iter().all(|&v| v >= 0) {
+        None
+    } else {
+        Some(false)
+    })
 }
 
 /// `None` unless every simplex is unimodular with increasing labels, and
 /// every ridge lies in one simplex or in two with their opposite vertices on
-/// opposite sides.
-fn paired(points: &Matrix, simplices: &[u32]) -> Result<Option<Paired>, FrontError> {
+/// opposite sides. For a ridge in two simplices both tests use the inverse of
+/// the second: its opposite vertex and that of the first are on opposite
+/// sides exactly if the first is at `lambda = -1` for the second, and the
+/// lifting is strictly convex across the ridge exactly if the first's
+/// opposite vertex lies above the lifted second simplex (both sides of the
+/// ridge are symmetric in either statement). Also `None` if `stop`, asked
+/// between blocks of simplices, returned `true`.
+fn paired(
+    points: &Matrix,
+    simplices: &[u32],
+    levels: Option<&[Vec<i64>]>,
+    stop: &mut dyn FnMut() -> bool,
+) -> Result<Option<Paired>, FrontError> {
     let width = points
         .columns()
         .checked_add(1)
@@ -636,15 +1328,25 @@ fn paired(points: &Matrix, simplices: &[u32]) -> Result<Option<Paired>, FrontErr
         return Ok(None);
     }
     let bits = key_bits(n, width)?;
+    let first = simplices
+        .chunks_exact(width)
+        .next()
+        .ok_or(FrontError::Shape)?;
+    let weights = generic_weights(0, width);
+    let shards = shards();
     let mut out = Paired {
-        inverses: Vec::new(),
-        interior: Vec::new(),
         boundary: Vec::new(),
+        covered: Some(0),
+        convex: levels.map(|_| 0),
     };
-    // Per ridge: the first simplex, the position of its opposite vertex, whether a second one came.
-    let mut seen: HashMap<u128, (usize, usize, bool)> = HashMap::new();
-    let mut lambda = Vec::new();
-    for (t, simplex) in simplices.chunks_exact(width).enumerate() {
+    let height = |level: &[i64], label: u32| -> Result<i64, FrontError> {
+        usize::try_from(label)
+            .ok()
+            .and_then(|l| level.get(l))
+            .copied()
+            .ok_or(FrontError::Shape)
+    };
+    let check = |simplex: &[u32]| -> Result<Option<Checked>, FrontError> {
         let in_range = simplex
             .iter()
             .all(|&l| usize::try_from(l).is_ok_and(|l| l < n));
@@ -658,36 +1360,127 @@ fn paired(points: &Matrix, simplices: &[u32]) -> Result<Option<Paired>, FrontErr
         let Some(inverse) = simplex_inverse(points, simplex)? else {
             return Ok(None);
         };
-        out.inverses.push(inverse);
-        for (slot, &apex) in simplex.iter().enumerate() {
-            let key = pack(
-                bits,
-                simplex
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, _)| *i != slot)
-                    .map(|(_, &l)| l),
-            );
-            match seen.get_mut(&key) {
-                None => {
-                    seen.insert(key, (t, slot, false));
-                }
-                Some(entry) => {
-                    if entry.2 {
-                        return Ok(None);
-                    }
-                    entry.2 = true;
-                    let first = out.inverses.get(entry.0).ok_or(FrontError::Shape)?;
-                    barycentric(first, point(points, apex)?, &mut lambda)?;
-                    if lambda.get(entry.1) != Some(&-1) {
-                        return Ok(None);
-                    }
-                    out.interior.push((entry.0, entry.1, apex));
-                }
+        let side = generic_side(points, first, &weights, &inverse, &mut Vec::new())?;
+        let ridges = (0..width).map(|slot| {
+            let labels = simplex.iter().enumerate().filter(|(i, _)| *i != slot);
+            let key = pack(bits, labels.map(|(_, &l)| l));
+            (shard(key, shards), key)
+        });
+        let ridges = ridges.collect();
+        Ok(Some(Checked {
+            inverse,
+            side,
+            ridges,
+        }))
+    };
+    // The second simplex of a ridge, `inverse` its inverse, `slot` the position opposite to the
+    // ridge and `apex` the vertex of the first: `None` if `apex` is not at distance one beyond
+    // the ridge, else the bound of the lifting there, `None` if that is not strictly convex.
+    let join = |simplex: &[u32],
+                inverse: &[Vec<i64>],
+                slot: usize,
+                apex: u32,
+                lambda: &mut Vec<i64>|
+     -> Result<Option<Option<i128>>, FrontError> {
+        barycentric(inverse, point(points, apex)?, lambda)?;
+        if lambda.get(slot) != Some(&-1) {
+            return Ok(None);
+        }
+        // The height of the apex above the simplex, level by level: the first nonzero one must be positive.
+        let mut positive = false;
+        let mut lower = 0i128;
+        for level in levels.unwrap_or_default() {
+            let mut e = height(level, apex)?;
+            for (&l, &s) in lambda.iter().zip(simplex) {
+                e = sub_mul(e, l, height(level, s)?)?;
+            }
+            if positive {
+                lower = lower
+                    .checked_add(i128::from(e).abs())
+                    .ok_or(FrontError::Overflow)?;
+            } else if e < 0 {
+                break;
+            } else if e > 0 {
+                positive = true;
             }
         }
+        Ok(Some(positive.then_some(lower)))
+    };
+    let mut seen: Vec<HashMap<u128, Ridge, Fast>> = Vec::new();
+    seen.resize_with(shards, HashMap::default);
+    for (block, labels) in simplices
+        .chunks(LARGE_BATCH.saturating_mul(width))
+        .enumerate()
+    {
+        if stop() {
+            return Ok(None);
+        }
+        let start = block.saturating_mul(LARGE_BATCH);
+        let checked: Option<Vec<Checked>> = labels
+            .par_chunks_exact(width)
+            .map(check)
+            .collect::<Result<_, _>>()?;
+        let Some(checked) = checked else {
+            return Ok(None);
+        };
+        for one in &checked {
+            out.covered = match (out.covered, one.side) {
+                (Some(covered), Some(inside)) => Some(covered.saturating_add(usize::from(inside))),
+                _ => None,
+            };
+        }
+        // Each part of the table takes its ridges in order: the bound of the lifting, or `None`
+        // if the simplices are not paired.
+        let bounds: Vec<Option<Option<i128>>> = seen
+            .par_iter_mut()
+            .enumerate()
+            .map(|(own, part)| {
+                let mut bound = Some(0i128);
+                let mut lambda = Vec::new();
+                for (t, (simplex, one)) in labels.chunks_exact(width).zip(&checked).enumerate() {
+                    for (slot, (&apex, &(shard, key))) in
+                        simplex.iter().zip(&one.ridges).enumerate()
+                    {
+                        if shard != own {
+                            continue;
+                        }
+                        let Some(entry) = part.get_mut(&key) else {
+                            let ridge = Ridge {
+                                simplex: start.saturating_add(t),
+                                apex,
+                                slot: u8::try_from(slot).map_err(|_| FrontError::Size)?,
+                                twice: false,
+                            };
+                            part.insert(key, ridge);
+                            continue;
+                        };
+                        if entry.twice {
+                            return Ok(None);
+                        }
+                        entry.twice = true;
+                        match join(simplex, &one.inverse, slot, entry.apex, &mut lambda)? {
+                            None => return Ok(None),
+                            Some(lower) => {
+                                bound = bound.zip(lower).map(|(a, b)| a.max(b));
+                            }
+                        }
+                    }
+                }
+                Ok(Some(bound))
+            })
+            .collect::<Result<_, FrontError>>()?;
+        for bound in bounds {
+            let Some(bound) = bound else {
+                return Ok(None);
+            };
+            out.convex = out.convex.zip(bound).map(|(a, b)| a.max(b));
+        }
     }
-    out.boundary = seen.values().filter(|e| !e.2).map(|e| (e.0, e.1)).collect();
+    out.boundary = seen
+        .par_iter()
+        .flat_map_iter(|part| part.values().filter(|e| !e.twice))
+        .map(|e| (e.simplex, usize::from(e.slot)))
+        .collect();
     Ok(Some(out))
 }
 
@@ -707,7 +1500,7 @@ pub fn is_triangulation(
     facets: &[Facet],
     simplices: &[u32],
 ) -> Result<bool, FrontError> {
-    match paired(points, simplices)? {
+    match paired(points, simplices, None, &mut || false)? {
         Some(paired) => covers(points, facets, simplices, &paired),
         None => Ok(false),
     }
@@ -728,64 +1521,52 @@ fn covers(
         return Err(FrontError::Shape);
     }
     // A ridge in one simplex lies on a facet.
-    for &(t, slot) in &paired.boundary {
+    let on_facet = |&(t, slot): &(usize, usize)| -> Result<bool, FrontError> {
+        let start = t.saturating_mul(width);
         let simplex = simplices
-            .chunks_exact(width)
-            .nth(t)
+            .get(start..start.saturating_add(width))
             .ok_or(FrontError::Shape)?;
-        let mut on_facet = false;
-        for facet in facets {
-            let mut tight = true;
+        'facets: for facet in facets {
             for (_, &label) in simplex.iter().enumerate().filter(|(i, _)| *i != slot) {
                 let mut value = 0i64;
                 for (&a, &b) in facet.normal.iter().zip(point(points, label)?) {
                     value = add_mul(value, a, b)?;
                 }
                 if value != facet.bound {
-                    tight = false;
-                    break;
+                    continue 'facets;
                 }
             }
-            if tight {
-                on_facet = true;
-                break;
-            }
+            return Ok(true);
         }
-        if !on_facet {
-            return Ok(false);
-        }
+        Ok(false)
+    };
+    let all = paired
+        .boundary
+        .par_iter()
+        .map(on_facet)
+        .try_reduce(|| true, |a, b| Ok(a && b))?;
+    if !all {
+        return Ok(false);
     }
     // A generic point of the first simplex, with random barycentric weights, is covered once.
+    if let Some(covered) = paired.covered {
+        return Ok(covered == 1);
+    }
     let first = simplices
         .chunks_exact(width)
         .next()
         .ok_or(FrontError::Shape)?;
     let mut lambda = Vec::new();
-    'round: for round in 0..8u64 {
-        let weights: Vec<i128> = (0..width)
-            .map(|i| {
-                i128::from(
-                    (mix(round.wrapping_mul(1000).wrapping_add(i as u64)) >> 34).saturating_add(1),
-                )
-            })
-            .collect();
+    'round: for round in 1..8u64 {
+        let weights = generic_weights(round, width);
         let mut covered = 0usize;
-        for inverse in &paired.inverses {
-            let mut sums = vec![0i128; width];
-            for (&label, &weight) in first.iter().zip(&weights) {
-                barycentric(inverse, point(points, label)?, &mut lambda)?;
-                for (sum, &l) in sums.iter_mut().zip(&lambda) {
-                    *sum = weight
-                        .checked_mul(i128::from(l))
-                        .and_then(|p| sum.checked_add(p))
-                        .ok_or(FrontError::Overflow)?;
-                }
-            }
-            if sums.iter().all(|&v| v > 0) {
-                covered = covered.saturating_add(1);
-            } else if sums.iter().all(|&v| v >= 0) {
+        for simplex in simplices.chunks_exact(width) {
+            let inverse = simplex_inverse(points, simplex)?.ok_or(FrontError::Shape)?;
+            match generic_side(points, first, &weights, &inverse, &mut lambda)? {
+                Some(true) => covered = covered.saturating_add(1),
+                Some(false) => {}
                 // On a ridge: not generic.
-                continue 'round;
+                None => continue 'round,
             }
         }
         return Ok(covered == 1);
@@ -822,63 +1603,23 @@ pub fn regular_heights(
     if levels.is_empty() || levels.iter().any(|l| l.len() != points.rows()) {
         return Err(FrontError::Shape);
     }
-    match paired(points, simplices)? {
-        Some(paired) => convex(points, simplices, levels, &paired),
+    match paired(points, simplices, Some(levels), &mut || false)? {
+        Some(paired) => convex(levels, points.rows(), &paired),
         None => Ok(None),
     }
 }
 
-/// The rest of [`regular_heights`] for paired simplices.
+/// The rest of [`regular_heights`] for paired simplices: `sum_l h_l M^(L-1-l)`
+/// for an `M` larger than every sum of the lower-level heights of an apex
+/// above the neighbouring simplex.
 fn convex(
-    points: &Matrix,
-    simplices: &[u32],
     levels: &[Vec<i64>],
+    n: usize,
     paired: &Paired,
 ) -> Result<Option<Vec<Integer>>, FrontError> {
-    let width = points
-        .columns()
-        .checked_add(1)
-        .ok_or(FrontError::Overflow)?;
-    let n = points.rows();
-    let height = |level: &[i64], label: u32| -> Result<i64, FrontError> {
-        usize::try_from(label)
-            .ok()
-            .and_then(|l| level.get(l))
-            .copied()
-            .ok_or(FrontError::Shape)
+    let Some(bound) = paired.convex else {
+        return Ok(None);
     };
-    let mut lambda = Vec::new();
-    let mut bound = 0i128;
-    for &(t, _, apex) in &paired.interior {
-        let simplex = simplices
-            .chunks_exact(width)
-            .nth(t)
-            .ok_or(FrontError::Shape)?;
-        let inverse = paired.inverses.get(t).ok_or(FrontError::Shape)?;
-        barycentric(inverse, point(points, apex)?, &mut lambda)?;
-        // The height of the apex above the simplex, level by level: the first nonzero one must be positive.
-        let mut positive = false;
-        let mut lower = 0i128;
-        for level in levels {
-            let mut e = height(level, apex)?;
-            for (&l, &s) in lambda.iter().zip(simplex) {
-                e = sub_mul(e, l, height(level, s)?)?;
-            }
-            if positive {
-                lower = lower
-                    .checked_add(i128::from(e).abs())
-                    .ok_or(FrontError::Overflow)?;
-            } else if e < 0 {
-                return Ok(None);
-            } else if e > 0 {
-                positive = true;
-            }
-        }
-        if !positive {
-            return Ok(None);
-        }
-        bound = bound.max(lower);
-    }
     let base = bound.checked_add(2).ok_or(FrontError::Overflow)?;
     Ok(Some(combined(levels, base, n)))
 }
@@ -944,7 +1685,7 @@ pub fn regular_triangulation(
         if stop() {
             return Ok(None);
         }
-        let Some(paired) = paired(points, &result.simplices)? else {
+        let Some(paired) = paired(points, &result.simplices, Some(&levels), stop)? else {
             continue;
         };
         if stop() {
@@ -956,7 +1697,7 @@ pub fn regular_triangulation(
         if stop() {
             return Ok(None);
         }
-        if let Some(heights) = convex(points, &result.simplices, &levels, &paired)? {
+        if let Some(heights) = convex(&levels, points.rows(), &paired)? {
             return Ok(Some(Regular {
                 simplices: result.simplices,
                 heights,
@@ -1168,6 +1909,96 @@ mod tests {
         );
         assert!(!is_triangulation(&points, &facets, &[]).unwrap());
         assert!(!is_triangulation(&points, &facets, &found.simplices[..7]).unwrap());
+    }
+
+    #[test]
+    fn local_analysis_agrees_with_the_scan() {
+        let cases: Vec<(Vec<i64>, usize)> = vec![
+            (box_vertices(&[2, 3, 2]), 3),
+            (box_vertices(&[2, 2, 1, 2]), 4),
+            (simplex_vertices(4, 3), 4),
+            (vec![0, 0, 0, 3, 1, 0, 1, 4, 0, 2, 2, 5, 1, 1, 1], 3),
+        ];
+        for (vertices, d) in cases {
+            let (points, facets) = polytope(vertices, d);
+            let n = points.rows();
+            let mut state = 11u64;
+            let mut choose = |k: usize| rng(&mut state) % k.max(1);
+            let levels = lifting(&points, &facets, &mut choose).unwrap();
+            let work = Work::new(&points, &levels, d + 1);
+            let mut compared = 0;
+            for _ in 0..3000 {
+                let mut simplex: Vec<u32> = (0..=d).map(|_| (choose(n)) as u32).collect();
+                simplex.sort_unstable();
+                simplex.dedup();
+                let Some(inverse) = (simplex.len() == d + 1)
+                    .then(|| simplex_inverse(&points, &simplex).unwrap())
+                    .flatten()
+                else {
+                    continue;
+                };
+                let scan = work.scan(&simplex, &inverse).unwrap();
+                assert_eq!(
+                    work.local(&simplex, &inverse, true, 0).unwrap(),
+                    Some(scan),
+                    "{simplex:?}"
+                );
+                compared += 1;
+            }
+            assert!(compared > 20, "{compared}");
+        }
+    }
+
+    #[test]
+    fn fast_inverse_agrees_with_the_exact_one() {
+        let mut state = 3u64;
+        for _ in 0..2000 {
+            let k = 1 + rng(&mut state) % 6;
+            let rows: Vec<Vec<i64>> = (0..k)
+                .map(|_| (0..k).map(|_| (rng(&mut state) % 7) as i64 - 3).collect())
+                .collect();
+            let exact = unimodular_inverse(
+                rows.iter()
+                    .map(|r| r.iter().map(|&v| i128::from(v)).collect())
+                    .collect(),
+            )
+            .unwrap();
+            assert_eq!(fast_inverse(&rows).unwrap(), exact, "{rows:?}");
+        }
+    }
+
+    #[test]
+    fn threads_and_blocks_change_neither_the_result_nor_the_certificate() {
+        let (points, facets) = polytope(box_vertices(&[12, 12, 12]), 3);
+        let on = |threads: usize| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+        };
+        let good = on(1).install(|| regular(&points, &facets, 3));
+        let (w, count) = (4, 12 * 12 * 12 * 6);
+        assert_eq!(good.simplices.len(), count * w);
+        assert!(count > LARGE_BATCH, "more than one block");
+        for threads in [1, 3, 4] {
+            on(threads).install(|| {
+                assert_eq!(regular(&points, &facets, 3), good, "{threads}");
+                // Faults in either block, and copies that meet their originals across blocks.
+                for t in [0, 17, LARGE_BATCH - 1, LARGE_BATCH, count - 1] {
+                    let simplex = t * w..(t + 1) * w;
+                    let mut missing = good.simplices.clone();
+                    drop(missing.drain(simplex.clone()));
+                    assert!(!is_triangulation(&points, &facets, &missing).unwrap());
+                    let mut twice = good.simplices.clone();
+                    twice.extend_from_slice(&good.simplices[simplex.clone()]);
+                    assert!(!is_triangulation(&points, &facets, &twice).unwrap());
+                    let mut moved = good.simplices.clone();
+                    let other = (t + 1000) % count;
+                    moved.copy_within(other * w..(other + 1) * w, t * w);
+                    assert!(!is_triangulation(&points, &facets, &moved).unwrap());
+                }
+            });
+        }
     }
 
     #[test]

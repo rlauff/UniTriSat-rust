@@ -461,3 +461,59 @@ stay without an answer in 300 s, with the turns as without. On the
 facets, the 6-dimensional inputs and these matroid polytopes, `--timeout`
 5, 30 and 300 now ends the program at most 0.5, 0.5 and 1.2 s late; before, some
 runs went on for more than 100 s.
+
+## Direct construction on large polytopes (2026-12-25)
+
+The direct construction of `--short-first` grows a regular triangulation from
+random heights, simplex by simplex across its interior ridges, and then proves
+it with an exact certificate. Since this section it looks for the next point
+among the points sorted along the normal of the ridge, computes in `i64`
+where a bound shows that nothing overflows, passes over all points only for the
+first 4096 simplices and every 16th after (the certificate decides in any
+case), and accepts a floating-point inverse only after an exact product check.
+Front and certificate run on the threads of the current rayon pool, with the
+same triangulation for every number of threads. A triangulation that the
+certificate accepts is returned without formula and SAT solver. One front may
+now have 40 million simplices instead of 3 million.
+
+EPYC 7302, limit 300 s, PicoSAT, wall time of the whole program with `--out`,
+one thread, median of three sheared copies of each input (a different vertex
+order repeats the same run). "Before" is the build without these changes.
+
+| Input | Points | Simplices | Before | New | Memory before, new |
+| --- | --- | --- | --- | --- | --- |
+| 6-dimensional smooth reflexive | 424 | 25.6k | 1.98 s | 0.42 s | 47, 26 MB |
+| box 3^5 | 1024 | 29k | 2.94 s | 0.36 s | 45, 26 MB |
+| box 8^4 | 6561 | 98k | 35.9 s | 1.28 s | 124, 45 MB |
+| box 30^3 | 29791 | 162k | 189 s | 2.33 s | 158, 46 MB |
+| 5 times the 8-simplex | 1287 | 391k | 94.3 s | 10.3 s | 888, 261 MB |
+| box 3^6 | 4096 | 525k | 203 s | 12.6 s | 844, 258 MB |
+| box 2^7 | 2187 | 645k | 189 s | 17.6 s | 1196, 236 MB |
+| box 12^4 | 28561 | 498k | none | 14.9 s | –, 157 MB |
+| box 6^5 | 16807 | 933k | none | 35.4 s | –, 266 MB |
+| 6 times the 8-simplex | 3003 | 1.68M | none | 59.6 s | –, 901 MB |
+
+Over 27 inputs in three copies each, every pair in which at least one build had
+an answer was faster with the new one, by a factor of 2.9 at least; both builds
+returned the same triangulation in all 384 pairs that both solved. Each result
+passed a separate check in floating point (determinants, ridges paired on
+opposite sides, random points covered once, the volume where it is known),
+which does not test regularity. On 48 held-out inputs up to 260 points no run
+lost more than 7 ms, except two inputs without a triangulation of the requested
+type, which took 8 to 13 s and were 0.2 to 0.3 s slower.
+
+Threads, one copy, wall time (CPU time) in seconds on 16 allocated cores:
+
+| Input | 1 | 2 | 4 | 8 | 16 |
+| --- | --- | --- | --- | --- | --- |
+| box 3^6 | 12.2 (12) | 7.6 (14) | 4.6 (15) | 3.4 (18) | 2.8 (24) |
+| box 2^7 | 18.2 (18) | 11.0 (20) | 7.0 (22) | 4.4 (23) | 4.3 (38) |
+| 5 times the 8-simplex | 11.0 (11) | 6.7 (12) | 6.3 (19) | 4.9 (26) | 3.0 (23) |
+| product of two 6-dimensional smooth reflexive | 70 (69) | 40 (73) | 22 (74) | 13.8 (83) | 9.5 (91) |
+
+The box 2^8 (10.3 million simplices) took 84 to 135 s and 3.5 GB with 16
+threads, and more than 300 s with one. Whether a front succeeds depends on the
+random heights: the 8-dimensional T(3,5) (3391 points, 5,128,095 simplices) was
+built in 96 and 113 s with 16 threads in two sheared copies, but not in its
+original coordinates by an earlier build of these changes. Random 5-dimensional
+polytopes of large volume still reach the cap or 20 GB.

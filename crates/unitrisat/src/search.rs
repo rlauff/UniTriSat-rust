@@ -1054,9 +1054,29 @@ impl Job<'_, '_> {
                 timings.lattice = timings.lattice.saturating_add(clock.elapsed());
                 break self.unsolved(self.interruption().unwrap_or(Outcome::Stopped));
             };
-            geometry.set_candidates::<PROGRESS>(labels, complete, &interrupted, observer)?;
-            timings.lattice = timings.lattice.saturating_add(clock.elapsed());
             let regular = certificate.is_some();
+            let certified = regular && self.takes_any_regular();
+            if certified && !self.shows_geometry() {
+                // Nobody sees the simplices, so their faces are not needed.
+                if PROGRESS {
+                    let width = geometry.dimension().saturating_add(1);
+                    let count = labels.len().checked_div(width).unwrap_or(0);
+                    observer(Progress::Simplices { count });
+                }
+            } else {
+                geometry.set_candidates::<PROGRESS>(labels, complete, &interrupted, observer)?;
+            }
+            timings.lattice = timings.lattice.saturating_add(clock.elapsed());
+            if certified {
+                if let Some(outcome) = self.interruption() {
+                    break self.unsolved(outcome);
+                }
+                clock = Instant::now();
+                let found = self.certified(&geometry);
+                timings.search = timings.search.saturating_add(clock.elapsed());
+                heights = certificate.map(Heights::of_all);
+                break found;
+            }
             // Again after every turn that ends before the search does.
             let mut found = loop {
                 let limit = direct
@@ -1112,6 +1132,50 @@ impl Job<'_, '_> {
             geometry.clear_candidates()?;
         };
         Ok(self.report::<PROGRESS>(found, heights, timings, Some(geometry), observer))
+    }
+
+    /// Whether the simplices are seen by anyone after or during the search.
+    fn shows_geometry(&self) -> bool {
+        self.keep_geometry || self.retain != Retain::None || self.visitor.is_some()
+    }
+
+    /// Whether any regular triangulation ends the search: the first target is
+    /// wanted, and no property is asked for that it might not have.
+    fn takes_any_regular(&self) -> bool {
+        let settings = &self.settings;
+        settings.goal == Goal::First && !settings.checks_flag() && !settings.restricts_to_flag()
+    }
+
+    /// Ends a search with [`Self::takes_any_regular`] whose candidates are one
+    /// certified regular triangulation. A solver could only select all of
+    /// them, which costs more than finding them did when there are many.
+    fn certified(&self, geometry: &Geometry) -> Found {
+        let regular = self.settings.regular;
+        let all: Vec<u32> = (0u32..).take(geometry.simplex_count()).collect();
+        if let Some(visitor) = self.visitor {
+            let candidate = Candidate {
+                triangulation: Triangulation::trusted(geometry, &all),
+                target: true,
+                regular: regular.then_some(true),
+                flag: None,
+            };
+            // The first target ends the search whatever the visitor answers.
+            let _ = unlimited(|| (visitor.visit)(&candidate));
+        }
+        Found {
+            outcome: Outcome::Found,
+            counts: Counts {
+                triangulations: 1,
+                regular: regular.then_some(1),
+                regularity_tests: regular.then_some(1),
+                ..Counts::default()
+            },
+            triangulations: if self.retain == Retain::None {
+                Vec::new()
+            } else {
+                vec![all]
+            },
+        }
     }
 
     /// Ends a successful run; `geometry` is the one computed by the run.

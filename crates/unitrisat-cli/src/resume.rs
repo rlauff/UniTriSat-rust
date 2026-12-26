@@ -67,6 +67,7 @@ pub enum ResumeError {
     Invalid(String),
     /// The operating system signal handler could not be installed.
     #[error("cannot install Ctrl+C handler: {0}")]
+    #[cfg(not(target_os = "emscripten"))]
     Signal(#[from] ctrlc::Error),
 }
 
@@ -1280,7 +1281,7 @@ impl Session {
         let running = Arc::clone(&self.running);
         let destination = self.checkpoint.clone();
         let snapshot = self.snapshot.path().to_owned();
-        ctrlc::set_handler(move || {
+        let handler = move || {
             // Serialize saving against Session::drop, including early error
             // returns. Once saving starts the main thread cannot exit before
             // the checkpoint is durable; once the session ends, a late signal
@@ -1320,7 +1321,12 @@ impl Session {
                 let _ = fs::remove_file(&snapshot);
                 std::process::exit(code);
             });
-        })?;
+        };
+        #[cfg(not(target_os = "emscripten"))]
+        ctrlc::set_handler(handler)?;
+        // WebAssembly has no signals.
+        #[cfg(target_os = "emscripten")]
+        drop(handler);
         Ok(())
     }
 }

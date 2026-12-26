@@ -378,7 +378,7 @@ pub(crate) fn settings_message(error: &SettingsError) -> String {
             "--short-first requires --simplices=unimodular".into()
         }
         SettingsError::KissatUnavailable => {
-            "Kissat is not available on Windows\nhint: use --solver=picosat or --solver=cadical".into()
+            "Kissat is not available on this platform\nhint: use --solver=picosat or --solver=cadical".into()
         }
         SettingsError::KissatUnsupported(option) => {
             let flag = match option {
@@ -575,6 +575,9 @@ pub fn execute_interactive<O: Write, E: Write>(
     execute_run(cli, out, err, out_terminal, err_terminal, true)
 }
 
+/// Whether the platform can start threads (Emscripten without pthreads cannot).
+const THREADS: bool = !cfg!(target_os = "emscripten");
+
 fn execute_run<O: Write, E: Write>(
     cli: &Cli,
     out: &mut O,
@@ -609,6 +612,12 @@ fn execute_run<O: Write, E: Write>(
     }
     let mut resolved = cli.clone();
     let runtime = session.runtime()?;
+    if !THREADS && runtime.parallel.is_some() {
+        err.message(
+            Level::Warning,
+            "--parallel is ignored: this build has no threads",
+        )?;
+    }
     resolved.parallel = runtime.parallel.map(NonZeroUsize::get);
     resolved.terminal_output = runtime.terminal_output;
     resolved.output_format = runtime.output_format;
@@ -648,7 +657,9 @@ fn execute_run<O: Write, E: Write>(
         // stream must never erase TSV rows printed to standard output.
         err_terminal && !out_terminal
     };
-    if let Some(workers) = cli.parallel {
+    if let Some(workers) = cli.parallel
+        && THREADS
+    {
         let tally = crate::parallel::execute(cli, &session, workers, terminal, printer, out, err)?;
         report_unfinished(&session, err)?;
         return Ok(tally);

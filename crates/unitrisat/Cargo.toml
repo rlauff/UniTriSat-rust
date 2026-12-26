@@ -29,6 +29,7 @@ unstable = []
 
 [dependencies]
 rayon = { workspace = true }
+send_wrapper = { workspace = true }
 rug = { workspace = true, features = ["integer", "rational"] }
 unitrisat-core = { workspace = true }
 unitrisat-gpu = { workspace = true }

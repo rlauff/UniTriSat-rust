@@ -103,6 +103,12 @@ git; binary `unitrisat`). This is a Rust port of the Julia package
   file, options without effect (`--backend=gpu` without GPU support,
   `--max-regularity-tests` with `--flag-carrier`), and, after the run, the list
   of polytopes that failed or timed out. `NO_COLOR` is respected.
+- A build for browsers: `web/build-web.sh` compiles the command-line tool to
+  WebAssembly with a pinned Emscripten and writes `unitrisat.wasm`,
+  `unitrisat.js` and `worker.js`, which run it in a web worker from static
+  files (`web/CONTRACT.md`). One thread, at most 4 GB, without Kissat, the
+  GPU backend, `--parallel` and resuming. Where no thread can be started, the
+  pair search, incremental mode and the progress observer run on the caller.
 - Rust library `unitrisat` with a stable search API:
   - `Search` runs one search, from vertices (`Search::new`) or on a
     precomputed `Geometry` (`Search::on`), and returns a `Report` with an

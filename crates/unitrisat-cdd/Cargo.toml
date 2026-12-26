@@ -31,5 +31,9 @@ gmp-mpfr-sys = { workspace = true }
 rug = { workspace = true, features = ["rational"] }
 thiserror = { workspace = true }
 
+# gmp-mpfr-sys refuses to cross-compile unless asked to.
+[target.'cfg(target_os = "emscripten")'.dependencies]
+gmp-mpfr-sys = { workspace = true, features = ["force-cross"] }
+
 [build-dependencies]
 cc = { workspace = true }

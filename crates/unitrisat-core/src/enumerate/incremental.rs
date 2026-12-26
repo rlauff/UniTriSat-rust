@@ -237,16 +237,24 @@ fn run_observed<const PROGRESS: bool, C: Classify>(
         .map(|cancel| cancel.register(&exchange.pause));
     let (kept, generated) = std::thread::scope(|scope| {
         let _close = Close(exchange);
-        let generator = std::thread::Builder::new()
+        let generator = match std::thread::Builder::new()
             .spawn_scoped(scope, || exchange.generate(points, simplices, workers))
-            .map_err(|error| IntersectError::ThreadSpawn(error.kind()))?;
+        {
+            Ok(generator) => Some(generator),
+            Err(error) if intersect::no_threads(&error) => {
+                exchange.generate_first(points, simplices, &search)?;
+                None
+            }
+            Err(error) => return Err(IntersectError::ThreadSpawn(error.kind())),
+        };
         let kept = {
             // Closed even if the solver loop unwinds, so the join below
             // cannot wait for ever.
             let _close = Close(exchange);
             solve::<PROGRESS, C>(reduced, exchange, &search, observer)
         };
-        Ok::<_, IntersectError>((kept, generator.join()))
+        let generated = generator.map_or(Ok(Ok(())), std::thread::ScopedJoinHandle::join);
+        Ok::<_, IntersectError>((kept, generated))
     })?;
     // The pair search has ended, so its outcome is final, and a failure
     // overrides whatever the solver found.
@@ -527,6 +535,22 @@ impl Exchange<'_> {
             pending = self.wait(pending, limit);
         }
         result
+    }
+
+    /// Without threads: the whole pair search on the calling thread, before
+    /// the solver starts. It ends early when the search is over anyway.
+    fn generate_first<C: Classify>(
+        &self,
+        points: &Matrix,
+        simplices: &[u32],
+        search: &Search<'_, C>,
+    ) -> Result<(), IntersectError> {
+        (self.source)(points.values(), points.columns(), simplices, 1, &|row| {
+            self.lock().pairs.extend_from_slice(row);
+            !search.deadline_passed() && !search.cancelled()
+        })?;
+        self.lock().generation = Generation::Done;
+        Ok(())
     }
 
     /// Adds one row in chunks that fit the bounded shared buffer. Blocks

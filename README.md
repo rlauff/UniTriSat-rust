@@ -179,6 +179,16 @@ GPU execution needs an NVIDIA driver and a loadable NVRTC runtime. When CUDA
 is unavailable or an input is unsupported, the search falls back to the exact
 CPU computation. See the [GPU notes](docs/GPU.md).
 
+## Browser build
+
+`web/build-web.sh` compiles the command-line tool to WebAssembly (it downloads
+a pinned Emscripten SDK, about 1.6 GB, on first use) and writes
+`unitrisat.wasm`, `unitrisat.js`, `worker.js` and `LICENSES.txt` to `web/dist`.
+A page starts `worker.js` as a web worker and exchanges the messages described
+in `web/CONTRACT.md`; the files are static. The browser version runs on one
+thread with at most 4 GB of memory, without Kissat, the GPU backend,
+`--parallel` and resuming.
+
 ## Rust library
 
 The search engine is the `unitrisat` crate:

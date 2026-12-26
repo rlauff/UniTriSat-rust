@@ -35,6 +35,16 @@ fn main() -> ExitCode {
 }
 
 fn run() -> ExitCode {
+    // Without threads, Rayon runs on this one instead of starting a pool.
+    #[cfg(target_os = "emscripten")]
+    if let Err(error) = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .use_current_thread()
+        .build_global()
+    {
+        let _ = writeln!(io::stderr(), "error: {error}");
+        return ExitCode::FAILURE;
+    }
     let mut out = io::stdout();
     let mut err = io::stderr();
     let out_terminal = out.is_terminal();

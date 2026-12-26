@@ -23,6 +23,7 @@ gmp-mpfr-sys = { version = "1.7.1", default-features = false }
 rug = { version = "1.30.0", default-features = false }
 thiserror = "2.0.21"
 rayon = "1.12.0"
+send_wrapper = "0.6.0"
 cc = { version = "1.2.65", default-features = false }
 rustsat = { version = "0.7.5", default-features = false }
 rustsat-kissat = { version = "0.7.5", default-features = false, features = ["quiet", "safe", "v4-0-4"] }

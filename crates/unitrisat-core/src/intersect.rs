@@ -665,6 +665,12 @@ where
     Ok(Some(Vec::new()))
 }
 
+/// Whether starting a thread failed because the platform has none
+/// (WebAssembly); the work then runs on the calling thread.
+pub(crate) fn no_threads(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::Unsupported
+}
+
 /// Start every worker before allowing sink calls. If creation fails partway,
 /// workers exit through the gate instead of blocking in a consumer that is
 /// still waiting for startup to finish.
@@ -680,6 +686,28 @@ fn stream_rows(
     let failure = Mutex::new(None);
     let ready = Mutex::new(false);
     let started = Condvar::new();
+    let work = || {
+        while !done.load(Ordering::Relaxed) {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            if i >= n {
+                break;
+            }
+            let keep_going = match row(i) {
+                Ok(pairs) => pairs.is_empty() || sink(&pairs),
+                Err(error) => {
+                    failure
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .get_or_insert(error);
+                    false
+                }
+            };
+            if !keep_going {
+                done.store(true, Ordering::Relaxed);
+            }
+        }
+    };
+    let mut inline = false;
     std::thread::scope(|scope| {
         let mut handles = Vec::new();
         for worker in 0..workers.min(n) {
@@ -692,29 +720,15 @@ fn stream_rows(
                             .unwrap_or_else(PoisonError::into_inner);
                     }
                     drop(released);
-                    while !done.load(Ordering::Relaxed) {
-                        let i = next.fetch_add(1, Ordering::Relaxed);
-                        if i >= n {
-                            break;
-                        }
-                        let keep_going = match row(i) {
-                            Ok(pairs) => pairs.is_empty() || sink(&pairs),
-                            Err(error) => {
-                                failure
-                                    .lock()
-                                    .unwrap_or_else(PoisonError::into_inner)
-                                    .get_or_insert(error);
-                                false
-                            }
-                        };
-                        if !keep_going {
-                            done.store(true, Ordering::Relaxed);
-                        }
-                    }
+                    work();
                 })
             });
             match spawned {
                 Ok(handle) => handles.push(handle),
+                Err(error) if handles.is_empty() && no_threads(&error) => {
+                    inline = true;
+                    break;
+                }
                 Err(error) => {
                     failure
                         .lock()
@@ -737,6 +751,9 @@ fn stream_rows(
             }
         }
     });
+    if inline {
+        work();
+    }
     match failure.into_inner().unwrap_or_else(PoisonError::into_inner) {
         Some(error) => Err(error),
         None => Ok(()),

@@ -21,3 +21,6 @@ __pycache__/
 
 # Resume snapshots written by `unitrisat` on Ctrl+C (contain local paths)
 *.resume.json
+
+# Output of web/build-web.sh
+/web/dist/

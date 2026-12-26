@@ -603,6 +603,30 @@ fn a_partial_worker_start_failure_aborts_before_sink_calls() {
 }
 
 #[test]
+fn without_threads_the_rows_run_on_the_calling_thread() {
+    let caller = std::thread::current().id();
+    let rows = AtomicUsize::new(0);
+    let run = |stop_after: usize| {
+        rows.store(0, Ordering::Relaxed);
+        stream_rows(
+            4,
+            2,
+            &|_| rows.load(Ordering::Relaxed) < stop_after,
+            |_| {
+                assert_eq!(std::thread::current().id(), caller);
+                rows.fetch_add(1, Ordering::Relaxed);
+                Ok(vec![(0, 1)])
+            },
+            |_| Err(std::io::ErrorKind::Unsupported.into()),
+        )
+        .unwrap();
+        rows.load(Ordering::Relaxed)
+    };
+    assert_eq!(run(usize::MAX), 4);
+    assert_eq!(run(2), 2);
+}
+
+#[test]
 fn a_panicking_stream_worker_returns_an_error() {
     assert_eq!(
         stream_rows(

@@ -315,7 +315,7 @@ pub enum SettingsError {
     /// `short_first` requires [`Simplices::Unimodular`].
     #[error("searching short simplices first requires unimodular simplices")]
     ShortFirstRequiresUnimodular,
-    /// Kissat is not available on this platform (Windows).
+    /// Kissat is not available on this platform (Windows, WebAssembly).
     #[error("Kissat is unavailable on this platform; use PicoSAT or CaDiCaL")]
     KissatUnavailable,
     /// Kissat cannot add clauses after its first solve, so it supports only
@@ -542,7 +542,7 @@ impl Settings {
             if let Some(option) = unsupported {
                 return Err(SettingsError::KissatUnsupported(option));
             }
-            if cfg!(windows) {
+            if cfg!(any(windows, target_os = "emscripten")) {
                 return Err(SettingsError::KissatUnavailable);
             }
         }

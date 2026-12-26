@@ -147,7 +147,7 @@ impl SavedSettings {
     fn resumable(&self) -> Result<Settings, ResumeError> {
         match self.removed() {
             Some(option) => Err(ResumeError::Invalid(format!(
-                "it was made with {option}, which was removed\nthe last version with it has the git tag pairwise-formula\nhint: start a new run from the input file"
+                "it was made with {option}, which was removed\nthe last version with it has the git tag pairwise-formula"
             ))),
             None => self.decode(),
         }

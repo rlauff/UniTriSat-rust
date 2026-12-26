@@ -184,6 +184,11 @@ The git tag `pairwise-formula` has the last version with the removed parts.
   above.
 - `--break-symmetries` and `Settings::break_symmetries` are gone, with the
   module `symmetry` of the low-level stages. Checkpoints as above.
+- Also gone or changed in the low-level stages and `unitrisat-core`, which have
+  no stability promise: the module `output` with its TSV writer and `TsvError`,
+  and `heights::Start::Forms`; `enumerate::parallel_split` is now
+  `enumerate::split` and takes the number of groups, and `Quadratic::new` takes
+  no cap on regularity tests.
 - The `job` module and `Detailed`/`JobError` are gone. Use `Search` and its
   `Report`, or `triangulate`, which now returns a `Report`; errors are
   `unitrisat::Error`. Resumable batch jobs moved into the command-line tool.

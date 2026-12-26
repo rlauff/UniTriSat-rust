@@ -746,8 +746,8 @@ fn trusted_construction_and_facts_match_the_checked_test() {
         Err(crate::flag::FlagError::Shape { .. })
     ));
     assert!(matches!(
-        Flag::new_trusted(&setup.labels, 4, 1025),
-        Err(crate::flag::FlagError::TooManyPoints(1025))
+        Flag::new_trusted(&setup.labels, 4, 5121),
+        Err(crate::flag::FlagError::TooManyPoints(5121))
     ));
 }
 

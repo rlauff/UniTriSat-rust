@@ -377,8 +377,10 @@ without `--mode` starts with two searches that list no simplices:
 
 - A height search for quadratic triangulations, after D. Corey and S. Payne,
   "Quadratic triangulations of smooth reflexive polytopes" (arXiv 2612.09770).
-  It starts from the squared norm of the points or from that plus random
-  quadratic forms, in alternation. A result counts only after an exact check
+  It starts from the squared norm of the points or from a sum of weighted
+  squares of facet normals and of their sums and differences, in alternation;
+  the weights of the second start come from a descent of their own, which
+  moves all translates of a circuit at once (up to 5000 lattice points). A result counts only after an exact check
   from its heights: a unimodular triangulation, regular, flag. It never shows
   that there is none.
 - For up to 100 lattice points, a SAT search over the edges, with exactly one
@@ -517,3 +519,31 @@ random heights: the 8-dimensional T(3,5) (3391 points, 5,128,095 simplices) was
 built in 96 and 113 s with 16 threads in two sheared copies, but not in its
 original coordinates by an earlier build of these changes. Random 5-dimensional
 polytopes of large volume still reach the cap or 20 GB.
+
+## Quadratic triangulations of large smooth polytopes (2026-12-26)
+
+The height search has a second start, `heights::Start::Facets`: a sum of
+weighted squares of the facet normals and of their sums and differences, with a
+descent over the weights before single heights change. It alternates with the
+start from the squared norm up to 500 lattice points and runs alone up to 5000.
+
+EPYC 7302, one thread, 6 GB, `--regular --flag`, wall time of the whole
+program; random smooth reflexive polytopes in two sheared copies each, limit
+60 s. "Before" is the build without this start.
+
+| Inputs | Runs | Answered, new | Answered, before | Median, new | Median, before |
+| --- | --- | --- | --- | --- | --- |
+| 30 of dimension 5 | 60 | 60 | 52 | 0.69 s | 1.51 s |
+| 30 of dimension 6 | 60 | 59 | 12 | 6.5 s | 60 s (limit) |
+| 22 hard matroid polytopes on 8 elements, six copies each | 132 | 91 | 78 and 83 | 21.4 s | 23.3 and 21.7 s |
+
+Of the 48 runs of dimension 6 without an answer before, 46 ended with an error:
+the flag check took at most 1024 lattice points (now 5120), or the memory limit
+was reached. On the matroid polytopes the start does not help; "before" has two
+numbers there, from two builds with the same search, which shows the spread
+between equal programs. For 115 random polytopes of dimension 5, 115 of
+dimension 6 and 18 larger ones of dimension 6 (595 to 4292 lattice points), a
+separate program that shares no code with the library rebuilt the triangulation
+from the heights of the report and confirmed that it is unimodular, regular and
+flag; of four more of the larger ones, three ran out of memory (12 GB) and one
+had no answer in 900 s.

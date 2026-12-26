@@ -554,7 +554,7 @@ impl<'g> Triangulation<'g> {
     /// # Errors
     ///
     /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported) for more
-    /// than 1024 lattice points.
+    /// than 5120 lattice points.
     ///
     /// # Examples
     ///

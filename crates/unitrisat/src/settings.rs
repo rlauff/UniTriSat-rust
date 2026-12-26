@@ -208,7 +208,7 @@ pub struct Settings {
     /// 1. With [`Mode::Auto`], any of the flag options and neither
     ///    `max_solutions` nor `max_regularity_tests`: two searches that list
     ///    no simplices. One changes heights until they induce a quadratic
-    ///    triangulation, which is verified exactly (up to 500 lattice points,
+    ///    triangulation, which is verified exactly (up to 5000 lattice points; beyond 500 with one kind of start heights only,
     ///    two attempts of at most a second each). The other is a SAT search over the edges with
     ///    [`Solver::Cadical`], whatever `solver` says (up to 100 lattice
     ///    points). It can also show that there is no

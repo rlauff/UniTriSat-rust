@@ -58,6 +58,13 @@ git; binary `unitrisat`). This is a Rust port of the Julia package
   others. Without `--mode`, a search for the first quadratic triangulation tests
   only flag triangulations for regularity, so its number of regular ones is a
   lower bound.
+- The height search also starts from quadratic forms in the facet normals
+  (`heights::Start::Facets`), with a descent over the weights of the forms
+  before single heights change. It finds quadratic triangulations of smooth
+  reflexive polytopes of dimension 5 and 6 with thousands of lattice points;
+  the limit of the height search is now 5000 lattice points
+  (`heights::MOST_POINTS`), was 500, and flag checks take up to 5120 points
+  (`flag::MAX_POINTS`), was 1024.
 - `Report::heights`: integer heights that induce a triangulation built
   directly, which prove that it is regular.
 - Timeouts and stop requests also end the listing of lattice points (thin

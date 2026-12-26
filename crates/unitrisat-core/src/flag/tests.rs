@@ -105,7 +105,9 @@ fn cycle(n: u32) -> Vec<u32> {
 
 #[test]
 fn every_mask_width() {
-    for n in [4, 63, 64, 65, 127, 128, 129, 256, 257, 512, 513, 1023, 1024] {
+    for n in [
+        4, 63, 64, 65, 127, 128, 129, 256, 257, 512, 513, 1023, 1024, 1025, 5119, 5120,
+    ] {
         assert!(verdict(&cycle(n), 2, n as usize), "cycle {n}");
         // A triangle at the highest labels, a path below it.
         let mut edges: Vec<[u32; 2]> = (0..n - 4).map(|i| [i, i + 1]).collect();
@@ -113,12 +115,12 @@ fn every_mask_width() {
         let rows: Vec<u32> = edges.into_iter().flatten().collect();
         assert!(!verdict(&rows, 2, n as usize), "triangle {n}");
         // The same complexes with a larger point count (wider masks).
-        assert!(verdict(&cycle(n), 2, 1024));
-        assert!(!verdict(&rows, 2, 1024));
+        assert!(verdict(&cycle(n), 2, MAX_POINTS));
+        assert!(!verdict(&rows, 2, MAX_POINTS));
     }
     assert_eq!(
-        Flag::new(&cycle(4), 2, 1025),
-        Err(FlagError::TooManyPoints(1025))
+        Flag::new(&cycle(4), 2, MAX_POINTS + 1),
+        Err(FlagError::TooManyPoints(MAX_POINTS + 1))
     );
 }
 

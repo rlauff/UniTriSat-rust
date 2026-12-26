@@ -27,12 +27,14 @@
 //!   neighbours ends its branch: none of its extensions can fail.
 //!
 //! Vertex sets are bitmasks of `W` words, with `W` the smallest of 1, 2, 4,
-//! 8 or 16 that holds the points. Everything is exact.
+//! 8, 16 or 80 that holds the points. Everything is exact.
 
 use crate::enumerate::{Classification, Classify};
 
-/// The largest number of points [`Flag`] supports: 16 words of 64 bits.
-pub const MAX_POINTS: usize = 1024;
+/// The largest number of points [`Flag`] supports: 80 words of 64 bits, for
+/// the triangulations with thousands of points that the height search finds
+/// ([`crate::heights::MOST_POINTS`]).
+pub const MAX_POINTS: usize = 5120;
 
 /// Failure of [`Flag::new`] or [`Flag::is_flag`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -68,6 +70,7 @@ enum Words {
     Four,
     Eight,
     Sixteen,
+    Eighty,
 }
 
 impl Words {
@@ -79,6 +82,7 @@ impl Words {
             3..=4 => Self::Four,
             5..=8 => Self::Eight,
             9..=16 => Self::Sixteen,
+            17..=80 => Self::Eighty,
             _ => return Err(FlagError::TooManyPoints(points)),
         })
     }
@@ -154,6 +158,7 @@ impl<'a> Flag<'a> {
             Words::Four => self.check::<4>(simplices),
             Words::Eight => self.check::<8>(simplices),
             Words::Sixteen => self.check::<16>(simplices),
+            Words::Eighty => self.check::<80>(simplices),
         }
     }
 

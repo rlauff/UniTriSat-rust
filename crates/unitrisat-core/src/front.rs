@@ -1609,6 +1609,30 @@ pub fn regular_heights(
     }
 }
 
+/// [`is_triangulation`] and [`regular_heights`] at once, with the pairing of
+/// the ridges done once: the heights of [`regular_heights`] if `simplices`
+/// are a unimodular triangulation by [`is_triangulation`] and the lifting is
+/// strictly convex. `None` otherwise, and if `stop` returned `true`; it is
+/// asked between the blocks of the pairing and between the parts.
+pub fn convex_triangulation(
+    points: &Matrix,
+    facets: &[Facet],
+    simplices: &[u32],
+    levels: &[Vec<i64>],
+    stop: &mut dyn FnMut() -> bool,
+) -> Result<Option<Vec<Integer>>, FrontError> {
+    if levels.is_empty() || levels.iter().any(|l| l.len() != points.rows()) {
+        return Err(FrontError::Shape);
+    }
+    let Some(paired) = paired(points, simplices, Some(levels), stop)? else {
+        return Ok(None);
+    };
+    if stop() || !covers(points, facets, simplices, &paired)? || stop() {
+        return Ok(None);
+    }
+    convex(levels, points.rows(), &paired)
+}
+
 /// The rest of [`regular_heights`] for paired simplices: `sum_l h_l M^(L-1-l)`
 /// for an `M` larger than every sum of the lower-level heights of an apex
 /// above the neighbouring simplex.

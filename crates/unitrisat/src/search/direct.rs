@@ -7,7 +7,9 @@
 //! - [`heights`] changes heights until they induce a quadratic triangulation,
 //!   which it certifies exactly. It finds most triangulations within
 //!   milliseconds, but never shows that there is none. Two sessions with
-//!   different start heights alternate.
+//!   different start heights alternate: from the squared norm, which is best
+//!   for most small point sets, and from forms in the facet normals, which
+//!   solve smooth polytopes with thousands of points.
 //! - [`fibre`] is a SAT search over the edges, for small point sets. It is
 //!   complete: its [`fibre::Answer::None`] holds for all triangulations.
 //!   Solvers with different clauses alternate: without symmetry breaking they
@@ -168,7 +170,7 @@ impl<'g> Direct<'g> {
         let mut direct = Self {
             geometry,
             regular,
-            heights: [heights::Start::Norm, heights::Start::Forms].map(session),
+            heights: [heights::Start::Norm, heights::Start::Facets].map(session),
             arms: None,
             ladder: large,
         };

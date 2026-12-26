@@ -11,6 +11,11 @@
 //! the candidates came from; the formula of a single triangulation is solved
 //! by propagation.
 //!
+//! If the fronts fail, a search that asked for it ([`Ladder::rescue`]) tries
+//! the height search for a quadratic triangulation ([`heights`]) before the
+//! sets that list simplices: for smooth polytopes with many points these need
+//! far more time and memory. Its result is a candidate set like a front.
+//!
 //! A new source of candidates is a new [`Rung`]: list them in
 //! [`Ladder::climb`] and say there which rung follows.
 //!
@@ -19,7 +24,7 @@
 use crate::{error::Inner, geometry::Geometry};
 use rug::Integer;
 use unitrisat_core::{
-    front,
+    front, heights,
     lattice::{self, Near, NearError, NearSimplices, Restriction},
 };
 
@@ -28,6 +33,8 @@ use unitrisat_core::{
 enum Rung {
     /// A regular unimodular triangulation, with this many attempts left.
     Front { attempts: usize },
+    /// A quadratic triangulation from the height search.
+    Heights,
     /// The unimodular simplices with edges among this many shortest ones;
     /// repeated with more edges until these are all edges.
     Near { edges: usize },
@@ -57,6 +64,8 @@ pub(super) struct Ladder {
     listed: Option<NearSimplices>,
     /// State of the random choices of the fronts.
     random: u64,
+    /// Whether [`Rung::Heights`] follows the fronts.
+    rescue: bool,
 }
 
 /// Inputs with at most this many sets of `dimension + 1` points start with the
@@ -76,6 +85,20 @@ const LARGE: usize = 200;
 /// than half of them, while the other candidate sets cost seconds and
 /// gigabytes, so it pays to try again.
 const RESTARTS: usize = 7;
+
+/// Rays of the height search after the fronts. It never shows that there is
+/// no triangulation, so it must end; the number is not tuned.
+const RESCUE_RAYS: u64 = 50_000;
+
+/// The least number of lattice points for the height search after the
+/// fronts. The candidate sets of fewer points are small.
+const RESCUE_FROM: usize = 100;
+
+/// The least dimension for the height search after the fronts. It solved
+/// smooth polytopes of dimension 5 and 6 whose candidate sets need minutes or
+/// too much memory; where it fails it costs time (2.3 s on one polytope of
+/// dimension 3 whose candidate sets take 3.4 s).
+const RESCUE_DIMENSION: usize = 5;
 
 /// Simplices of one front at most. Fronts end at their first defect, so only
 /// triangulations with more simplices are given up.
@@ -133,7 +156,16 @@ impl Ladder {
             edges: points.saturating_mul(FIRST_DEGREE).div_ceil(2),
             listed: None,
             random: 0,
+            rescue: false,
         }
+    }
+
+    /// After the fronts, the height search is tried before simplices are
+    /// listed. For searches that are content with any unimodular or any
+    /// regular unimodular triangulation, and do not run the height search
+    /// themselves.
+    pub(super) fn rescue(&mut self) {
+        self.rescue = true;
     }
 
     /// The next candidates for `geometry`, or `None` if `interrupted`
@@ -151,7 +183,11 @@ impl Ladder {
             match self.rung {
                 Rung::Front { attempts } => {
                     let Some(left) = attempts.checked_sub(1) else {
-                        self.rung = Rung::Near { edges: self.edges };
+                        self.rung = if self.rescue {
+                            Rung::Heights
+                        } else {
+                            Rung::Near { edges: self.edges }
+                        };
                         continue;
                     };
                     let found = self.front(geometry, interrupted);
@@ -165,6 +201,16 @@ impl Ladder {
                     // Every failure only means that this rung has no
                     // candidates; the later ones do not depend on it.
                     if let Ok(Some(found)) = found {
+                        return Ok(Some(found));
+                    }
+                }
+                Rung::Heights => {
+                    let found = quadratic(geometry, interrupted);
+                    if interrupted() {
+                        return Ok(None);
+                    }
+                    self.rung = Rung::Near { edges: self.edges };
+                    if let Some(found) = found {
                         return Ok(Some(found));
                     }
                 }
@@ -261,6 +307,22 @@ impl Ladder {
             }
         }))
     }
+}
+
+/// A quadratic triangulation from the height search, within [`RESCUE_RAYS`].
+/// It is regular and unimodular, and its heights prove that.
+fn quadratic(geometry: &Geometry, interrupted: &(dyn Fn() -> bool + Sync)) -> Option<Candidates> {
+    let (points, facets) = (geometry.projected_points(), geometry.hull_facets());
+    if points.rows() < RESCUE_FROM || points.columns() < RESCUE_DIMENSION {
+        return None;
+    }
+    let mut session = heights::Session::new(points, facets, heights::Start::Facets, 1);
+    let found = session.advance(RESCUE_RAYS, &mut || interrupted())?;
+    Some(Candidates {
+        labels: found.simplices,
+        complete: false,
+        heights: Some(found.heights),
+    })
 }
 
 /// Why an attempt of [`Rung::Front`] cannot be made for this input.
@@ -447,6 +509,51 @@ mod tests {
         assert!(ladder.listed.is_some());
         let next = ladder.climb(&geometry, &|| false).unwrap().unwrap();
         assert!(ladder.listed.is_none() && next.heights.is_none());
+    }
+
+    #[test]
+    fn the_height_search_follows_failed_fronts_if_asked_for() {
+        // 126 points in dimension 5; the alcoved triangulation is quadratic.
+        let points = |vertices: &Matrix| {
+            Geometry::without_candidates::<false>(
+                vertices,
+                Simplices::Unimodular,
+                &|| false,
+                &mut |_| {},
+            )
+            .unwrap()
+            .unwrap()
+        };
+        let large = points(&families::scaled_simplex(5, 4).unwrap());
+        let mut ladder = near_only(&large);
+        ladder.rescue();
+        let found = ladder.climb(&large, &|| false).unwrap().unwrap();
+        assert_eq!(
+            ladder.rung,
+            Rung::Near {
+                edges: ladder.edges
+            }
+        );
+        assert!(found.heights.is_some() && !found.complete);
+        assert_eq!(found.labels.len(), 1024 * 6);
+        // An interruption leaves the rung for the next call.
+        let mut ladder = near_only(&large);
+        ladder.rescue();
+        assert!(ladder.climb(&large, &|| true).unwrap().is_none());
+        // Not unless asked for, not for few points (56) and not in a low
+        // dimension (105 points in the plane).
+        let few = points(&families::scaled_simplex(5, 3).unwrap());
+        let flat = geometry(&families::scaled_simplex(2, 13).unwrap());
+        assert!(quadratic(&few, &|| false).is_none());
+        assert!(quadratic(&flat, &|| false).is_none());
+        for rescue in [false, true] {
+            let mut ladder = near_only(&flat);
+            if rescue {
+                ladder.rescue();
+            }
+            let found = ladder.climb(&flat, &|| false).unwrap().unwrap();
+            assert!(found.heights.is_none());
+        }
     }
 
     #[test]

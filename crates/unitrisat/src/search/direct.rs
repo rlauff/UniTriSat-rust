@@ -126,6 +126,18 @@ pub(super) fn applies(settings: &Settings) -> bool {
         && settings.max_regularity_tests.is_none()
 }
 
+/// Whether a search with these settings is content with any unimodular or
+/// any regular unimodular triangulation, so that the ladder may offer it a
+/// quadratic one from [`heights`] after its fronts failed.
+pub(super) fn rescues(settings: &Settings) -> bool {
+    settings.mode == Mode::Auto
+        && settings.goal == Goal::First
+        && settings.simplices == Simplices::Unimodular
+        && !(settings.checks_flag() || settings.restricts_to_flag())
+        && settings.max_solutions.is_none()
+        && settings.max_regularity_tests.is_none()
+}
+
 /// The limits of the whole search.
 #[derive(Clone, Copy)]
 pub(super) struct Bounds<'s> {

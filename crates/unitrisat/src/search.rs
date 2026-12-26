@@ -1036,6 +1036,9 @@ impl Job<'_, '_> {
         // The direct searches need the geometry while its candidates change.
         // A visitor of all candidates would miss those of a refutation.
         let direct = direct::applies(&self.settings) && !self.visitor.is_some_and(|v| v.all);
+        if direct::rescues(&self.settings) {
+            ladder.rescue();
+        }
         let base = direct.then(|| geometry.clone());
         let mut direct = base
             .as_ref()

@@ -547,3 +547,16 @@ separate program that shares no code with the library rebuilt the triangulation
 from the heights of the report and confirmed that it is unimodular, regular and
 flag; of four more of the larger ones, three ran out of memory (12 GB) and one
 had no answer in 900 s.
+
+A search for the first unimodular or regular unimodular triangulation tries
+this height search once, with at most 50,000 changes, if it could not build a
+regular triangulation directly, in dimension 5 or more and from 100 lattice
+points. On seven smooth polytopes of dimension 5 and 6 (182 to 2941 lattice
+points, three copies each, limit 300 s) on which the direct construction
+fails, 15 of 21 runs without options and 15 of 21 with `--regular` had an
+answer, instead of 9 and 7 of 21; the other runs of both builds ended at the
+limit or without memory. In dimension 3 the attempt cost 2.3 s on a polytope
+whose candidate sets take 3.4 s, without finding anything, hence the limit to
+dimension 5. Where neither helps, the search ends later: an 8-dimensional
+input on which every direct construction failed ran to the limit of 300 s
+instead of running out of memory after 63 s.

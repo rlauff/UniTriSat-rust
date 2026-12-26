@@ -64,7 +64,10 @@ git; binary `unitrisat`). This is a Rust port of the Julia package
   reflexive polytopes of dimension 5 and 6 with thousands of lattice points;
   the limit of the height search is now 5000 lattice points
   (`heights::MOST_POINTS`), was 500, and flag checks take up to 5120 points
-  (`flag::MAX_POINTS`), was 1024.
+  (`flag::MAX_POINTS`), was 1024. First-solution searches without any flag
+  option try it once, in dimension 5 or more and for 100 lattice points or
+  more, if no regular triangulation could be built directly, before they list
+  simplices.
 - `Report::heights`: integer heights that induce a triangulation built
   directly, which prove that it is regular.
 - Timeouts and stop requests also end the listing of lattice points (thin

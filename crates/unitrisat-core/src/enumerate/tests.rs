@@ -97,7 +97,13 @@ fn kissat_rejects_enumeration_and_filters_before_work() {
     };
     for result in [
         serial(&p.cnf, &first, &Filter),
-        parallel_split(&p.cnf, p.central.simplices(), &first, &Filter),
+        split(
+            rayon::current_num_threads(),
+            &p.cnf,
+            p.central.simplices(),
+            &first,
+            &Filter,
+        ),
     ] {
         assert!(matches!(
             result,
@@ -118,7 +124,13 @@ fn kissat_serial_and_split_find_a_first_triangulation() {
     };
     for result in [
         serial(&p.cnf, &options, &AnyTriangulation),
-        parallel_split(&p.cnf, p.central.simplices(), &options, &AnyTriangulation),
+        split(
+            rayon::current_num_threads(),
+            &p.cnf,
+            p.central.simplices(),
+            &options,
+            &AnyTriangulation,
+        ),
     ] {
         let result = result.unwrap();
         assert_eq!(result.outcome, Outcome::Found);
@@ -165,9 +177,21 @@ fn run<C: Classify>(
     let streamed = Compact::new(count, &p.faces, Cow::Borrowed(&p.central)).unwrap();
     match mode {
         Mode::Serial => serial(&p.cnf, options, classify),
-        Mode::Split => parallel_split(&p.cnf, central, options, classify),
+        Mode::Split => split(
+            rayon::current_num_threads(),
+            &p.cnf,
+            central,
+            options,
+            classify,
+        ),
         Mode::StreamedSerial => serial(&streamed, options, classify),
-        Mode::StreamedSplit => parallel_split(&streamed, central, options, classify),
+        Mode::StreamedSplit => split(
+            rayon::current_num_threads(),
+            &streamed,
+            central,
+            options,
+            classify,
+        ),
     }
 }
 
@@ -428,7 +452,13 @@ fn a_failing_hook_ends_the_search_with_its_error() {
 fn inputs_of_other_simplices_are_rejected() {
     let (_, square, _) = polytopes().swap_remove(0);
     let options = all(Backend::PicoSat);
-    let result = parallel_split(&square.cnf, &[99], &options, &AnyTriangulation);
+    let result = split(
+        rayon::current_num_threads(),
+        &square.cnf,
+        &[99],
+        &options,
+        &AnyTriangulation,
+    );
     let variables = square.cnf.simplex_variables();
     assert!(matches!(result, Err(EnumerateError::Mismatch(v)) if v == variables));
 }
@@ -444,7 +474,13 @@ fn no_simplices_means_no_triangulation() {
         let options = all(backend);
         for result in [
             serial(&full, &options, &AnyTriangulation),
-            parallel_split(&full, center.simplices(), &options, &AnyTriangulation),
+            split(
+                rayon::current_num_threads(),
+                &full,
+                center.simplices(),
+                &options,
+                &AnyTriangulation,
+            ),
         ] {
             let result = result.unwrap();
             assert_eq!((result.outcome, result.found), (Outcome::Complete, 0));
@@ -473,7 +509,13 @@ fn flag_sat_all_enumeration_modes_match_independent_classification() {
                 let expected = serial(&p.cnf, &options, &flag).unwrap();
                 for actual in [
                     serial(&full, &options, &AnyTriangulation),
-                    parallel_split(&full, p.central.simplices(), &options, &AnyTriangulation),
+                    split(
+                        rayon::current_num_threads(),
+                        &full,
+                        p.central.simplices(),
+                        &options,
+                        &AnyTriangulation,
+                    ),
                 ] {
                     let actual = actual.unwrap();
                     assert_eq!(actual.outcome, Outcome::Complete);
@@ -491,7 +533,8 @@ fn flag_sat_all_enumeration_modes_match_independent_classification() {
             }
             // An auxiliary index must never be accepted as a central simplex.
             assert!(matches!(
-                parallel_split(
+                split(
+                    rayon::current_num_threads(),
                     &full,
                     &[full.simplex_variables()],
                     &all(Backend::PicoSat),
@@ -515,7 +558,13 @@ fn flag_sat_kissat_first_static_search_projects_auxiliary_variables() {
     let checker = crate::flag::Flag::new(&p.labels, 4, p.points.rows()).unwrap();
     for actual in [
         serial(&full, &options, &AnyTriangulation),
-        parallel_split(&full, p.central.simplices(), &options, &AnyTriangulation),
+        split(
+            rayon::current_num_threads(),
+            &full,
+            p.central.simplices(),
+            &options,
+            &AnyTriangulation,
+        ),
     ] {
         let actual = actual.unwrap();
         assert_eq!(actual.outcome, Outcome::Found);
@@ -568,7 +617,13 @@ fn regular_learn_rejects_invalid_classifier_conflicts() {
         for backend in BACKENDS {
             for actual in [
                 serial(&cnf, &all(backend), &Bad(answer.clone())),
-                parallel_split(&cnf, &[0], &all(backend), &Bad(answer.clone())),
+                split(
+                    rayon::current_num_threads(),
+                    &cnf,
+                    &[0],
+                    &all(backend),
+                    &Bad(answer.clone()),
+                ),
             ] {
                 assert!(matches!(actual, Err(EnumerateError::InvalidConflict)));
             }
@@ -652,7 +707,13 @@ fn cancellation_stops_kissat_first_searches() {
     };
     for result in [
         serial(&p.cnf, &options, &AnyTriangulation),
-        parallel_split(&p.cnf, p.central.simplices(), &options, &AnyTriangulation),
+        split(
+            rayon::current_num_threads(),
+            &p.cnf,
+            p.central.simplices(),
+            &options,
+            &AnyTriangulation,
+        ),
     ] {
         let result = result.unwrap();
         assert_eq!((result.outcome, result.found), (Outcome::Cancelled, 0));

@@ -1,6 +1,6 @@
 use super::*;
 use crate::cnf::compact;
-use crate::enumerate::{AnyTriangulation, Goal, Keep, Options, Outcome, parallel_split, serial};
+use crate::enumerate::{AnyTriangulation, Goal, Keep, Options, Outcome, serial, split};
 use crate::families::{hypercube, scaled_simplex};
 use crate::flag::Flag;
 use crate::hull::facets;
@@ -198,7 +198,15 @@ fn julia_regular_counts() {
             .build()
             .unwrap();
         let split = pool
-            .install(|| parallel_split(&setup.cnf, &setup.central, &options(Keep::None), &check))
+            .install(|| {
+                split(
+                    rayon::current_num_threads(),
+                    &setup.cnf,
+                    &setup.central,
+                    &options(Keep::None),
+                    &check,
+                )
+            })
             .unwrap();
         assert_eq!(
             (split.outcome, split.found, split.targets),
@@ -551,7 +559,13 @@ fn regular_learn_all_modes_preserve_regular_and_quadratic_target_sets() {
                             ($classifier:expr) => {
                                 match mode {
                                     0 => serial(&full, &opts, $classifier),
-                                    _ => parallel_split(&full, &setup.central, &opts, $classifier),
+                                    _ => split(
+                                        rayon::current_num_threads(),
+                                        &full,
+                                        &setup.central,
+                                        &opts,
+                                        $classifier,
+                                    ),
                                 }
                                 .unwrap()
                             };

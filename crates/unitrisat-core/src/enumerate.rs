@@ -6,9 +6,8 @@
 //! until the formula is unsatisfiable or the search ends early:
 //! - [`serial`]: one solver on the formula (Julia's `solve_picosat` and
 //!   `solve_cadical_standard`);
-//! - [`parallel_split`]: the central simplices
-//!   ([`crate::lattice::central`]) are dealt round-robin into one group per
-//!   thread, at most one group per central simplex, and each group's solver
+//! - [`split`]: the central simplices ([`crate::lattice::central`]) are dealt
+//!   round-robin into groups, and each group's solver
 //!   gets the formula plus the clause "some simplex of this group is used".
 //!   Every triangulation uses exactly one central simplex, so the groups
 //!   split the triangulations into disjoint classes (Julia's
@@ -245,7 +244,7 @@ impl From<bool> for Classification {
 }
 
 /// Decides which triangulations are targets. It runs once per triangulation
-/// found, possibly from several threads at once ([`parallel_split`]), and
+/// found, possibly from several threads at once ([`split`]), and
 /// may keep its own counts.
 pub trait Classify: Sync {
     /// Failure of the check; it ends the search.
@@ -349,31 +348,15 @@ pub fn serial<C: Classify>(
     search.finish(vec![kept])
 }
 
-/// All triangulations of `cnf` (a formula as for [`serial`]), split by the `central` simplices ([`crate::lattice::Central::simplices`]
-/// of the same simplices) into one group per thread of the current rayon pool;
-/// see [`split_into`].
-pub fn parallel_split<C: Classify>(
-    cnf: &impl Clauses,
-    central: &[u32],
-    options: &Options,
-    classify: &C,
-) -> EnumResult<Enumeration, C> {
-    split_into(
-        rayon::current_num_threads(),
-        cnf,
-        central,
-        options,
-        classify,
-    )
-}
-
-/// [`parallel_split`] into at most `groups` groups.
+/// All triangulations of `cnf` (a formula as for [`serial`]), split by the
+/// `central` simplices ([`crate::lattice::Central::simplices`]) into at most
+/// `groups` groups.
 ///
 /// With `G` groups, group `g` gets the central simplices `g, g + G, ...` and
-/// one solver, which holds the whole formula. `G` is the smaller of `groups`
-/// and the number of central simplices. With no central simplex this is
-/// [`serial`].
-pub fn split_into<C: Classify>(
+/// one solver, which holds the whole formula, on a thread of the current rayon
+/// pool. `G` is the smaller of `groups` and the number of central simplices.
+/// With no central simplex this is [`serial`].
+pub fn split<C: Classify>(
     groups: usize,
     cnf: &impl Clauses,
     central: &[u32],

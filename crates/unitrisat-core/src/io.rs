@@ -1,12 +1,11 @@
-//! Line reading and TSV row writing shared by the input parser and the result
-//! formats.
+//! Line reading for the input parser.
 //!
 //! Lines are delimited by LF. One terminal LF, and a CR immediately before
 //! it, are removed; every other byte, including a lone CR, is kept. A line,
 //! terminator included, may have at most [`MAX_LINE_BYTES`] bytes and must be
 //! valid UTF-8.
 
-use std::io::{self, BufRead, Read, Write};
+use std::io::{self, BufRead, Read};
 
 /// Largest accepted line, terminator included.
 pub const MAX_LINE_BYTES: usize = 16 << 20;
@@ -149,52 +148,6 @@ impl<R: BufRead> Iterator for Lines<R> {
 }
 
 impl<R: BufRead> std::iter::FusedIterator for Lines<R> {}
-
-/// Failure while writing a TSV row.
-#[derive(Debug, thiserror::Error)]
-pub enum TsvError {
-    /// A row needs at least one field.
-    #[error("TSV row has no fields")]
-    EmptyRow,
-    /// A field contains a tab, CR, LF or NUL, which raw TSV cannot carry.
-    #[error("TSV field {column} contains the forbidden character {character:?}")]
-    InvalidField {
-        /// One-based field number.
-        column: usize,
-        /// The forbidden character.
-        character: char,
-    },
-    /// The writer failed; the row may be partially written.
-    #[error("writing TSV row failed: {0}")]
-    Io(#[from] io::Error),
-}
-
-/// Writes `fields` joined by tabs and terminated by LF. All fields are
-/// checked before anything is written.
-pub fn write_tsv_row<W: Write>(output: &mut W, fields: &[&str]) -> Result<(), TsvError> {
-    if fields.is_empty() {
-        return Err(TsvError::EmptyRow);
-    }
-    for (index, field) in fields.iter().enumerate() {
-        if let Some(character) = field
-            .chars()
-            .find(|c| matches!(c, '\t' | '\r' | '\n' | '\0'))
-        {
-            return Err(TsvError::InvalidField {
-                column: index.saturating_add(1),
-                character,
-            });
-        }
-    }
-    let mut separator: &[u8] = b"";
-    for field in fields {
-        output.write_all(separator)?;
-        output.write_all(field.as_bytes())?;
-        separator = b"\t";
-    }
-    output.write_all(b"\n")?;
-    Ok(())
-}
 
 #[cfg(test)]
 mod tests;

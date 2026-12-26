@@ -202,7 +202,8 @@ fn as_an_enumeration_hook() {
         .unwrap();
     let split = pool
         .install(|| {
-            enumerate::parallel_split(
+            enumerate::split(
+                rayon::current_num_threads(),
                 &cnf,
                 central.simplices(),
                 &Options {

@@ -355,7 +355,15 @@ fn parallel_split_counts_the_same() {
         .build()
         .unwrap();
     let split = pool
-        .install(|| enumerate::parallel_split(&cnf, central.simplices(), &options, &flag))
+        .install(|| {
+            enumerate::split(
+                rayon::current_num_threads(),
+                &cnf,
+                central.simplices(),
+                &options,
+                &flag,
+            )
+        })
         .unwrap();
     assert_eq!((split.found, split.targets), (serial.found, serial.targets));
     assert_eq!(serial.found, 192);

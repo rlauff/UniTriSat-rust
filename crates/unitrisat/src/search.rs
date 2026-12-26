@@ -1608,11 +1608,11 @@ impl<'g> Formula<'g> {
             Self::Compact(formula, None) => enumerate::serial(formula, options, classify),
             Self::Compact(formula, Some(groups)) => {
                 let central = formula.central();
-                enumerate::split_into(groups.get(), formula, central, options, classify)
+                enumerate::split(groups.get(), formula, central, options, classify)
             }
             Self::Stored(cnf, None) => enumerate::serial(cnf, options, classify),
             Self::Stored(cnf, Some(Split { central, groups })) => {
-                enumerate::split_into(groups.get(), cnf, central, options, classify)
+                enumerate::split(groups.get(), cnf, central, options, classify)
             }
         }
     }

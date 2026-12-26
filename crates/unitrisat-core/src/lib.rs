@@ -49,7 +49,6 @@ pub mod lattice;
 pub mod matrix;
 #[cfg(test)]
 mod oracle;
-pub mod output;
 pub mod quadratic;
 pub mod regular;
 pub mod solve;

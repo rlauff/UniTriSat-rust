@@ -171,7 +171,8 @@ impl Case {
                     count,
                 )?;
                 verify_enumeration(
-                    &enumerate::parallel_split(
+                    &enumerate::split(
+                        rayon::current_num_threads(),
                         &formula,
                         central.simplices(),
                         &opt,
@@ -254,7 +255,8 @@ impl Case {
                 );
                 stage!(
                     BenchmarkId::new("enumerate_split", label),
-                    enumerate::parallel_split(
+                    enumerate::split(
+                        rayon::current_num_threads(),
                         black_box(&self.formula),
                         self.central.simplices(),
                         &opt,

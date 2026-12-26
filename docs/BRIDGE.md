@@ -43,7 +43,7 @@ encoding of `--flag-sat` and requires `"flag": true`. Adapters send it only when
 true, so requests without `flag_sat` stay valid for older bridge executables.
 `backend` (from older adapters) is ignored, `solver` is `picosat|cadical|kissat` (Kissat only for
 first-target searches without `regular` or `flag`), `mode` is
-`auto|serial|split|compact` (`incremental`, from older adapters, means
+`auto|split|compact` (`serial` and `incremental`, from older adapters, mean
 `compact`), and `keep` is `none|first|all`. `keep` retains target
 triangulations, independently of whether `find_all` asks for exhaustive search.
 Caps are null for disabled or positive decimal strings; no finite CLI defaults

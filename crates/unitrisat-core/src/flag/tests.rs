@@ -1,9 +1,8 @@
 use super::*;
-use crate::cnf::formula;
+use crate::cnf::compact;
 use crate::enumerate::{self, Goal, Keep, Options, Outcome};
 use crate::families::{cross_polytope, hypercube, scaled_simplex};
 use crate::hull::facets;
-use crate::intersect::intersecting_pairs;
 use crate::lattice::{Restriction, faces, lattice_points, simplices};
 use crate::matrix::Matrix;
 use crate::solve::Backend;
@@ -253,8 +252,8 @@ fn enumerate_with_flag(
     let labels = simplices(&points, restriction).unwrap();
     let width = points.columns() + 1;
     let faces = faces(&points, &hull, &labels).unwrap();
-    let pairs = intersecting_pairs(points.values(), points.columns(), &labels).unwrap();
-    let cnf = formula(labels.len() / width, &pairs, &faces).unwrap();
+    let central = crate::lattice::central(&points, &labels, &faces).unwrap();
+    let cnf = compact(labels.len() / width, &faces, &central).unwrap();
     let flag = Flag::new(&labels, width, points.rows()).unwrap();
     let options = |keep| Options {
         backend: Backend::PicoSat,
@@ -339,9 +338,8 @@ fn parallel_split_counts_the_same() {
     let points = lattice_points(&vertices, &hull).unwrap();
     let labels = simplices(&points, Restriction::Unimodular).unwrap();
     let faces = faces(&points, &hull, &labels).unwrap();
-    let pairs = intersecting_pairs(points.values(), points.columns(), &labels).unwrap();
-    let cnf = formula(labels.len() / 4, &pairs, &faces).unwrap();
     let central = crate::lattice::central(&points, &labels, &faces).unwrap();
+    let cnf = compact(labels.len() / 4, &faces, &central).unwrap();
     let flag = Flag::new(&labels, 4, points.rows()).unwrap();
     let options = Options {
         backend: Backend::Cadical,

@@ -1,6 +1,6 @@
 # unitrisat-core
 
-Exact pipeline stages (lattice points, intersections, CNF, regularity,
+Exact pipeline stages (lattice points, CNF, regularity,
 flagness) behind unitrisat.
 
 > Implementation crate of [unitrisat](https://crates.io/crates/unitrisat). It
@@ -12,7 +12,6 @@ flagness) behind unitrisat.
 
 - Projection to full dimension, convex hulls, lattice points, unimodular or
   nondegenerate simplices and their faces.
-- Exact simplex intersection tests (`i64`, widened to `i128`).
 - The SAT encoding, solver drivers (PicoSAT, CaDiCaL, Kissat) and the
   serial and split enumerations.
 - Exact regularity (cddlib LPs over GMP rationals) and flag checks, symmetry

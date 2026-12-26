@@ -2,18 +2,13 @@
 
 ## Arithmetic
 
-The Rust CPU intersection kernel uses `i64`, widening to `i128` when required.
-Generated dimension-specific coordinate bounds guarantee that all intermediates
-fit the selected type. Inputs exceeding the `i128` bound are rejected with a
-`CoordinateTooLarge` error. This is exact, bounded integer arithmetic, not
-arbitrary precision. The former Julia CPU kernel likewise used bounded `Int64`.
-The five performance comparison inputs fit Rust's `i64` lane; their slowdowns
-are not an arbitrary-precision overhead.
-
-CPU intersections support dimensions 2–10; `--mode=compact` computes none and also takes dimension 1. GMP-backed arbitrary-size integers/rationals
-are used where required in the lattice, determinant fallback and regularity
-pipeline; that does not make every stage accept arbitrarily large inputs.
-Touching simplices count as separated: only overlapping interiors intersect.
+All decisions use exact arithmetic. GMP-backed arbitrary-size integers and
+rationals are used where required in the lattice, determinant fallback and
+regularity pipeline; that does not make every stage accept arbitrarily large
+inputs. Touching simplices count as separated: only overlapping interiors
+exclude each other. Any dimension from 1 on is accepted; versions with the
+older formula were limited to dimensions 2–10 and to coordinates for which
+their intersection tests were exact.
 
 ## Results, caps and ordering
 
@@ -50,8 +45,8 @@ and 2 remain readable with a warning about unavailable historical timing.
 Explicit CLI options override saved values; omitted options inherit them, and
 the merged settings must still form a supported combination.
 
-Ctrl+C saves completed rows and marks active polytopes to restart. Mode, solver
-and intersection-backend changes retain completed results. Query-changing
+Ctrl+C saves completed rows and marks active polytopes to restart. Mode and solver
+changes retain completed results. Query-changing
 overrides also retain them, with persistent warnings that results mix different
 requests; enabling regular/flag filtering warns that this is almost never
 intended. Completed results are not retroactively reclassified. Results whose
@@ -66,7 +61,7 @@ subset, regardless of filename or directory structure.
 ## Kissat compatibility
 
 Kissat 4.0.4 is available through the existing `rustsat-kissat` binding for
-first-solution searches without classification filters. Serial and split modes
+first-solution searches without classification filters. All modes
 are supported, as are independent parallel jobs.
 The static `--flag-sat` encoding is compatible with Kissat first-solution searches.
 Full enumeration, regularity filtering and `--flag` or

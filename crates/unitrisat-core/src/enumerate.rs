@@ -1,7 +1,7 @@
 //! Enumeration of the triangulations: the solving modes of Julia's
 //! `solve.jl`.
 //!
-//! The models of [`crate::cnf::formula`] are the triangulations. Each mode
+//! The models of [`crate::cnf::Compact`] are the triangulations. Each mode
 //! solves, records the model, blocks it ([`Solver::block`]) and solves again
 //! until the formula is unsatisfiable or the search ends early:
 //! - [`serial`]: one solver on the formula (Julia's `solve_picosat` and
@@ -336,8 +336,8 @@ impl<E: std::error::Error + 'static> From<CnfError> for LoadError<E> {
 /// The result type of the searches.
 type EnumResult<T, C> = Result<T, EnumerateError<<C as Classify>::Error>>;
 
-/// All triangulations of `cnf` (the formula of [`crate::cnf::formula`] or
-/// [`crate::cnf::Compact`]) with one solver.
+/// All triangulations of `cnf` ([`crate::cnf::Compact`] or a stored formula)
+/// with one solver.
 pub fn serial<C: Classify>(
     cnf: &impl Clauses,
     options: &Options,

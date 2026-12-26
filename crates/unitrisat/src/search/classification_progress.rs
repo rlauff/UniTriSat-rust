@@ -362,7 +362,7 @@ mod tests {
         let caller = std::thread::current().id();
         let vertices = families::hypercube(3).unwrap();
         let geometry = Geometry::new(&vertices, Simplices::Unimodular).unwrap();
-        for mode in [Mode::Serial, Mode::Split, Mode::Compact] {
+        for mode in [Mode::Split, Mode::Compact] {
             let formula = Formula::new(&geometry, &Settings::default().with_mode(mode)).unwrap();
             for backend in [Backend::PicoSat, Backend::Cadical] {
                 for _ in 0..3 {

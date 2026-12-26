@@ -205,8 +205,6 @@ pub enum OutputFormat {
 pub enum ModeArg {
     /// Compact; with --all, split if there are several threads and enough memory.
     Auto,
-    /// One solver on the full formula.
-    Serial,
     /// The compact formula split by the central simplices over the threads.
     Split,
     /// One solver on a formula linear in the number of simplices.
@@ -217,7 +215,6 @@ impl From<ModeArg> for Mode {
     fn from(mode: ModeArg) -> Self {
         match mode {
             ModeArg::Auto => Self::Auto,
-            ModeArg::Serial => Self::Serial,
             ModeArg::Split => Self::Split,
             ModeArg::Compact => Self::Compact,
         }
@@ -397,6 +394,9 @@ fn whole_number<T: std::str::FromStr<Err = std::num::ParseIntError>>(
 fn removed(option: &str, value: &str) -> Option<&'static str> {
     let option = option.split([' ', '=']).next().unwrap_or(option);
     Some(match (option, value) {
+        ("--mode", "serial") => {
+            "--mode=serial was removed\nit used the older formula with all intersecting pairs of simplices\nhint: leave out --mode, or use --mode=compact for one solver"
+        }
         ("--mode", "incremental") => {
             "--mode=incremental was removed\nit added the intersecting pairs of simplices while solving; the compact formula needs none\nhint: leave out --mode, or use --mode=compact or --mode=split"
         }

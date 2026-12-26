@@ -1,6 +1,6 @@
 [package]
 name = "unitrisat-core"
-description = "Exact pipeline stages (lattice points, intersections, CNF, regularity, flagness) behind unitrisat"
+description = "Exact pipeline stages (lattice points, CNF, regularity, flagness) behind unitrisat"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,7 +11,7 @@ readme = "README.md"
 keywords = ["triangulation", "polytope", "lattice", "sat", "regular"]
 categories = ["mathematics", "science"]
 # benches/ (Criterion benchmark and its fixtures) stays in the repository.
-include = ["build.rs", "src/**", "LICENSE", "README.md"]
+include = ["src/**", "LICENSE", "README.md"]
 
 [package.metadata.docs.rs]
 targets = ["x86_64-unknown-linux-gnu"]

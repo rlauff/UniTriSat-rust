@@ -1,18 +1,18 @@
 use super::*;
-use crate::cnf::{Cnf, compact, formula};
+use crate::cnf::{Cnf, Compact, compact};
 use crate::families::{cross_polytope, hypercube, scaled_simplex};
 use crate::hull::facets;
-use crate::intersect::intersecting_pairs;
-use crate::lattice::{Central, Restriction, central, faces, lattice_points, simplices};
+use crate::lattice::{Central, Faces, Restriction, central, faces, lattice_points, simplices};
 use crate::matrix::Matrix;
-use std::{collections::BTreeSet, sync::atomic::AtomicUsize, time::Duration};
+use crate::oracle::Oracle;
+use std::{borrow::Cow, collections::BTreeSet, sync::atomic::AtomicUsize, time::Duration};
 
 /// A polytope with everything the modes need.
 struct Polytope {
     points: Matrix,
     labels: Vec<u32>,
-    full: Cnf,
-    compact: Cnf,
+    faces: Faces,
+    cnf: Cnf,
     central: Central,
 }
 
@@ -22,11 +22,10 @@ fn polytope(vertices: &Matrix, restriction: Restriction) -> Polytope {
     let labels = simplices(&points, restriction).unwrap();
     let count = labels.len() / (points.columns() + 1);
     let faces = faces(&points, &facets, &labels).unwrap();
-    let pairs = intersecting_pairs(points.values(), points.columns(), &labels).unwrap();
     let central = central(&points, &labels, &faces).unwrap();
     Polytope {
-        full: formula(count, &pairs, &faces).unwrap(),
-        compact: compact(count, &faces, &central).unwrap(),
+        cnf: compact(count, &faces, &central).unwrap(),
+        faces,
         points,
         labels,
         central,
@@ -87,7 +86,7 @@ fn kissat_rejects_enumeration_and_filters_before_work() {
     let p = polytope(&hypercube(2).unwrap(), Restriction::Unimodular);
     let all = all(Backend::Kissat);
     assert!(matches!(
-        serial(&p.full, &all, &AnyTriangulation),
+        serial(&p.cnf, &all, &AnyTriangulation),
         Err(EnumerateError::Solve(SolveError::KissatUnsupported(
             "enumerating all models"
         )))
@@ -97,8 +96,8 @@ fn kissat_rejects_enumeration_and_filters_before_work() {
         ..all
     };
     for result in [
-        serial(&p.full, &first, &Filter),
-        parallel_split(&p.full, p.central.simplices(), &first, &Filter),
+        serial(&p.cnf, &first, &Filter),
+        parallel_split(&p.cnf, p.central.simplices(), &first, &Filter),
     ] {
         assert!(matches!(
             result,
@@ -118,8 +117,8 @@ fn kissat_serial_and_split_find_a_first_triangulation() {
         ..all(Backend::Kissat)
     };
     for result in [
-        serial(&p.full, &options, &AnyTriangulation),
-        parallel_split(&p.full, p.central.simplices(), &options, &AnyTriangulation),
+        serial(&p.cnf, &options, &AnyTriangulation),
+        parallel_split(&p.cnf, p.central.simplices(), &options, &AnyTriangulation),
     ] {
         let result = result.unwrap();
         assert_eq!(result.outcome, Outcome::Found);
@@ -128,14 +127,21 @@ fn kissat_serial_and_split_find_a_first_triangulation() {
     }
 }
 
+/// One solver or a split, on the stored formula or generated for each solver.
 #[derive(Clone, Copy, Debug)]
 enum Mode {
     Serial,
-    ParallelSplit,
-    Compact,
+    Split,
+    StreamedSerial,
+    StreamedSplit,
 }
 
-const MODES: [Mode; 3] = [Mode::Serial, Mode::ParallelSplit, Mode::Compact];
+const MODES: [Mode; 4] = [
+    Mode::Serial,
+    Mode::Split,
+    Mode::StreamedSerial,
+    Mode::StreamedSplit,
+];
 
 fn all(backend: Backend) -> Options {
     Options {
@@ -154,10 +160,14 @@ fn run<C: Classify>(
     options: &Options,
     classify: &C,
 ) -> EnumResult<Enumeration, C> {
+    let central = p.central.simplices();
+    let count = p.labels.len() / (p.points.columns() + 1);
+    let streamed = Compact::new(count, &p.faces, Cow::Borrowed(&p.central)).unwrap();
     match mode {
-        Mode::Serial => serial(&p.full, options, classify),
-        Mode::ParallelSplit => parallel_split(&p.full, p.central.simplices(), options, classify),
-        Mode::Compact => serial(&p.compact, options, classify),
+        Mode::Serial => serial(&p.cnf, options, classify),
+        Mode::Split => parallel_split(&p.cnf, central, options, classify),
+        Mode::StreamedSerial => serial(&streamed, options, classify),
+        Mode::StreamedSplit => parallel_split(&streamed, central, options, classify),
     }
 }
 
@@ -182,11 +192,16 @@ fn each_run(check: impl Fn(Mode, Backend, usize) + Sync) {
 #[test]
 fn every_mode_backend_and_thread_count_finds_the_same_triangulations() {
     for (name, p, count) in polytopes() {
-        let reference = serial(&p.full, &all(Backend::PicoSat), &AnyTriangulation).unwrap();
+        let reference = serial(&p.cnf, &all(Backend::PicoSat), &AnyTriangulation).unwrap();
         assert_eq!(reference.outcome, Outcome::Complete);
         assert_eq!(reference.found, count, "{name}");
         let list = &reference.triangulations;
         assert_eq!(list.len() as u64, count);
+        let unimodular = !name.ends_with("nondegenerate");
+        let mut expected =
+            Oracle::new(p.points.values(), p.points.columns()).indexed(&p.labels, unimodular);
+        expected.sort();
+        assert_eq!(list, &expected, "{name}");
         assert!(list.windows(2).all(|w| w[0] < w[1]), "{name}: not sorted");
         for t in list {
             assert!(t.windows(2).all(|w| w[0] < w[1]));
@@ -257,7 +272,7 @@ impl Classify for Nothing {
 #[test]
 fn the_hook_selects_targets_and_the_first_goal_stops_at_one() {
     let (_, p, count) = polytopes().swap_remove(2);
-    let reference = serial(&p.full, &all(Backend::PicoSat), &AnyTriangulation).unwrap();
+    let reference = serial(&p.cnf, &all(Backend::PicoSat), &AnyTriangulation).unwrap();
     let expected: Vec<Vec<u32>> = reference
         .triangulations
         .iter()
@@ -285,7 +300,7 @@ fn the_hook_selects_targets_and_the_first_goal_stops_at_one() {
         let result = run(&p, mode, &first, &hook).unwrap();
         assert_eq!(result.outcome, Outcome::Found, "{context}");
         assert!(result.targets >= 1 && result.found >= result.targets);
-        if threads == 1 || !matches!(mode, Mode::ParallelSplit) {
+        if threads == 1 || !matches!(mode, Mode::Split | Mode::StreamedSplit) {
             assert_eq!(result.targets, 1, "{context}");
         }
         assert_eq!(result.triangulations.len(), 1);
@@ -413,8 +428,8 @@ fn a_failing_hook_ends_the_search_with_its_error() {
 fn inputs_of_other_simplices_are_rejected() {
     let (_, square, _) = polytopes().swap_remove(0);
     let options = all(Backend::PicoSat);
-    let result = parallel_split(&square.full, &[99], &options, &AnyTriangulation);
-    let variables = square.full.variables();
+    let result = parallel_split(&square.cnf, &[99], &options, &AnyTriangulation);
+    let variables = square.cnf.simplex_variables();
     assert!(matches!(result, Err(EnumerateError::Mismatch(v)) if v == variables));
 }
 
@@ -424,7 +439,7 @@ fn no_simplices_means_no_triangulation() {
     let facets = facets(&square).unwrap();
     let faces = faces(&square, &facets, &[]).unwrap();
     let center = central(&square, &[], &faces).unwrap();
-    let full = formula(0, &[], &faces).unwrap();
+    let full = compact(0, &faces, &center).unwrap();
     for backend in BACKENDS {
         let options = all(backend);
         for result in [
@@ -451,11 +466,11 @@ fn flag_sat_all_enumeration_modes_match_independent_classification() {
                 crate::cnf::with_flag(base, &p.labels, p.points.columns() + 1, p.points.rows())
                     .unwrap()
             };
-            let full = encode(p.full.clone());
+            let full = encode(p.cnf.clone());
             assert!(full.variables() > full.simplex_variables());
             for backend in BACKENDS {
                 let options = all(backend);
-                let expected = serial(&p.full, &options, &flag).unwrap();
+                let expected = serial(&p.cnf, &options, &flag).unwrap();
                 for actual in [
                     serial(&full, &options, &AnyTriangulation),
                     parallel_split(&full, p.central.simplices(), &options, &AnyTriangulation),
@@ -492,7 +507,7 @@ fn flag_sat_all_enumeration_modes_match_independent_classification() {
 #[test]
 fn flag_sat_kissat_first_static_search_projects_auxiliary_variables() {
     let p = polytope(&hypercube(3).unwrap(), Restriction::Unimodular);
-    let full = crate::cnf::with_flag(p.full, &p.labels, 4, p.points.rows()).unwrap();
+    let full = crate::cnf::with_flag(p.cnf, &p.labels, 4, p.points.rows()).unwrap();
     let options = Options {
         goal: Goal::First,
         ..all(Backend::Kissat)
@@ -636,8 +651,8 @@ fn cancellation_stops_kissat_first_searches() {
         ..all(Backend::Kissat)
     };
     for result in [
-        serial(&p.full, &options, &AnyTriangulation),
-        parallel_split(&p.full, p.central.simplices(), &options, &AnyTriangulation),
+        serial(&p.cnf, &options, &AnyTriangulation),
+        parallel_split(&p.cnf, p.central.simplices(), &options, &AnyTriangulation),
     ] {
         let result = result.unwrap();
         assert_eq!((result.outcome, result.found), (Outcome::Cancelled, 0));
@@ -726,7 +741,7 @@ fn only_a_cap_lets_a_running_classification_finish() {
         deadline: None,
         cancel: Some(Arc::new(Cancel::new())),
     };
-    let first = serial(&p.full, &options, &regular).unwrap();
+    let first = serial(&p.cnf, &options, &regular).unwrap();
     let model: Vec<u32> = first.triangulations[0].iter().map(|s| s + 1).collect();
     let record = |end: &dyn Fn(&Search<'_, crate::regular::Regularity<'_>>)| {
         let search = Search::new(&options, &regular);

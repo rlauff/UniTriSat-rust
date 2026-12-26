@@ -94,7 +94,7 @@ use std::sync::{
 };
 use unitrisat_core::families;
 
-const MODES: [Mode; 3] = [Mode::Serial, Mode::Split, Mode::Compact];
+const MODES: [Mode; 2] = [Mode::Split, Mode::Compact];
 
 fn all() -> Settings {
     Settings::default().with_goal(Goal::All)
@@ -725,7 +725,7 @@ fn short_first_keeps_existence_with_every_constraint() {
             plain.with_regular(true).with_flag_carrier(true),
             plain.with_flag_sat(true).with_break_symmetries(true),
         ] {
-            for mode in [Mode::Serial, Mode::Compact] {
+            for mode in [Mode::Split, Mode::Compact] {
                 let settings = settings.with_mode(mode);
                 let expected = Search::new(&vertices, &settings).run().unwrap();
                 let short = settings.with_short_first(Some(true));
@@ -848,7 +848,7 @@ fn default_searches_with_fronts_agree_with_complete_ones() {
             plain.with_regular(true).with_regular_learn(true),
             plain.with_break_symmetries(true),
         ] {
-            let expected = Search::new(&vertices, &settings.with_mode(Mode::Serial))
+            let expected = Search::new(&vertices, &settings.with_mode(Mode::Compact))
                 .run()
                 .unwrap();
             let visited = AtomicUsize::new(0);

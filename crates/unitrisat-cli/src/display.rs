@@ -1,7 +1,7 @@
 //! Human-readable run output, updated only at coarse computation boundaries.
 
 use crate::cli::{Tally, hms};
-use crate::job::{Mode, Progress, Row, Settings, StageTimes, Status};
+use crate::job::{Progress, Row, Settings, StageTimes, Status};
 use std::{
     fmt::Write as _,
     io::{self, Write},
@@ -241,14 +241,7 @@ impl Reporter {
                 .into(),
             ),
             ("Solver:", solver.into()),
-            (
-                "Split Solving:",
-                (s.effective_mode() == Mode::Split).to_string(),
-            ),
-            (
-                "Compact formula:",
-                (s.effective_mode() == Mode::Compact).to_string(),
-            ),
+            ("Mode:", s.mode.as_str().into()),
             (
                 "Small candidate sets first:",
                 s.effective_short_first().to_string(),

@@ -67,7 +67,7 @@ fn applies_only_where_the_targets_are_the_same() {
         quadratic().with_goal(Goal::All),
         quadratic().with_simplices(Simplices::Nondegenerate),
         quadratic().with_mode(Mode::Compact),
-        quadratic().with_mode(Mode::Serial),
+        quadratic().with_mode(Mode::Split),
         quadratic().with_max_solutions(one),
         quadratic().with_max_regularity_tests(one),
     ] {

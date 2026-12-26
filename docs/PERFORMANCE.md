@@ -1,16 +1,20 @@
 # Performance
 
-Measured on Linux with Rust 1.97.0, Julia 1.10.11 and an NVIDIA GeForce RTX 5060
-Laptop GPU (8GiB, driver 610.57.04, CUDA13.3). Overall CPU runs are roughly **2×
+Measured on Linux with Rust 1.97.0 and Julia 1.10.11. Overall CPU runs are roughly **2×
 faster** on the measured workloads. This is a descriptive estimate, not a
 universal input-by-input guarantee. Compilation, cold startup, warm execution
 and Julia subprocess overhead are distinct costs.
+
+The sections dated before 2026-12-26 measured the older formula with one clause
+per intersecting pair of simplices, which was removed with its serial,
+incremental and GPU parts (git tag `pairwise-formula`). They remain for the
+comparisons that do not depend on it.
 
 ## Kissat comparison (2026-10-21)
 
 Kissat improved the SAT search stage on the two largest completed inputs, but
 geometry dominated their total runtime. PicoSAT remains the default: Kissat
-cannot serve incremental, full-enumeration or regular/flag searches, and smaller
+cannot serve full-enumeration or regular/flag searches, and smaller
 cases showed regressions. No automatic solver-selection policy was added.
 
 The table shows median prepared-formula search times, including solver creation,
@@ -54,7 +58,6 @@ platform profile. Other large computations were stopped; ordinary desktop
 services and a transient package-cache update remained. No concurrent builds or
 benchmarks ran. CPU frequency and temperature were not controlled. Process RSS
 was recorded per whole case, not per solver, and cannot rank solver memory use.
-No GPU or incremental solver comparison was performed.
 
 Big3D's first record exceeded the 20-second pilot preparation limit before any
 solver ran; it has no solver result in this comparison. `OhsugiHibiExample1`
@@ -65,7 +68,7 @@ pilots were not treated as fast successes. Raw observations, spreads, harnesses,
 source identities and reviews are preserved beside the repository in
 `UniTriSat-kissat-benchmarks-2026-10-21`.
 
-## CPU stages and known exceptions
+## CPU stages
 
 Criterion recorded 168 measurements (84 identifiers at 1 and 16 threads,20 samples
 each). All 56 matching historical Julia observations were slower than the upper
@@ -73,54 +76,6 @@ endpoint of Rust's 95% mean interval. Julia's historical observations were not
 jointly sampled confidence bounds, and some stage boundaries differ: Rust's
 face stage also constructs incidence information that Julia builds later.
 These results do not imply every later input or isolated stage is faster.
-
-Fresh repeated measurements identified five CPU intersection exceptions:
-
-| Input | Julia mean ms | Rust mean ms | Rust slower |
-|---|---:|---:|---:|
-| 2D simplex, volume 25, row 1 | 0.798 | 0.938 | 17.4% |
-| 2D polytope, volume 25, row 1 | 0.189 | 0.245 | 29.3% |
-| Known 3D, volume 16, row 2 | 8.856 | 11.088 | 25.2% |
-| Known 3D, volume 29, row 69782 | 8.034 | 10.352 | 28.9% |
-| 3D polytope, volume 36a, row 1 | 1.207 | 1.552 | 28.5% |
-
-These are complete intersection-stage calls, not complete triangulation searches.
-The excess is about 0.055–2.318ms per call. All exact pair sets matched. Both
-languages used bounded fixed-width integer arithmetic; these cases fit Rust's
-i64 lane. Arbitrary precision does not explain the gap.
-
-Measurements used one thread, identical point/simplex order, five actual-case
-warmups and ABBA process order with 15 measured calls per block (30 per side).
-Samples share process/cache state; substantial block drift occurred in some
-cases. Means are recorded without selecting favorable minima. Actual power
-telemetry reported external power, despite the earlier travel/battery expectation.
-
-The applied, independently reviewed 2D witness bypass improves the previous Rust
-baseline by about 1.31–1.52× on those two cases. Serial collection reuse,
-3D witness reduction, cached facet projections, facet endpoint shortcuts and GPU
-buffer reuse were tested and rejected for regressions or insignificant gains.
-The remaining stage exceptions are documented because focused optimization
-found no clean measured solution for them. Correctness and exactness
-were not relaxed. Raw distributions, unsuccessful experiments and review reports
-are preserved in the separate migration evidence bundle described in
-[VALIDATION.md](VALIDATION.md).
-
-## GPU
-
-All timings below include complete preparation, transfers, search, collection
-and sorting. Warm numbers are the minimum of three complete calls; they are
-bounded observations, not universal performance guarantees. Cold calls include
-NVRTC/module setup and the first case's context initialization.
-
-| Workload | Cold GPU seconds | Warm GPU seconds | CPU 16 seconds | CPU / warm GPU |
-|---|---:|---:|---:|---:|
-| 4-cube, unimodular | 0.310160 | 0.062395 | 0.293482 | 4.704× |
-| 5D volume 10 row 1, nondegenerate | 0.013433 | 0.000966 | 0.004620 | 4.781× |
-| 6D volume 11 row 2, nondegenerate | 0.020848 | 0.002402 | 0.020496 | 8.533× |
-
-Each call asserted real CUDA execution and exact CPU/reference pair equality.
-Small jobs can lose to CPU because of startup overhead. GPU-requested incremental
-search uses GPU intersections when supported and exact CPU fallback otherwise.
 
 ## Julia frontend overhead
 

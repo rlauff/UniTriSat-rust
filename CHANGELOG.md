@@ -16,14 +16,14 @@ git; binary `unitrisat`). This is a Rust port of the Julia package
 
 ### Added
 
-- Exact SAT-based search for unimodular triangulations of lattice polytopes in
-  dimensions 2–10, or for triangulations into any full-dimensional simplices
+- Exact SAT-based search for unimodular triangulations of lattice polytopes
+  of any dimension, or for triangulations into any full-dimensional simplices
   (`--simplices=nondegenerate`). First solution by default; `--all`
   enumerates all triangulations of the requested type.
-- `--mode=compact`: a formula linear in the number of simplices, without
-  intersection computation, for finding triangulations of large polytopes.
+- The compact formula, linear in the number of simplices, for finding
+  triangulations of large polytopes (`--mode=compact`: with one solver).
   Without `--mode` (`Mode::Auto`), all searches use it, so the first
-  triangulation returned can differ from that of earlier versions. It also takes polytopes of dimension 1. Runs resumed from a snapshot keep their saved mode.
+  triangulation returned can differ from that of earlier versions. Runs resumed from a snapshot keep their saved mode.
 - `--mode=split` splits the compact formula over the threads of the current
   rayon pool. Without `--mode`, `--all` searches do so by themselves when there
   are several threads, into so many parts that the solvers stay below some
@@ -88,8 +88,7 @@ git; binary `unitrisat`). This is a Rust port of the Julia package
   optional symmetry breaking for first-solution searches
   (`--break-symmetries`).
 - SAT solvers PicoSAT (default), CaDiCaL and Kissat (first-solution searches,
-  not on Windows); serial, split and compact solving modes.
-- Exact bounded-integer intersection kernels (`i64`, widening to `i128`).
+  not on Windows); split and compact solving modes.
 - Command-line tool for text files of polytopes: parallel processing of
   several polytopes (`--parallel`), per-polytope limits (`--max-solutions`,
   `--timeout`, `--max-regularity-tests`) reported as lower bounds, live
@@ -128,8 +127,8 @@ git; binary `unitrisat`). This is a Rust port of the Julia package
     facets (`Geometry::facets`) without solving, and can be shared by
     several searches.
   - `StopToken` stops searches from any thread; it and `Settings::timeout`
-    are checked between the stages that build the formula, during the
-    intersection computation and while solving. `Search::progress` receives
+    are checked between the stages that build the formula, and while
+    solving. `Search::progress` receives
     `Progress` events and live counts.
   - `Settings` with `with_*` setters and vocabulary enums (`Goal`,
     `Simplices`, `Solver`, `Mode` and `Outcome`) that
@@ -152,6 +151,14 @@ Breaking changes for code that used the library before this release, as a
 path or git dependency, and for users of the command-line tool of that time.
 The git tag `pairwise-formula` has the last version with the removed parts.
 
+- The formula with one clause per intersecting pair of simplices is gone, and
+  with it `Mode::Serial`, `--mode=serial`, and the stages
+  `low_level::intersect` and `low_level::cnf::formula`. `--all` uses the
+  compact formula, split over the threads when there are several; `--mode=compact`
+  is the search with one solver. Enumeration now also works in dimension 1 and
+  above 10 and with large coordinates. Some tiny polytopes take longer. Saved
+  checkpoints with serial mode resume in compact mode, and
+  `parallel_split_solving=false` in Julia means compact mode.
 - Incremental mode is gone: `Mode::Incremental`, `Progress::Incremental`,
   `KissatConflict::Incremental` and `--mode=incremental`. The compact formula
   has no intersection clauses to add while solving. The tool says so, saved
@@ -194,7 +201,7 @@ The git tag `pairwise-formula` has the last version with the removed parts.
   before that file exists, so an interrupted run can no longer replace the
   JSONL output with its checkpoint.
 - `--timeout` (and a library `StopToken`) now also ends a polytope's search
-  while its intersections and formula are computed, not only while solving.
+  while its formula is computed, not only while solving.
 - Error messages for a missing or malformed input file name the file;
   command-line conflict messages end with a newline.
 - Julia: `triangulate(...; flag_SAT=true, plot=true)` plots polytopes that

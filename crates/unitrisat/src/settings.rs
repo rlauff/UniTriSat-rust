@@ -74,20 +74,17 @@ pub enum Mode {
     /// where counts would depend on the number of threads.
     #[default]
     Auto,
-    /// One solver on the full formula.
-    Serial,
     /// The formula of [`Mode::Compact`], split by which simplex contains a
     /// fixed generic interior point (the central simplices): one solver per
     /// group of central simplices, on the threads of the current rayon pool.
     /// Each solver holds the whole formula.
     Split,
     /// One solver on a formula linear in the number of simplices, with
-    /// auxiliary variables; no intersections are computed.
-    /// [`Solver::Kissat`] is usually the fastest solver for the first
+    /// auxiliary variables. [`Solver::Kissat`] is usually the fastest solver for the first
     /// triangulation of a large polytope.
     Compact,
 }
-vocabulary!(Mode, "mode", [Auto => "auto", Serial => "serial", Split => "split", Compact => "compact"]);
+vocabulary!(Mode, "mode", [Auto => "auto", Split => "split", Compact => "compact"]);
 
 /// A string that names no value of a settings enum or of
 /// [`Outcome`](crate::Outcome).
@@ -584,7 +581,7 @@ mod tests {
         round_trips(Goal::ALL, &["first", "all"]);
         round_trips(Simplices::ALL, &["unimodular", "nondegenerate"]);
         round_trips(Solver::ALL, &["picosat", "cadical", "kissat"]);
-        round_trips(Mode::ALL, &["auto", "serial", "split", "compact"]);
+        round_trips(Mode::ALL, &["auto", "split", "compact"]);
         round_trips(
             crate::Outcome::ALL,
             &["complete", "found", "capped", "timedout", "stopped"],

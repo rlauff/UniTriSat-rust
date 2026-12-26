@@ -63,8 +63,7 @@ pub enum SimplicesError {
 const PARALLEL_THRESHOLD: usize = 32;
 
 /// The full-dimensional simplices spanned by the rows of `points`, as a flat
-/// list of `d + 1` zero-based, increasing point labels per simplex (the input
-/// of [`crate::intersect::intersecting_pairs`]). Simplices are listed in
+/// list of `d + 1` zero-based, increasing point labels per simplex. Simplices are listed in
 /// lexicographic order of their labels, independently of the thread count.
 /// Fewer than `d + 1` points give an empty list.
 pub fn simplices(points: &Matrix, restriction: Restriction) -> Result<Vec<u32>, SimplicesError> {

@@ -1,4 +1,4 @@
-//! Exact pipeline stages (lattice points, intersections, CNF, regularity,
+//! Exact pipeline stages (lattice points, CNF, regularity,
 //! flagness) behind unitrisat.
 //!
 //! Implementation crate of [unitrisat](https://docs.rs/unitrisat): it has no
@@ -44,7 +44,6 @@ pub mod front;
 pub mod heights;
 pub mod hull;
 pub mod input;
-pub mod intersect;
 pub mod io;
 pub mod lattice;
 pub mod matrix;

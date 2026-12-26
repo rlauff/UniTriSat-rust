@@ -24,14 +24,13 @@
 //! is a triangulation; the requested properties are then checked exactly, or
 //! encoded in the formula itself.
 //!
-//! Every decision is exact: simplex intersections use bounded integer
-//! arithmetic (`i64`, widened to `i128`), convex hulls and regularity linear
-//! programs use GMP rationals through cddlib, and no floating-point result
-//! decides an answer.
+//! Every decision is exact: volumes and the sides of facets use integers,
+//! convex hulls and regularity linear programs use GMP rationals through
+//! cddlib, and no floating-point result decides an answer.
 //!
 //! Give the vertices as a [`Matrix`] (one vertex per row, any number of
-//! columns; the vertices may span a lower-dimensional affine subspace, of
-//! dimension 2 to 10), describe the target in [`Settings`], and run a
+//! columns; the vertices may span a lower-dimensional affine subspace),
+//! describe the target in [`Settings`], and run a
 //! [`Search`]. The [`Report`]
 //! says how the search ended ([`Outcome`]) and what it counted ([`Counts`]).
 //!
@@ -172,9 +171,8 @@
 //! | [`Mode`] | How |
 //! |---|---|
 //! | [`Mode::Auto`] (default) | [`Mode::Compact`], with [`Settings::short_first`] for the first unimodular target; with [`Goal::All`] on several threads mostly [`Mode::Split`]. |
-//! | [`Mode::Serial`] | One solver on the full formula. |
 //! | [`Mode::Split`] | The formula of [`Mode::Compact`], split by which simplex contains a fixed generic interior point: one solver per group of these simplices, on the rayon threads. |
-//! | [`Mode::Compact`] | One solver on a formula linear in the number of simplices, with auxiliary variables and no intersection computation. [`Solver::Kissat`] is usually the fastest solver for the first triangulation of a large polytope. |
+//! | [`Mode::Compact`] | One solver on a formula linear in the number of simplices, with auxiliary variables. [`Solver::Kissat`] is usually the fastest solver for the first triangulation of a large polytope. |
 //!
 //! [`Settings::flag_sat`] encodes flagness in the formula,
 //! [`Settings::flag_carrier`] adds carrier constraints and an exact flag

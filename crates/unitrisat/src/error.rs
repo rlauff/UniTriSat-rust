@@ -7,7 +7,6 @@ use unitrisat_core::{
     enumerate::EnumerateError,
     flag::FlagError,
     hull::HullError,
-    intersect::IntersectError,
     lattice::{CentralError, FacesError, NearError, PointsError, ProjectionError, SimplicesError},
     quadratic::QuadraticError,
     regular::RegularError,
@@ -65,11 +64,9 @@ pub enum ErrorKind {
     /// single point, or simplex indices that are not increasing indices of
     /// the geometry's simplices.
     Input,
-    /// The input is valid but outside the supported limits: intersection
-    /// dimension 2 to 10 (not for [`Mode::Compact`](crate::Mode::Compact),
-    /// which computes none and also takes dimension 1), at most 5120 points for flag checks, the solvers'
-    /// variable limits, or coordinates too large for exact machine
-    /// arithmetic.
+    /// The input is valid but outside the supported limits: at most
+    /// 5120 points for flag checks, the solvers' variable limits, or
+    /// coordinates too large for exact machine arithmetic.
     Unsupported,
     /// A native library (a SAT solver or cddlib) or the operating system
     /// failed.
@@ -97,8 +94,6 @@ pub(crate) enum Inner {
     Near(#[from] NearError),
     #[error("faces")]
     Faces(#[from] FacesError),
-    #[error("intersections")]
-    Intersect(#[from] IntersectError),
     #[error("formula")]
     Cnf(#[from] CnfError),
     #[error("symmetry")]
@@ -205,7 +200,6 @@ impl std::error::Error for Error {
             Inner::Simplices(error) => Some(error),
             Inner::Near(error) => Some(error),
             Inner::Faces(error) => Some(error),
-            Inner::Intersect(error) => Some(error),
             Inner::Cnf(error) => Some(error),
             Inner::Symmetry(error) => Some(error),
             Inner::Central(error) => Some(error),
@@ -243,7 +237,6 @@ impl Inner {
             Self::Simplices(SimplicesError::TooManyPoints(_))
             | Self::Near(NearError::Overflow | NearError::TooManyPoints(_)) => Unsupported,
             Self::Faces(FacesError::Overflow | FacesError::TooManyFaces(_)) => Unsupported,
-            Self::Intersect(error) => intersect_kind(error),
             Self::Cnf(error) => cnf_kind(error),
             Self::Symmetry(SymmetryError::TooManySimplices(_)) => Unsupported,
             Self::Regular(error) => regular_kind(error),
@@ -258,16 +251,6 @@ impl Inner {
             Self::Triangulation(_) => Input,
             _ => Internal,
         }
-    }
-}
-
-fn intersect_kind(error: &IntersectError) -> ErrorKind {
-    match error {
-        IntersectError::UnsupportedDimension(_)
-        | IntersectError::CoordinateTooLarge { .. }
-        | IntersectError::TooManySimplices(_) => ErrorKind::Unsupported,
-        IntersectError::ThreadSpawn(_) => ErrorKind::Backend,
-        _ => ErrorKind::Internal,
     }
 }
 
@@ -341,7 +324,7 @@ mod tests {
         );
         assert_eq!(settings.to_string(), "invalid settings");
         assert!(point.settings().is_none());
-        let unsupported = Error::from(Inner::from(IntersectError::UnsupportedDimension(11)));
+        let unsupported = Error::from(Inner::from(HullError::Overflow));
         assert_eq!(unsupported.kind(), ErrorKind::Unsupported);
         let search = Error::from(Inner::from(EnumerateError::<RegularError>::Solve(
             SolveError::Inconclusive,

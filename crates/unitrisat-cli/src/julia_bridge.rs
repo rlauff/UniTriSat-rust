@@ -109,10 +109,9 @@ enum Solver {
 #[serde(rename_all = "snake_case")]
 enum SearchMode {
     Auto,
-    Serial,
     Split,
     // Older adapters ask for modes that the compact formula replaced.
-    #[serde(alias = "incremental")]
+    #[serde(alias = "serial", alias = "incremental")]
     Compact,
 }
 
@@ -190,7 +189,6 @@ impl RequestSettings {
                 })
                 .with_mode(match self.mode {
                     SearchMode::Auto => Mode::Auto,
-                    SearchMode::Serial => Mode::Serial,
                     SearchMode::Split => Mode::Split,
                     SearchMode::Compact => Mode::Compact,
                 })

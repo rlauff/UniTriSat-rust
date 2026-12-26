@@ -182,7 +182,7 @@ fn panicked_any<T>(result: &Result<T, Error>) -> bool {
 fn settings() -> Settings {
     Settings {
         simplices: Simplices::Unimodular,
-        mode: Mode::Serial,
+        mode: Mode::Compact,
         solver: Solver::PicoSat,
         goal: Goal::All,
         regular: false,
@@ -295,7 +295,7 @@ fn julia_cases() -> Vec<Case> {
 #[test]
 fn families_match_julia_in_every_mode() {
     for (name, vertices, restriction, (regular, flag), julia) in julia_cases() {
-        for mode in [Mode::Serial, Mode::Split, Mode::Compact] {
+        for mode in [Mode::Split, Mode::Compact] {
             for backend in [Solver::PicoSat, Solver::Cadical] {
                 let settings = Settings {
                     simplices: restriction,
@@ -357,7 +357,7 @@ fn caps_and_timeouts_are_capped() {
     let cube = families::hypercube(3).unwrap();
     // Julia (serial, UNITRISAT_MAX_SOLUTIONS = 5): 5 triangulations, and
     // chunk_run.jl writes "capped".
-    for mode in [Mode::Serial, Mode::Split, Mode::Compact] {
+    for mode in [Mode::Split, Mode::Compact] {
         let capped = Settings {
             mode,
             max_solutions: NonZeroU64::new(5),
@@ -387,7 +387,7 @@ fn a_polytope_without_simplices_has_no_triangulation() {
     // The Reeve tetrahedron with height 2: four lattice points, normalized
     // volume 2, no unimodular simplex.
     let reeve = Matrix::new(3, vec![0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 2]).unwrap();
-    for mode in [Mode::Serial, Mode::Split, Mode::Compact] {
+    for mode in [Mode::Split, Mode::Compact] {
         let settings = Settings {
             mode,
             regular: true,
@@ -442,7 +442,7 @@ fn panic_messages_are_kept() {
 #[test]
 fn detailed_retention_preserves_count_pipeline_in_every_mode() {
     let square = families::hypercube(2).unwrap();
-    for mode in [Mode::Serial, Mode::Split, Mode::Compact] {
+    for mode in [Mode::Split, Mode::Compact] {
         for backend in [Solver::PicoSat, Solver::Cadical] {
             for (regular, flag) in [(false, false), (true, false), (false, true), (true, true)] {
                 let options = Settings {
@@ -511,7 +511,7 @@ fn detailed_retains_only_target_triangulations_on_cube_three() {
 #[test]
 fn progress_preserves_results_and_reports_stage_order() {
     let square = families::hypercube(2).unwrap();
-    for mode in [Mode::Serial, Mode::Split, Mode::Compact] {
+    for mode in [Mode::Split, Mode::Compact] {
         for backend in [Solver::PicoSat, Solver::Cadical] {
             for (regular, flag) in [(false, false), (true, false), (false, true), (true, true)] {
                 let options = Settings {
@@ -589,7 +589,7 @@ fn progress_disabled_path_never_calls_observer() {
 #[test]
 fn progress_classification_cube_counts_are_exact_in_every_mode() {
     let cube = families::hypercube(3).unwrap();
-    for mode in [Mode::Serial, Mode::Split, Mode::Compact] {
+    for mode in [Mode::Split, Mode::Compact] {
         for backend in [Solver::PicoSat, Solver::Cadical] {
             for (regular, flag) in [(true, false), (false, true), (true, true)] {
                 let options = Settings {
@@ -651,7 +651,7 @@ fn progress_skipped_regularity_tests_never_count_as_negative() {
     }
     let cube = families::hypercube(3).unwrap();
     let geometry = Geometry::new(&cube, Simplices::Unimodular).unwrap();
-    for mode in [Mode::Serial, Mode::Split, Mode::Compact] {
+    for mode in [Mode::Split, Mode::Compact] {
         let formula = Formula::new(&geometry, &Settings::default().with_mode(mode)).unwrap();
         for backend in [Solver::PicoSat, Solver::Cadical] {
             let options = Options {
@@ -729,7 +729,7 @@ fn progress_live_observer_panic_cancels_and_joins_every_mode() {
         .build()
         .unwrap();
     pool.install(|| {
-        for mode in [Mode::Serial, Mode::Split, Mode::Compact] {
+        for mode in [Mode::Split, Mode::Compact] {
             let formula = Formula::new(&geometry, &Settings::default().with_mode(mode)).unwrap();
             for backend in [Solver::PicoSat, Solver::Cadical] {
                 let options = Options {
@@ -782,7 +782,7 @@ fn progress_live_observer_panic_cancels_and_joins_every_mode() {
 #[test]
 fn progress_capped_snapshot_matches_partial_row() {
     let cube = families::hypercube(3).unwrap();
-    for mode in [Mode::Serial, Mode::Split, Mode::Compact] {
+    for mode in [Mode::Split, Mode::Compact] {
         for backend in [Solver::PicoSat, Solver::Cadical] {
             let options = Settings {
                 mode,
@@ -837,7 +837,7 @@ fn progress_failed_or_panicking_classifier_joins_without_false_rejections() {
     }
     let square = families::hypercube(2).unwrap();
     let geometry = Geometry::new(&square, Simplices::Unimodular).unwrap();
-    for mode in [Mode::Serial, Mode::Split, Mode::Compact] {
+    for mode in [Mode::Split, Mode::Compact] {
         let formula = Formula::new(&geometry, &Settings::default().with_mode(mode)).unwrap();
         for backend in [Solver::PicoSat, Solver::Cadical] {
             for panics in [false, true] {
@@ -935,7 +935,7 @@ fn kissat_settings_reject_incompatible_searches_before_geometry() {
 #[test]
 #[cfg(not(windows))]
 fn kissat_first_search_settings_allow_split_and_limits() {
-    for mode in [Mode::Serial, Mode::Split] {
+    for mode in [Mode::Compact, Mode::Split] {
         Settings {
             solver: Solver::Kissat,
             mode,
@@ -953,7 +953,7 @@ fn kissat_first_search_settings_allow_split_and_limits() {
 #[cfg(not(windows))]
 fn kissat_first_search_runs_serial_split_detailed_and_progress() {
     let vertices = Matrix::new(2, vec![0, 0, 1, 0, 0, 1, 1, 1]).unwrap();
-    for mode in [Mode::Serial, Mode::Split] {
+    for mode in [Mode::Compact, Mode::Split] {
         let settings = Settings {
             solver: Solver::Kissat,
             mode,
@@ -995,7 +995,7 @@ fn kissat_unavailable_platform_fails_before_geometry() {
 #[cfg(not(windows))]
 fn kissat_expired_job_timeout_returns_capped_without_a_solution() {
     let vertices = Matrix::new(2, vec![0, 0, 1, 0, 0, 1]).unwrap();
-    for mode in [Mode::Serial, Mode::Split] {
+    for mode in [Mode::Compact, Mode::Split] {
         let settings = Settings {
             solver: Solver::Kissat,
             mode,
@@ -1027,7 +1027,7 @@ fn flag_sat_pipeline_preserves_geometry_counts_and_classifier_independence() {
         )
         .unwrap();
         assert!(expected.row.flag < expected.row.triangulations);
-        for mode in [Mode::Serial, Mode::Split, Mode::Compact] {
+        for mode in [Mode::Split, Mode::Compact] {
             for backend in [Solver::PicoSat, Solver::Cadical] {
                 for (regular, flag) in [(false, false), (false, true), (true, false), (true, true)]
                 {
@@ -1088,7 +1088,7 @@ fn flag_sat_pipeline_preserves_geometry_counts_and_classifier_independence() {
 #[test]
 fn flag_sat_caps_and_timeout_count_only_restricted_models() {
     let vertices = families::hypercube(3).unwrap();
-    for mode in [Mode::Serial, Mode::Split, Mode::Compact] {
+    for mode in [Mode::Split, Mode::Compact] {
         let options = Settings {
             mode,
             flag_sat: true,
@@ -1115,7 +1115,7 @@ fn flag_sat_caps_and_timeout_count_only_restricted_models() {
 #[test]
 fn flag_sat_allows_kissat_without_enabling_the_checker() {
     let vertices = families::hypercube(3).unwrap();
-    for mode in [Mode::Serial, Mode::Split] {
+    for mode in [Mode::Compact, Mode::Split] {
         let options = Settings {
             mode,
             solver: Solver::Kissat,
@@ -1183,7 +1183,7 @@ fn regular_learn_job_modes_and_progress_preserve_targets() {
                 ..settings()
             };
             let expected = run_detailed(1, &vertices, &baseline, Keep::All).unwrap();
-            for mode in [Mode::Serial, Mode::Split, Mode::Compact] {
+            for mode in [Mode::Split, Mode::Compact] {
                 let options = Settings {
                     mode,
                     regular_learn: true,
@@ -1236,7 +1236,7 @@ fn regular_learn_job_modes_and_progress_preserve_targets() {
 #[test]
 fn regular_learn_caps_timeouts_and_observer_cancellation() {
     let vertices = Matrix::new(3, vec![0, 0, 0, 2, 0, 0, 0, 2, 0, 2, 2, 4]).unwrap();
-    for mode in [Mode::Serial, Mode::Split, Mode::Compact] {
+    for mode in [Mode::Split, Mode::Compact] {
         let options = Settings {
             mode,
             regular: true,
@@ -1286,7 +1286,7 @@ fn streamed(vertices: &Matrix, settings: &Settings) -> (Stream, Vec<Vec<Vec<u32>
 #[test]
 fn streaming_hands_over_exactly_the_counted_targets() {
     let cube = families::hypercube(3).unwrap();
-    for mode in [Mode::Serial, Mode::Split, Mode::Compact] {
+    for mode in [Mode::Split, Mode::Compact] {
         for (regular, flag, flag_sat) in [
             (false, false, false),
             (true, false, false),
@@ -1388,7 +1388,7 @@ fn streaming_respects_the_cap_and_reports_input_coordinates() {
 #[test]
 fn a_stopping_sink_stops_the_search_with_lower_bounds() {
     let cube = families::hypercube(3).unwrap();
-    for mode in [Mode::Serial, Mode::Split, Mode::Compact] {
+    for mode in [Mode::Split, Mode::Compact] {
         let settings = Settings { mode, ..settings() };
         let calls = std::sync::atomic::AtomicU64::new(0);
         let sink = |_: Target<'_>| calls.fetch_add(1, Ordering::SeqCst) < 2;
@@ -1435,7 +1435,7 @@ fn symmetry_breaking_preserves_requested_existence_across_modes() {
                         ..settings()
                     };
                     let expected = run_detailed(1, &vertices, &base, Keep::All).unwrap();
-                    for mode in [Mode::Serial, Mode::Split, Mode::Compact] {
+                    for mode in [Mode::Split, Mode::Compact] {
                         let options = Settings {
                             mode,
                             goal: Goal::First,
@@ -1480,7 +1480,7 @@ fn symmetry_breaking_is_bypassed_for_complete_enumeration() {
         .build()
         .unwrap();
     pool.install(|| {
-        for mode in [Mode::Serial, Mode::Split, Mode::Compact] {
+        for mode in [Mode::Split, Mode::Compact] {
             for flag_sat in [false, true] {
                 let base = Settings {
                     mode,
@@ -1522,7 +1522,7 @@ fn symmetry_breaking_supports_solvers_devices_caps_and_progress() {
         if cfg!(windows) && backend == Solver::Kissat {
             continue;
         }
-        for mode in [Mode::Serial, Mode::Split, Mode::Compact] {
+        for mode in [Mode::Split, Mode::Compact] {
             let options = Settings {
                 mode,
                 solver: backend,
@@ -1624,7 +1624,7 @@ fn flag_carrier_preserves_flag_targets_across_modes_solvers_and_combined_encodin
             Keep::All,
         )
         .unwrap();
-        for mode in [Mode::Serial, Mode::Split, Mode::Compact] {
+        for mode in [Mode::Split, Mode::Compact] {
             for backend in [Solver::PicoSat, Solver::Cadical] {
                 for flag_sat in [false, true] {
                     for flag in [false, true] {
@@ -1662,7 +1662,7 @@ fn flag_carrier_rejects_higher_missing_cliques_and_skips_their_regularity_tests(
         .unwrap();
     pool.install(|| {
         let vertices = carrier_tetrahedron();
-        for mode in [Mode::Serial, Mode::Split, Mode::Compact] {
+        for mode in [Mode::Split, Mode::Compact] {
             for backend in [Solver::PicoSat, Solver::Cadical] {
                 for goal in [Goal::First, Goal::All] {
                     for regular in [false, true] {
@@ -1715,7 +1715,7 @@ fn flag_carrier_regular_learning_and_symmetry_preserve_targets() {
         .unwrap();
     pool.install(|| {
         let vertices = families::hypercube(2).unwrap();
-        for mode in [Mode::Serial, Mode::Split, Mode::Compact] {
+        for mode in [Mode::Split, Mode::Compact] {
             for backend in [Solver::PicoSat, Solver::Cadical] {
                 for flag_sat in [false, true] {
                     let options = Settings {
@@ -1752,7 +1752,7 @@ fn flag_carrier_regular_learning_and_symmetry_preserve_targets() {
 #[test]
 fn flag_carrier_caps_timeout_and_cancellation_preserve_rejection_counts() {
     let vertices = carrier_tetrahedron();
-    for mode in [Mode::Serial, Mode::Split, Mode::Compact] {
+    for mode in [Mode::Split, Mode::Compact] {
         for goal in [Goal::First, Goal::All] {
             let options = Settings {
                 mode,

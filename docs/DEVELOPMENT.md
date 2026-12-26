@@ -103,6 +103,5 @@ only descriptor/update/refresh costs; run it in release mode with `--ignored
 solver performance. Worker formatting tests must preserve the original inline
 labels and omit absent optional fields; alignment changes must not add a header.
 
-[Planned work](PLANNED_WORK.md) records the solver comparison and
-scaled-cube incremental tuning; each code change and any change of default
-needs independent review.
+[Planned work](PLANNED_WORK.md) records what a change of the
+default solver needs.

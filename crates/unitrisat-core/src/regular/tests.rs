@@ -1,10 +1,9 @@
 use super::*;
-use crate::cnf::formula;
+use crate::cnf::compact;
 use crate::enumerate::{AnyTriangulation, Goal, Keep, Options, Outcome, parallel_split, serial};
 use crate::families::{hypercube, scaled_simplex};
 use crate::flag::Flag;
 use crate::hull::facets;
-use crate::intersect::intersecting_pairs;
 use crate::lattice::{Restriction, central, faces, lattice_points, simplices};
 use crate::quadratic::Quadratic;
 use crate::solve::Backend;
@@ -27,17 +26,13 @@ impl Setup {
         let labels = simplices(&points, restriction).unwrap();
         let count = labels.len() / (points.columns() + 1);
         let faces = faces(&points, &facets, &labels).unwrap();
-        let pairs = intersecting_pairs(points.values(), points.columns(), &labels).unwrap();
-        let central = central(&points, &labels, &faces)
-            .unwrap()
-            .simplices()
-            .to_vec();
+        let central = central(&points, &labels, &faces).unwrap();
         Self {
-            cnf: formula(count, &pairs, &faces).unwrap(),
+            cnf: compact(count, &faces, &central).unwrap(),
             points,
             labels,
             faces,
-            central,
+            central: central.simplices().to_vec(),
         }
     }
 

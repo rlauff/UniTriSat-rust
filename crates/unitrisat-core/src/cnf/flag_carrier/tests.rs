@@ -219,8 +219,8 @@ fn unimodular_tetrahedron_star_passes_carriers_but_fails_exact_flagness() {
         crate::lattice::simplices(&points, crate::lattice::Restriction::Unimodular).unwrap();
     assert_eq!(labels.len(), 16);
     let faces = crate::lattice::faces(&points, &hull, &labels).unwrap();
-    let pairs = crate::intersect::intersecting_pairs(points.values(), 3, &labels).unwrap();
-    let base = crate::cnf::formula(4, &pairs, &faces).unwrap();
+    let central = crate::lattice::central(&points, &labels, &faces).unwrap();
+    let base = crate::cnf::compact(4, &faces, &central).unwrap();
     let cnf = with_flag_carriers(base.clone(), &labels, 4, &points).unwrap();
     let mut solver = solver(&cnf, Backend::PicoSat);
     assert_eq!(solver.solve(&[], &Control::default()).unwrap(), Status::Sat);

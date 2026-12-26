@@ -1,9 +1,8 @@
 use super::*;
-use crate::cnf::formula;
+use crate::cnf::compact;
 use crate::enumerate::{self, Goal, Keep, Options, Outcome};
 use crate::families::scaled_simplex;
 use crate::hull::facets;
-use crate::intersect::intersecting_pairs;
 use crate::lattice::{Restriction, faces, lattice_points, simplices};
 use crate::solve::Backend;
 use std::{collections::BTreeSet, sync::Mutex};
@@ -162,9 +161,8 @@ fn as_an_enumeration_hook() {
     let points = lattice_points(&vertices, &hull).unwrap();
     let labels = simplices(&points, Restriction::Unimodular).unwrap();
     let faces = faces(&points, &hull, &labels).unwrap();
-    let pairs = intersecting_pairs(points.values(), points.columns(), &labels).unwrap();
-    let cnf = formula(labels.len() / 4, &pairs, &faces).unwrap();
     let central = crate::lattice::central(&points, &labels, &faces).unwrap();
+    let cnf = compact(labels.len() / 4, &faces, &central).unwrap();
     let flag = Flag::new(&labels, 4, points.rows()).unwrap();
     let options = Options {
         backend: Backend::PicoSat,

@@ -130,8 +130,8 @@ impl SavedSettings {
         let settings = Settings::default()
             .with_simplices(self.simplices.parse().map_err(|_| invalid())?)
             .with_mode(match self.mode.as_str() {
-                // Of versions that had it; one solver, as in compact mode.
-                "incremental" => Mode::Compact,
+                // Of versions that had them; one solver, as in compact mode.
+                "serial" | "incremental" => Mode::Compact,
                 mode => mode.parse().map_err(|_| invalid())?,
             })
             .with_solver(self.solver.parse().map_err(|_| invalid())?)

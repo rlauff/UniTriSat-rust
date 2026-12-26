@@ -23,21 +23,17 @@
 //! let parts = low_level::parts(&geometry);
 //! let width = parts.dimension + 1;
 //! assert_eq!(parts.simplices.len(), geometry.simplex_count() * width);
-//! let pairs = low_level::intersect::intersecting_pairs(
-//!     parts.points.values(),
-//!     parts.dimension,
-//!     parts.simplices,
-//! )?;
-//! // Each triangle of one diagonal overlaps both triangles of the other.
-//! assert_eq!(pairs.len(), 4);
+//! let central = low_level::lattice::central(parts.points, parts.simplices, parts.faces)?;
+//! // Each triangulation has exactly one simplex around a generic point.
+//! assert_eq!(central.simplices().len(), 2);
+//! let formula = low_level::cnf::compact(geometry.simplex_count(), parts.faces, &central)?;
+//! assert_eq!(formula.simplex_variables(), 4);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
 use crate::{Geometry, Matrix};
 
-pub use unitrisat_core::{
-    cnf, enumerate, flag, hull, intersect, lattice, quadratic, regular, solve,
-};
+pub use unitrisat_core::{cnf, enumerate, flag, hull, lattice, quadratic, regular, solve};
 
 /// Borrowed stage inputs of a [`Geometry`], all in projected coordinates.
 #[derive(Clone, Copy, Debug)]

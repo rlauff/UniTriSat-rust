@@ -89,7 +89,7 @@ fn parallel_preserves_counts_statuses_and_original_indices() {
         format!("{}{}{}", TRIANGLE, "[[0,0],[2,0],[0,2]]\n", TRIANGLE),
     )
     .unwrap();
-    for mode in ["serial", "split", "compact"] {
+    for mode in ["split", "compact"] {
         for extra in [&[][..], &["--max-solutions", "1"][..]] {
             let mut args = vec![
                 "--all",
@@ -173,7 +173,7 @@ fn direct_flags_work_before_or_after_filename_and_aliases_are_typed() {
         "input.txt",
     ])
     .unwrap();
-    let s = first.search.settings(ModeArg::Serial, Solver::Picosat);
+    let s = first.search.settings(ModeArg::Compact, Solver::Picosat);
     assert_eq!(s.mode, Mode::Split);
     assert_eq!(s.solver, unitrisat::Solver::Cadical);
     assert_eq!(s.goal, Goal::All);
@@ -372,7 +372,7 @@ fn kissat_conflicts_fail_during_parsing_before_input_is_opened() {
 #[test]
 #[cfg(not(windows))]
 fn kissat_valid_options_and_default_solver_are_preserved() {
-    for mode in ["serial", "split"] {
+    for mode in ["compact", "split"] {
         let cli = parse(&[
             "input",
             "--solver",
@@ -387,7 +387,9 @@ fn kissat_valid_options_and_default_solver_are_preserved() {
         ])
         .unwrap();
         assert_eq!(
-            cli.search.settings(ModeArg::Serial, Solver::Picosat).solver,
+            cli.search
+                .settings(ModeArg::Compact, Solver::Picosat)
+                .solver,
             unitrisat::Solver::Kissat
         );
     }
@@ -395,7 +397,7 @@ fn kissat_valid_options_and_default_solver_are_preserved() {
         parse(&["input"])
             .unwrap()
             .search
-            .settings(ModeArg::Serial, Solver::Picosat)
+            .settings(ModeArg::Compact, Solver::Picosat)
             .solver,
         unitrisat::Solver::PicoSat
     );
@@ -609,7 +611,7 @@ fn flag_sat_is_independent_and_redundant_check_warns_even_when_quiet() {
     let parsed = parse(&[input.to_str().unwrap(), "--flag-sat"]).unwrap();
     assert!(parsed.search.flag_sat);
     assert!(!parsed.search.flag);
-    for mode in ["--mode=serial", "--mode=split", "--mode=compact"] {
+    for mode in ["--mode=split", "--mode=compact"] {
         for solver in ["--solver=picosat", "--solver=cadical"] {
             let (result, out, err) = run(
                 &input,
@@ -702,7 +704,7 @@ fn regular_learning_requires_regular_and_reports_observed_counts() {
     let tree = tempfile::tempdir().unwrap();
     let input = tree.path().join("points");
     fs::write(&input, TRIANGLE).unwrap();
-    for mode in ["--mode=serial", "--mode=split", "--mode=compact"] {
+    for mode in ["--mode=split", "--mode=compact"] {
         let (result, out, err) = run(
             &input,
             &[
@@ -1390,7 +1392,7 @@ fn flag_carrier_parsing_requires_supported_solver_and_unimodular_simplices() {
     assert!(
         parsed
             .search
-            .settings(ModeArg::Serial, Solver::Picosat)
+            .settings(ModeArg::Compact, Solver::Picosat)
             .checks_flag()
     );
     assert!(
@@ -1428,7 +1430,7 @@ fn flag_carrier_outputs_measured_flag_counts_in_every_mode() {
     let tree = tempfile::tempdir().unwrap();
     let input = tree.path().join("square");
     fs::write(&input, "[[0,0],[1,0],[1,1],[0,1]]\n").unwrap();
-    for mode in ["--mode=serial", "--mode=split", "--mode=compact"] {
+    for mode in ["--mode=split", "--mode=compact"] {
         for regular in ["--regular=false", "--regular"] {
             let (result, out, err) = run(
                 &input,
@@ -1632,7 +1634,7 @@ fn the_default_mode_depends_on_the_goal_and_an_explicit_one_wins() {
     for (flags, expected) in [
         (vec![], Mode::Compact),
         (vec!["--all"], Mode::Compact),
-        (vec!["--mode=serial"], Mode::Serial),
+        (vec!["--mode=split"], Mode::Split),
         (vec!["--all", "--mode=compact"], Mode::Compact),
     ] {
         let checkpoint = tree.path().join("saved");
@@ -1670,6 +1672,13 @@ fn removed_options_say_what_replaces_them() {
             ],
         ),
         (
+            &["--mode=serial"],
+            [
+                "--mode=serial was removed\n  ",
+                "\n  hint: leave out --mode, or use --mode=compact",
+            ],
+        ),
+        (
             &["--backend=gpu"],
             [
                 "--backend was removed, and with it the GPU support\n  ",
@@ -1703,7 +1712,7 @@ fn small_candidate_sets_are_the_default_for_first_searches_only() {
         (&["--all", "--short-first=false"], Some(false), false),
         (&["--simplices=nondegenerate"], None, false),
         (&["--mode=compact"], None, false),
-        (&["--mode=serial", "--short-first"], Some(true), true),
+        (&["--mode=split", "--short-first"], Some(true), true),
     ] {
         let cli = parse(&[&["polytopes.txt"], flags].concat()).unwrap();
         let settings = cli.search.settings(ModeArg::Auto, Solver::Picosat);

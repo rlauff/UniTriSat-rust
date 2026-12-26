@@ -23,7 +23,6 @@ use unitrisat_core::{
         self, AnyTriangulation, Cancel, Classification, Classify, EnumerateError, Enumeration,
         Keep, Options, unlimited,
     },
-    intersect::{self, IntersectError},
     lattice,
     matrix::Matrix,
     quadratic::Quadratic,
@@ -563,9 +562,7 @@ impl<'a> Candidate<'a> {
 /// - throughout listing the simplices and collecting their faces (a sort of
 ///   the faces of each candidate set runs to its end), and while a
 ///   triangulation is built directly ([`Settings::short_first`]);
-/// - between the steps that build the SAT formula, and in serial and split
-///   mode while the CPU computes the intersecting simplex pairs, before each
-///   simplex's row of pairs;
+/// - between the steps that build the SAT formula;
 /// - while loading the formula into the solver,
 ///   right before solving, and throughout solving.
 ///
@@ -1514,13 +1511,12 @@ fn split_groups(settings: &Settings, literals: usize) -> Option<NonZeroUsize> {
     NonZeroUsize::new(groups).filter(|groups| groups.get() > 1)
 }
 
-/// The formula of a [`Mode`].
+/// The formula of a search and into how many groups it is split.
 pub(crate) enum Formula<'g> {
-    Serial(Cnf),
-    /// [`Mode::Compact`] without further constraints: generated while the
+    /// The formula without further constraints: generated while the
     /// solver loads it, never stored.
     Compact(Compact<'g>, Option<NonZeroUsize>),
-    /// The compact formula with further constraints.
+    /// With further constraints, and stored.
     Stored(Cnf, Option<Split>),
 }
 
@@ -1543,7 +1539,6 @@ impl<'g> Formula<'g> {
         let labels = geometry.labels();
         let width = points.columns().saturating_add(1);
         let count = geometry.simplex_count();
-        let central = || lattice::central_until(points, labels, geometry.faces(), interrupted);
         let symmetries = (settings.break_symmetries && settings.goal == Goal::First)
             .then(|| symmetry::detect(points, labels, width))
             .transpose()?;
@@ -1569,52 +1564,27 @@ impl<'g> Formula<'g> {
                 None => cnf,
             }))
         };
-        let pairs = || -> Result<Option<Vec<(u32, u32)>>, IntersectError> {
-            intersect::intersecting_pairs_until(
-                points.values(),
-                points.columns(),
-                labels,
-                interrupted,
-            )
+        let Some(central) = lattice::central_until(points, labels, geometry.faces(), interrupted)?
+        else {
+            return Ok(None);
         };
-        // The full formula of serial and split mode, or `None`.
-        let full = || -> Result<Option<Cnf>, Inner> {
-            let Some(pairs) = pairs()? else {
-                return Ok(None);
-            };
-            let cnf = cnf::formula(count, &pairs, geometry.faces())?;
-            drop(pairs);
+        // Blocking clauses name the simplex variables only, so a triangulation
+        // is found once although the formula has auxiliary variables.
+        let formula = if settings.restricts_to_flag() || symmetries.is_some() {
+            let cnf = cnf::compact(count, geometry.faces(), &central)?;
+            let central = central.simplices().to_vec();
             if interrupted() {
                 return Ok(None);
             }
-            constrain(cnf)
-        };
-        let formula = match settings.effective_mode() {
-            Mode::Auto | Mode::Serial => full()?.map(Self::Serial),
-            // Enumerated like the serial formula: blocking clauses name the
-            // simplex prefix only.
-            Mode::Compact | Mode::Split => {
-                let Some(central) = central()? else {
-                    return Ok(None);
-                };
-                if settings.restricts_to_flag() || symmetries.is_some() {
-                    let cnf = cnf::compact(count, geometry.faces(), &central)?;
-                    let central = central.simplices().to_vec();
-                    if interrupted() {
-                        return Ok(None);
-                    }
-                    constrain(cnf)?.map(|cnf| {
-                        let split = split_groups(settings, cnf.literals())
-                            .map(|groups| Split { central, groups });
-                        Self::Stored(cnf, split)
-                    })
-                } else {
-                    let central = Cow::Owned(central);
-                    let formula = Compact::new(count, geometry.faces(), central)?;
-                    let groups = split_groups(settings, formula.literals());
-                    Some(Self::Compact(formula, groups))
-                }
-            }
+            constrain(cnf)?.map(|cnf| {
+                let split =
+                    split_groups(settings, cnf.literals()).map(|groups| Split { central, groups });
+                Self::Stored(cnf, split)
+            })
+        } else {
+            let formula = Compact::new(count, geometry.faces(), Cow::Owned(central))?;
+            let groups = split_groups(settings, formula.literals());
+            Some(Self::Compact(formula, groups))
         };
         // Solving starts right after; a stop now saves the solver setup.
         Ok(formula.filter(|_| !interrupted()))
@@ -1623,7 +1593,7 @@ impl<'g> Formula<'g> {
     /// Numbers of variables and clauses.
     fn size(&self) -> (u32, usize) {
         match self {
-            Self::Serial(cnf) | Self::Stored(cnf, _) => (cnf.variables(), cnf.len()),
+            Self::Stored(cnf, _) => (cnf.variables(), cnf.len()),
             Self::Compact(formula, _) => (formula.variables(), formula.clauses()),
         }
     }
@@ -1635,7 +1605,6 @@ impl<'g> Formula<'g> {
         classify: &C,
     ) -> Result<Enumeration, EnumerateError<C::Error>> {
         match self {
-            Self::Serial(full) => enumerate::serial(full, options, classify),
             Self::Compact(formula, None) => enumerate::serial(formula, options, classify),
             Self::Compact(formula, Some(groups)) => {
                 let central = formula.central();

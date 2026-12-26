@@ -543,9 +543,7 @@ fn heights_scale_to_coprime_integers_and_convert() {
 fn every_formula_step_can_be_interrupted() {
     let cube = families::hypercube(3).unwrap();
     let geometry = Geometry::new(&cube, Simplices::Unimodular).unwrap();
-    let restricted = Settings::default()
-        .with_flag_sat(true)
-        .with_flag_carrier(true);
+    let restricted = Settings::default().with_flag_sat(true);
     for mode in MODES {
         for settings in [Settings::default(), restricted] {
             let settings = settings.with_mode(mode);
@@ -628,7 +626,6 @@ fn flag_restricted_searches_report_regular_flag_ones_as_quadratic() {
     for settings in [
         all().with_regular(true).with_flag_sat(true),
         all().with_regular(true).with_flag_sat(true).with_flag(true),
-        all().with_regular(true).with_flag_carrier(true),
     ] {
         let counts = Search::new(&cube, &settings).run().unwrap().counts;
         assert_eq!(counts.regular, None, "{settings:?}");
@@ -723,8 +720,9 @@ fn short_first_keeps_existence_with_every_constraint() {
     ] {
         for settings in [
             plain.with_flag_sat(true),
-            plain.with_flag_carrier(true),
-            plain.with_regular(true).with_flag_carrier(true),
+            plain.with_flag(true),
+            plain.with_regular(true).with_flag(true),
+            plain.with_regular(true).with_flag_sat(true),
         ] {
             for mode in [Mode::Split, Mode::Compact] {
                 let settings = settings.with_mode(mode);
@@ -845,7 +843,7 @@ fn default_searches_with_fronts_agree_with_complete_ones() {
             plain.with_flag(true),
             plain.with_regular(true).with_flag(true),
             plain.with_flag_sat(true),
-            plain.with_regular(true).with_flag_carrier(true),
+            plain.with_regular(true).with_flag_sat(true),
         ] {
             let expected = Search::new(&vertices, &settings.with_mode(Mode::Compact))
                 .run()
@@ -867,7 +865,7 @@ fn default_searches_with_fronts_agree_with_complete_ones() {
             let geometry = report.geometry.as_ref().unwrap();
             if report.outcome == Outcome::Complete {
                 // The search for flag targets needs no simplices to refute them.
-                let flag = settings.checks_flag() || settings.flag_sat;
+                let flag = settings.flag || settings.flag_sat;
                 assert!(geometry.has_all_simplices() || flag && geometry.simplex_count() == 0);
                 assert!(report.heights.is_none());
                 assert_eq!(visited.into_inner(), 0);
@@ -879,7 +877,7 @@ fn default_searches_with_fronts_agree_with_complete_ones() {
             if settings.regular {
                 assert!(t.is_regular().unwrap());
             }
-            if settings.checks_flag() || settings.flag_sat {
+            if settings.flag || settings.flag_sat {
                 assert!(t.is_flag().unwrap());
             }
             if let Some(heights) = &report.heights {

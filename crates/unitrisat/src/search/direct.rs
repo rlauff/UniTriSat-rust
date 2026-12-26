@@ -110,7 +110,7 @@ pub(super) enum Answer {
 /// exactly the quadratic triangulations and may answer without a candidate
 /// set.
 ///
-/// `flag`, `flag_sat` and `flag_carrier` have the same targets.
+/// `flag` and `flag_sat` have the same targets.
 /// No option concerns the use of points: a unimodular simplex contains no
 /// lattice points but its vertices, so all are used.
 /// Limits on encountered triangulations or regularity tests refer to the
@@ -120,7 +120,7 @@ pub(super) fn applies(settings: &Settings) -> bool {
     settings.mode == Mode::Auto
         && settings.goal == Goal::First
         && settings.simplices == Simplices::Unimodular
-        && (settings.checks_flag() || settings.restricts_to_flag())
+        && (settings.flag || settings.flag_sat)
         && settings.max_solutions.is_none()
         && settings.max_regularity_tests.is_none()
 }
@@ -132,7 +132,7 @@ pub(super) fn rescues(settings: &Settings) -> bool {
     settings.mode == Mode::Auto
         && settings.goal == Goal::First
         && settings.simplices == Simplices::Unimodular
-        && !(settings.checks_flag() || settings.restricts_to_flag())
+        && !(settings.flag || settings.flag_sat)
         && settings.max_solutions.is_none()
         && settings.max_regularity_tests.is_none()
 }

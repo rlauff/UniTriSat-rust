@@ -188,7 +188,6 @@ fn settings() -> Settings {
         regular: false,
         flag: false,
         flag_sat: false,
-        flag_carrier: false,
         short_first: None,
         max_solutions: None,
         max_regularity_tests: None,
@@ -1311,199 +1310,52 @@ fn a_stopping_sink_stops_the_search_with_lower_bounds() {
     }
 }
 
-fn carrier_tetrahedron() -> Matrix {
+fn tetrahedron_with_center() -> Matrix {
     Matrix::new(3, vec![1, 0, 0, 0, 1, 0, 0, 0, 1, -1, -1, -1]).unwrap()
 }
 
 #[test]
-fn flag_carrier_settings_require_unimodularity_and_no_kissat() {
-    assert!(!Settings::default().flag_carrier);
-    for (flag, flag_sat, flag_carrier) in [
-        (false, false, false),
-        (true, false, false),
-        (false, true, false),
-        (false, false, true),
-        (true, true, true),
-    ] {
-        let options = Settings {
-            flag,
-            flag_sat,
-            flag_carrier,
-            ..settings()
-        };
-        assert_eq!(options.checks_flag(), flag || flag_carrier);
-        assert_eq!(options.restricts_to_flag(), flag_sat || flag_carrier);
-    }
-    assert_eq!(
-        Settings {
-            flag_carrier: true,
-            simplices: Simplices::Nondegenerate,
-            ..settings()
-        }
-        .validate(),
-        Err(SettingsError::CarrierRequiresUnimodular)
-    );
-    for flag_sat in [false, true] {
-        assert!(matches!(
-            Settings {
-                flag_carrier: true,
-                flag_sat,
-                solver: Solver::Kissat,
-                ..Settings::default()
-            }
-            .validate(),
-            Err(SettingsError::KissatUnsupported(_))
-        ));
-    }
-    assert!(matches!(
-        run(
-            1,
-            &carrier_tetrahedron(),
-            &Settings {
-                flag_carrier: true,
-                simplices: Simplices::Nondegenerate,
-                ..settings()
-            }
-        ),
-        Err(error) if error.settings() == Some(&SettingsError::CarrierRequiresUnimodular)
-    ));
-}
-
-#[test]
-fn flag_carrier_preserves_flag_targets_across_modes_solvers_and_combined_encoding() {
+fn flag_check_rejects_higher_missing_cliques() {
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(2)
         .build()
         .unwrap();
     pool.install(|| {
-        let vertices = families::hypercube(3).unwrap();
-        let expected = run_detailed(
-            1,
-            &vertices,
-            &Settings {
-                flag: true,
-                ..settings()
-            },
-            Keep::All,
-        )
-        .unwrap();
-        for mode in [Mode::Split, Mode::Compact] {
-            for backend in [Solver::PicoSat, Solver::Cadical] {
-                for flag_sat in [false, true] {
-                    for flag in [false, true] {
-                        let options = Settings {
-                            mode,
-                            solver: backend,
-                            flag,
-                            flag_sat,
-                            flag_carrier: true,
-                            ..settings()
-                        };
-                        let actual = run_detailed(1, &vertices, &options, Keep::All).unwrap();
-                        assert_eq!(
-                            actual.triangulations, expected.triangulations,
-                            "{options:?}"
-                        );
-                        assert_eq!(actual.row.flag, expected.row.flag);
-                        assert!(actual.row.triangulations >= actual.row.flag);
-                        assert_eq!(actual.outcome, Outcome::Complete);
-                        if flag_sat {
-                            assert_eq!(actual.row.triangulations, actual.row.flag);
-                        }
-                    }
-                }
-            }
-        }
-    });
-}
-
-#[test]
-fn flag_carrier_rejects_higher_missing_cliques_and_skips_their_regularity_tests() {
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(2)
-        .build()
-        .unwrap();
-    pool.install(|| {
-        let vertices = carrier_tetrahedron();
+        let vertices = tetrahedron_with_center();
         for mode in [Mode::Split, Mode::Compact] {
             for backend in [Solver::PicoSat, Solver::Cadical] {
                 for goal in [Goal::First, Goal::All] {
-                    for regular in [false, true] {
-                        let options = Settings {
-                            mode,
-                            solver: backend,
-                            goal,
-                            regular,
-                            flag_carrier: true,
-                            max_regularity_tests: NonZeroU64::new(1),
-                            ..settings()
-                        };
-                        let actual = run_detailed(1, &vertices, &options, Keep::All).unwrap();
-                        assert_eq!(actual.outcome, Outcome::Complete, "{options:?}");
-                        assert!(actual.triangulations.is_empty());
-                        assert_eq!(counts_of(&actual.row), (Status::Ok, 1, 0, 0, 0));
-                        let mut last = None;
-                        let observed = run_with_progress(1, &vertices, &options, &mut |event| {
-                            if let Progress::Classification {
-                                regular,
-                                non_regular,
-                                flag,
-                                non_flag,
-                                ..
-                            } = event
-                            {
-                                last = Some((regular, non_regular, flag, non_flag));
-                            }
-                        })
-                        .unwrap();
-                        assert_eq!(counts_of(&observed), counts_of(&actual.row));
-                        assert_eq!(
-                            last,
-                            Some((0, 0, 0, 1)),
-                            "no LP for the nonflag carrier model"
-                        );
-                    }
-                }
-            }
-        }
-    });
-}
-
-#[test]
-fn flag_carrier_with_regularity_preserves_targets() {
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(2)
-        .build()
-        .unwrap();
-    pool.install(|| {
-        let vertices = families::hypercube(2).unwrap();
-        for mode in [Mode::Split, Mode::Compact] {
-            for backend in [Solver::PicoSat, Solver::Cadical] {
-                for flag_sat in [false, true] {
                     let options = Settings {
                         mode,
                         solver: backend,
-                        flag_sat,
-                        flag_carrier: true,
-                        regular: true,
+                        goal,
+                        flag: true,
                         ..settings()
                     };
-                    let all = run_detailed(1, &vertices, &options, Keep::All).unwrap();
-                    assert_eq!(counts_of(&all.row), (Status::Ok, 2, 2, 2, 2));
-                    let first = run_detailed(
-                        1,
-                        &vertices,
-                        &Settings {
-                            goal: Goal::First,
-                            ..options
-                        },
-                        Keep::All,
-                    )
+                    let actual = run_detailed(1, &vertices, &options, Keep::All).unwrap();
+                    assert_eq!(actual.outcome, Outcome::Complete, "{options:?}");
+                    assert!(actual.triangulations.is_empty());
+                    assert_eq!(counts_of(&actual.row), (Status::Ok, 1, 0, 0, 0));
+                    let mut last = None;
+                    let observed = run_with_progress(1, &vertices, &options, &mut |event| {
+                        if let Progress::Classification {
+                            regular,
+                            non_regular,
+                            flag,
+                            non_flag,
+                            ..
+                        } = event
+                        {
+                            last = Some((regular, non_regular, flag, non_flag));
+                        }
+                    })
                     .unwrap();
-                    assert_eq!(first.outcome, Outcome::Found);
-                    // Two solvers may each count one before they stop.
-                    assert_eq!(counts_of(&first.row).0, Status::Ok);
-                    assert!(all.triangulations.contains(&first.triangulations[0]));
+                    assert_eq!(counts_of(&observed), counts_of(&actual.row));
+                    assert_eq!(
+                        last,
+                        Some((0, 0, 0, 1)),
+                        "a missing face with four vertices"
+                    );
                 }
             }
         }
@@ -1511,15 +1363,14 @@ fn flag_carrier_with_regularity_preserves_targets() {
 }
 
 #[test]
-fn flag_carrier_caps_timeout_and_cancellation_preserve_rejection_counts() {
-    let vertices = carrier_tetrahedron();
+fn flag_caps_timeout_and_cancellation_preserve_rejection_counts() {
+    let vertices = tetrahedron_with_center();
     for mode in [Mode::Split, Mode::Compact] {
         for goal in [Goal::First, Goal::All] {
             let options = Settings {
                 mode,
                 goal,
-                flag_carrier: true,
-                regular: true,
+                flag: true,
                 max_solutions: NonZeroU64::new(1),
                 ..settings()
             };
@@ -1542,12 +1393,12 @@ fn flag_carrier_caps_timeout_and_cancellation_preserve_rejection_counts() {
             &vertices,
             &Settings {
                 mode,
-                flag_carrier: true,
+                flag: true,
                 ..settings()
             },
             &mut |event| {
                 if matches!(event, Progress::Classification { .. }) {
-                    panic!("cancel carrier search")
+                    panic!("cancel flag search")
                 }
             },
         );

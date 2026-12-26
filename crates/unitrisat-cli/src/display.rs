@@ -37,9 +37,9 @@ enum Negative {
 /// A search for the first flag or quadratic triangulation may show that there
 /// is none without having seen, or excluded, any other triangulation.
 fn negative(settings: &Settings) -> Negative {
-    if settings.restricts_to_flag() {
+    if settings.flag_sat {
         Negative::Flag
-    } else if settings.checks_flag() && settings.goal == Goal::First {
+    } else if settings.flag && settings.goal == Goal::First {
         if settings.regular {
             Negative::Quadratic
         } else {
@@ -254,18 +254,9 @@ impl Reporter {
             ("Looking for regular triangulations:", s.regular.to_string()),
             (
                 "Looking for flag triangulations:",
-                (s.checks_flag() || s.restricts_to_flag()).to_string(),
+                (s.flag || s.flag_sat).to_string(),
             ),
             ("Encoding flagness in SAT:", s.flag_sat.to_string()),
-            (
-                "Flag carrier filtering:",
-                if s.flag_carrier {
-                    "carrier SAT + exact check"
-                } else {
-                    "disabled"
-                }
-                .into(),
-            ),
         ] {
             let _ = writeln!(text, "{label:<37}{value}");
         }
@@ -317,7 +308,7 @@ impl Reporter {
                 // The final classification snapshot precedes this event. Do
                 // not lose a short job's rejection counts when the next job
                 // resets its per-polytope state inside the redraw interval.
-                entering_search = self.settings.regular || self.settings.checks_flag();
+                entering_search = self.settings.regular || self.settings.flag;
                 self.add_timings(timings);
             }
         }
@@ -335,7 +326,7 @@ impl Reporter {
         }
         let targets = match (
             self.settings.regular,
-            self.settings.checks_flag() || self.settings.restricts_to_flag(),
+            self.settings.flag || self.settings.flag_sat,
         ) {
             (true, true) => row.quadratic,
             (true, false) => row.regular,
@@ -403,8 +394,8 @@ impl Reporter {
                 self.number(t.regular, true)
             );
         }
-        if (self.settings.checks_flag() || self.settings.restricts_to_flag())
-            && (negative != Negative::Quadratic || self.settings.restricts_to_flag())
+        if (self.settings.flag || self.settings.flag_sat)
+            && (negative != Negative::Quadratic || self.settings.flag_sat)
         {
             let _ = writeln!(
                 text,
@@ -413,9 +404,7 @@ impl Reporter {
                 self.number(t.flag, true)
             );
         }
-        if self.settings.regular
-            && (self.settings.checks_flag() || self.settings.restricts_to_flag())
-        {
+        if self.settings.regular && (self.settings.flag || self.settings.flag_sat) {
             let _ = writeln!(
                 text,
                 "{:<width$}{}",
@@ -501,7 +490,7 @@ impl Reporter {
                     c.non_regular,
                 ),
                 (
-                    self.settings.checks_flag(),
+                    self.settings.flag,
                     "Non-flag triangulations:",
                     "Flagness pending/untested:",
                     c.flag,
@@ -688,7 +677,7 @@ fn worker_rows(workers: &[WorkerSnapshot], count: usize, total: u64, settings: S
             .iter()
             .filter_map(|w| w.classification)
             .any(|c| pending(c, true) > 0);
-    let fp = settings.checks_flag()
+    let fp = settings.flag
         && workers
             .iter()
             .filter_map(|w| w.classification)
@@ -746,7 +735,7 @@ fn worker_rows(workers: &[WorkerSnapshot], count: usize, total: u64, settings: S
                 state.classification.map(|c| c.non_regular),
             ),
             (
-                settings.checks_flag() && has_class,
+                settings.flag && has_class,
                 "NF=",
                 state.classification.map(|c| c.non_flag),
             ),
@@ -918,7 +907,7 @@ impl ParallelReporter {
             report.settings,
         ));
         text.push('\n');
-        if report.settings.regular || report.settings.checks_flag() {
+        if report.settings.regular || report.settings.flag {
             text.push_str("NR/NF: non-regular/non-flag; RP/FP: pending/untested\n");
         }
         let elapsed = report.elapsed();

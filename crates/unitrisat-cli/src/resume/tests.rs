@@ -34,7 +34,6 @@ fn completed_rows_restored_interrupted_job_restarts() {
         .with_regular(true)
         .with_flag(true)
         .with_flag_sat(true)
-        .with_flag_carrier(false)
         .with_max_solutions(NonZeroU64::new(15))
         .with_max_regularity_tests(NonZeroU64::new(4))
         .with_timeout(Some(Duration::new(60, 123)));
@@ -894,6 +893,7 @@ fn checkpoints_with_a_removed_option_on_are_refused_by_name() {
     let (yes, no) = (serde_json::json!(true), serde_json::json!(false));
     for (field, on, off, option, same) in [
         ("regular_learn", &yes, &no, "--regular-learn", false),
+        ("flag_carrier", &yes, &no, "--flag-carrier", false),
         ("break_symmetries", &yes, &no, "--break-symmetries", true),
     ] {
         edited(&checkpoint, &input, &|s| s[field] = on.clone());
@@ -933,32 +933,7 @@ fn checkpoints_with_a_removed_option_on_are_refused_by_name() {
 }
 
 #[test]
-fn snapshots_without_carrier_field_disable_carrier_filtering() {
-    let (_dir, input, checkpoint) = fixture();
-    let session = Session::open(
-        Some(&input),
-        None,
-        Some(&checkpoint),
-        Some(Settings::default()),
-    )
-    .unwrap();
-    session.save().unwrap();
-    let mut value: serde_json::Value =
-        serde_json::from_slice(&fs::read(&checkpoint).unwrap()).unwrap();
-    value["settings"]
-        .as_object_mut()
-        .unwrap()
-        .remove("flag_carrier");
-    for settings in value["settings_history"].as_array_mut().unwrap() {
-        settings.as_object_mut().unwrap().remove("flag_carrier");
-    }
-    fs::write(&checkpoint, serde_json::to_vec(&value).unwrap()).unwrap();
-    let restored = Session::open(None, Some(&checkpoint), None, None).unwrap();
-    assert_eq!(restored.settings(), Settings::default());
-}
-
-#[test]
-fn snapshots_written_with_carrier_field_load() {
+fn snapshots_with_removed_options_off_load() {
     // The settings and runtime layout written by the binary that first
     // shipped `--flag-carrier` and `--break-symmetries`.
     let (_dir, input, checkpoint) = fixture();
@@ -982,7 +957,7 @@ fn snapshots_written_with_carrier_field_load() {
         "regular_learn": false,
         "flag": false,
         "flag_sat": false,
-        "flag_carrier": true,
+        "flag_carrier": false,
         "break_symmetries": false,
         "max_solutions": null,
         "max_regularity_tests": null,
@@ -1009,7 +984,6 @@ fn snapshots_written_with_carrier_field_load() {
         Settings::default()
             .with_mode(Mode::Compact)
             .with_regular(true)
-            .with_flag_carrier(true)
     );
 }
 
@@ -1026,7 +1000,6 @@ fn saved_settings_round_trip_every_field_and_value() {
         base.with_regular(true),
         base.with_flag(true),
         base.with_flag_sat(true),
-        base.with_flag_carrier(true),
         base.with_short_first(Some(true)),
         base.with_short_first(Some(false)),
         base.with_max_solutions(NonZeroU64::new(9)),

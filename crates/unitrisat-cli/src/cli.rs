@@ -112,9 +112,7 @@ impl Cli {
                     format!("{}\n", message::indented(&settings_message(&error))),
                 )
             })?;
-            if settings.max_regularity_tests.is_some()
-                && !(settings.regular && settings.checks_flag())
-            {
+            if settings.max_regularity_tests.is_some() && !(settings.regular && settings.flag) {
                 return Err(clap::Error::raw(
                     clap::error::ErrorKind::ArgumentConflict,
                     format!("{REGULARITY_TESTS_MESSAGE}\n"),
@@ -159,7 +157,6 @@ impl Cli {
         override_field!("regular", regular);
         override_field!("flag", flag);
         override_field!("flag_sat", flag_sat);
-        override_field!("flag_carrier", flag_carrier);
         override_field!("short_first", short_first);
         override_field!("max_solutions", max_solutions);
         override_field!("max_regularity_tests", max_regularity_tests);
@@ -257,10 +254,6 @@ pub struct SearchArgs {
     /// Encode flagness in SAT; --flag additionally checks every returned triangulation.
     #[arg(long, action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true", default_value_t = false, require_equals = true)]
     pub flag_sat: bool,
-    /// Add level-2/3 carrier SAT constraints and automatically check exact flagness;
-    /// requires unimodular simplices and PicoSAT or CaDiCaL.
-    #[arg(long, action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true", default_value_t = false, require_equals = true)]
-    pub flag_carrier: bool,
     /// Before listing all simplices, try to build a regular triangulation
     /// directly, then search growing sets of simplices with short edges;
     /// answers stay exact. Default: on for the first unimodular triangulation
@@ -283,8 +276,7 @@ pub struct SearchArgs {
     pub max_solutions: u64,
     /// With --regular --flag: stop testing regularity on non-flag
     /// triangulations after N tests in total, 0 for no limit; the row is then
-    /// "reglimit" if no regular triangulation was seen. No effect with
-    /// --flag-carrier, which never tests non-flag triangulations.
+    /// "reglimit" if no regular triangulation was seen.
     #[arg(long, value_name = "N", default_value_t = 0, value_parser = whole_number::<u64>)]
     pub max_regularity_tests: u64,
     /// Interrupt a polytope's search after this many seconds; the row is
@@ -312,7 +304,6 @@ impl SearchArgs {
             .with_regular(self.regular)
             .with_flag(self.flag)
             .with_flag_sat(self.flag_sat)
-            .with_flag_carrier(self.flag_carrier)
             .with_short_first(self.short_first)
             .with_max_solutions(NonZeroU64::new(self.max_solutions))
             .with_max_regularity_tests(NonZeroU64::new(self.max_regularity_tests))
@@ -322,12 +313,11 @@ impl SearchArgs {
 
 /// `--max-regularity-tests` without anything to test.
 pub(crate) const REGULARITY_TESTS_MESSAGE: &str =
-    "--max-regularity-tests requires --regular and either --flag or --flag-carrier";
+    "--max-regularity-tests requires --regular and --flag";
 
 /// The message of a settings conflict, in terms of the command-line flags.
 pub(crate) fn settings_message(error: &SettingsError) -> String {
     match error {
-        SettingsError::CarrierRequiresUnimodular => "--flag-carrier requires --simplices=unimodular\nhint: use --flag or --flag-sat with other simplices".into(),
         SettingsError::ShortFirstRequiresFirst => {
             "--short-first cannot be combined with --all\nit searches for one triangulation only".into()
         }
@@ -340,7 +330,6 @@ pub(crate) fn settings_message(error: &SettingsError) -> String {
         SettingsError::KissatUnsupported(option) => {
             let flag = match option {
                 KissatConflict::Regular => "--regular".into(),
-                KissatConflict::FlagCarrier => "--flag-carrier".into(),
                 KissatConflict::Flag => "--flag".into(),
                 KissatConflict::AllTargets => "--all".into(),
                 _ => option.to_string(),
@@ -395,6 +384,9 @@ fn removed(option: &str, value: &str) -> Option<&'static str> {
         }
         ("--break-symmetries", _) => {
             "--break-symmetries was removed\nthe search for the first flag or quadratic triangulation breaks symmetries by itself\nhint: leave it out; the answers are the same"
+        }
+        ("--flag-carrier", _) => {
+            "--flag-carrier was removed\n--flag and --flag-sat find the same flag triangulations\nhint: use --flag, or --flag-sat"
         }
         _ => return None,
     })
@@ -630,7 +622,7 @@ fn execute_run<O: Write, E: Write>(
         source,
     };
     if cli.output_format == OutputFormat::Tsv {
-        let header = match (settings.restricts_to_flag(), settings.regular) {
+        let header = match (settings.flag_sat, settings.regular) {
             (true, true) => "# idx\tstatus\tn_flag\tn_quadratic\tseconds",
             (true, false) => "# idx\tstatus\tn_flag\tseconds",
             (false, _) => TSV_HEADER,
@@ -851,7 +843,7 @@ fn report_unfinished<E: Write>(
 
 /// CLI result projection; canonical library/checkpoint rows retain their schema.
 pub(crate) fn write_result<W: Write>(row: &Row, settings: Settings, out: &mut W) -> io::Result<()> {
-    if !settings.restricts_to_flag() {
+    if !settings.flag_sat {
         return row.write(out);
     }
     write!(out, "{}\t{}\t", row.index, row.status.as_str())?;
@@ -880,7 +872,7 @@ pub(crate) fn write_restored_result<W: Write>(
         return write_result(row, settings, out);
     }
     write!(out, "{}\thistorical\t", row.index)?;
-    let columns = if settings.restricts_to_flag() {
+    let columns = if settings.flag_sat {
         if settings.regular { 2 } else { 1 }
     } else {
         4

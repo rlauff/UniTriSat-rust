@@ -290,8 +290,7 @@ impl<'a> Search<'a> {
     /// earlier visitor.
     ///
     /// [`Candidate::is_target`] tells them apart. Candidates excluded by
-    /// SAT-level restrictions ([`Settings::flag_sat`],
-    /// [`Settings::flag_carrier`]) are never
+    /// the SAT encoding of flagness ([`Settings::flag_sat`]) are never
     /// encountered. So that it meets each candidate once, the search uses all
     /// simplices from the start, unless [`Settings::short_first`] is
     /// `Some(true)`.
@@ -476,7 +475,6 @@ pub enum Retain {
 /// | `regular` | `Some(_)` | `None` |
 /// | `flag` | `None` | `Some(_)` |
 /// | `regular` and `flag` | `Some(_)` on flag triangulations; on others `Some(_)` until a regular triangulation is seen or the test cap is reached, then `None` | `Some(_)` |
-/// | `flag_carrier`, with `regular` | `Some(_)` on flag triangulations, `None` on others | `Some(_)` |
 /// | `flag_sat` (alone or added to the above) | unchanged | `Some(true)` unless an exact check says otherwise |
 #[derive(Clone, Copy, Debug)]
 pub struct Candidate<'a> {
@@ -506,8 +504,8 @@ impl<'a> Candidate<'a> {
     /// `None` without [`Settings::regular`]. With both `regular` and a flag
     /// check (quadratic searches), the search tests every flag
     /// triangulation but skips the test on non-flag ones once a regular
-    /// triangulation is seen, beyond [`Settings::max_regularity_tests`], or
-    /// always with [`Settings::flag_carrier`]; it is then `None` too.
+    /// triangulation is seen, or beyond
+    /// [`Settings::max_regularity_tests`]; it is then `None` too.
     #[must_use]
     pub fn regular(&self) -> Option<bool> {
         self.regular
@@ -515,8 +513,7 @@ impl<'a> Candidate<'a> {
 
     /// Whether it is flag, if known.
     ///
-    /// `Some(_)` from the exact check with [`Settings::flag`] or
-    /// [`Settings::flag_carrier`]. `Some(true)` for every candidate of a
+    /// `Some(_)` from the exact check with [`Settings::flag`]. `Some(true)` for every candidate of a
     /// search with [`Settings::flag_sat`], which encounters only flag
     /// triangulations. `None` otherwise; use [`Triangulation::is_flag`] to
     /// check it now.
@@ -567,8 +564,8 @@ impl<'a> Candidate<'a> {
 /// The work between two checks runs to its end, so a search can return
 /// later than the stop or the deadline by the time of one such step:
 /// projection, hull and lattice points, sorting the faces of the simplices,
-/// verifying a triangulation that was built directly, adding the flag or carrier constraints
-/// ([`Settings::flag_sat`], [`Settings::flag_carrier`]), or computing the
+/// verifying a triangulation that was built directly, adding the flag constraints
+/// ([`Settings::flag_sat`]), or computing the
 /// central simplices. A search that ends before solving
 /// has zero counts, and still returns its geometry when asked to keep it, but
 /// without any simplices if it ended while listing them
@@ -667,9 +664,9 @@ impl Report {
 ///
 /// | Field | `Some` when |
 /// |---|---|
-/// | [`regular`](Counts::regular) | [`Settings::regular`], without [`Settings::flag_sat`] or [`Settings::flag_carrier`] |
+/// | [`regular`](Counts::regular) | [`Settings::regular`], without [`Settings::flag_sat`] |
 /// | [`regularity_tests`](Counts::regularity_tests) | [`Settings::regular`] |
-/// | [`flag`](Counts::flag) | [`Settings::flag`], [`Settings::flag_sat`] or [`Settings::flag_carrier`] |
+/// | [`flag`](Counts::flag) | [`Settings::flag`] or [`Settings::flag_sat`] |
 /// | [`quadratic`](Counts::quadratic) | `regular` and one of the flag options |
 ///
 /// With [`Settings::short_first`], the counts are those of the last candidate
@@ -688,9 +685,8 @@ impl Report {
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Counts {
-    /// Triangulations encountered, targets or not. With a
-    /// SAT-level flag restriction ([`Settings::flag_sat`],
-    /// [`Settings::flag_carrier`]), triangulations excluded before being
+    /// Triangulations encountered, targets or not. With
+    /// [`Settings::flag_sat`], triangulations excluded before being
     /// reached are not counted. Neither are they in a search for the first
     /// flag or quadratic triangulation in [`Mode::Auto`], which may show that
     /// there is none without listing any triangulation: 0 then does not mean
@@ -702,8 +698,7 @@ pub struct Counts {
     /// one is seen, and usually not at all if only the first quadratic one is
     /// sought in [`Mode::Auto`]. A complete search then reports the number of
     /// quadratic ones, or 1 if there are regular ones but no quadratic one.
-    /// `None` with [`Settings::flag_sat`] or
-    /// [`Settings::flag_carrier`], which test only flag triangulations: their
+    /// `None` with [`Settings::flag_sat`], which tests only flag triangulations: their
     /// regular ones are counted in [`quadratic`](Counts::quadratic).
     pub regular: Option<u64>,
     /// Flag triangulations seen, with a flag check or a flag restriction.
@@ -1158,7 +1153,7 @@ impl Job<'_, '_> {
     /// wanted, and no property is asked for that it might not have.
     fn takes_any_regular(&self) -> bool {
         let settings = &self.settings;
-        settings.goal == Goal::First && !settings.checks_flag() && !settings.restricts_to_flag()
+        settings.goal == Goal::First && !settings.flag && !settings.flag_sat
     }
 
     /// Ends a search with [`Self::takes_any_regular`] whose candidates are one
@@ -1220,11 +1215,11 @@ impl Job<'_, '_> {
     /// The counts of a search that never solved.
     fn unsolved(&self, outcome: Outcome) -> Found {
         let settings = &self.settings;
-        let flag = settings.checks_flag() || settings.flag_sat;
+        let flag = settings.flag || settings.flag_sat;
         Found {
             outcome,
             counts: Counts {
-                regular: (settings.regular && !settings.restricts_to_flag()).then_some(0),
+                regular: (settings.regular && !settings.flag_sat).then_some(0),
                 flag: flag.then_some(0),
                 quadratic: (settings.regular && flag).then_some(0),
                 regularity_tests: settings.regular.then_some(0),
@@ -1329,7 +1324,7 @@ impl Job<'_, '_> {
             geometry,
             options: &options,
             visitor: self.visitor,
-            flag_restricted: settings.restricts_to_flag(),
+            flag_restricted: settings.flag_sat,
         };
         // The direct searches count nothing but targets, so a test of a
         // triangulation that is not flag, which may take minutes, would only
@@ -1343,7 +1338,7 @@ impl Job<'_, '_> {
                 simplices: certified.then_some(geometry.simplex_count()),
             }
         };
-        let (found, mut counts) = match (settings.regular, settings.checks_flag()) {
+        let (found, mut counts) = match (settings.regular, settings.flag) {
             (false, false) => {
                 let found = search.run::<PROGRESS, _>(
                     &AnyTriangulation,
@@ -1395,7 +1390,7 @@ impl Job<'_, '_> {
                 let regular = classification_progress::Counted::<_, PROGRESS>::new(regularity());
                 let flag = classification_progress::Counted::<_, PROGRESS>::new(geometry.flag()?);
                 let quadratic = Quadratic::new(flag, &regular, settings.max_regularity_tests)
-                    .with_flag_only(settings.flag_carrier || flag_only);
+                    .with_flag_only(flag_only);
                 let found = search.run::<PROGRESS, _>(
                     &quadratic,
                     classification_progress::Tests {
@@ -1423,14 +1418,14 @@ impl Job<'_, '_> {
                 (found, counts)
             }
         };
-        if settings.flag_sat && !settings.checks_flag() {
+        if settings.flag_sat && !settings.flag {
             // Every candidate of the restricted search is flag.
             counts.flag = Some(counts.triangulations);
             if settings.regular {
                 counts.quadratic = counts.regular;
             }
         }
-        if settings.restricts_to_flag() {
+        if settings.flag_sat {
             // Only flag candidates were tested: what was counted as regular
             // is the quadratic count, not the regular triangulations.
             counts.regular = None;
@@ -1535,35 +1530,20 @@ impl<'g> Formula<'g> {
         let labels = geometry.labels();
         let width = points.columns().saturating_add(1);
         let count = geometry.simplex_count();
-        let constrain = |cnf| -> Result<Option<Cnf>, Inner> {
-            let cnf = if settings.flag_sat {
-                match cnf::with_flag_until(cnf, labels, width, points.rows(), interrupted)? {
-                    Some(cnf) => cnf,
-                    None => return Ok(None),
-                }
-            } else {
-                cnf
-            };
-            let cnf = if settings.flag_carrier {
-                cnf::with_flag_carriers(cnf, labels, width, points)?
-            } else {
-                cnf
-            };
-            Ok(Some(cnf))
-        };
         let Some(central) = lattice::central_until(points, labels, geometry.faces(), interrupted)?
         else {
             return Ok(None);
         };
         // Blocking clauses name the simplex variables only, so a triangulation
         // is found once although the formula has auxiliary variables.
-        let formula = if settings.restricts_to_flag() {
+        let formula = if settings.flag_sat {
             let cnf = cnf::compact(count, geometry.faces(), &central)?;
             let central = central.simplices().to_vec();
             if interrupted() {
                 return Ok(None);
             }
-            constrain(cnf)?.map(|cnf| {
+            let rows = points.rows();
+            cnf::with_flag_until(cnf, labels, width, rows, interrupted)?.map(|cnf| {
                 let split =
                     split_groups(settings, cnf.literals()).map(|groups| Split { central, groups });
                 Self::Stored(cnf, split)

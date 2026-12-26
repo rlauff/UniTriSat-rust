@@ -84,7 +84,6 @@ time remaining.
 | `--regular` | Require regularity, checked with exact linear programming. |
 | `--flag` | Check each candidate and reject non-flag triangulations (alias `--flag-triangulation`). |
 | `--flag-sat` | Encode flagness directly in SAT. With `--regular`, search for quadratic (regular and flag) triangulations. |
-| `--flag-carrier` | Add level-2/3 carrier SAT constraints and check every candidate for flagness exactly; unimodular only. See [carrier filtering](docs/FLAG_CARRIER.md). |
 | `--short-first[=false]` | Before listing all simplices, try to build a regular triangulation directly, then search growing sets of simplices with short edges. With a flag option, first run two searches over heights and edges that list no simplices ([flag and quadratic triangulations](docs/PERFORMANCE.md#first-flag-and-quadratic-triangulations-2026-12-25)). Answers stay exact, but proving that there is none can take about twice as long. On by default for the first unimodular triangulation, unless `--mode` is given; `--short-first=false` turns it off. Not with `--all` or `--simplices=nondegenerate`. |
 | `--mode=auto\|split\|compact` | Default `auto`: `compact`, with small candidate sets first (`--short-first`) for the first triangulation, and split over the threads with `--all`. `compact` solves a formula linear in the number of simplices with one solver, `split` shares one polytope's search among all threads. |
 | `--solver=picosat\|cadical\|kissat` | Choose the SAT solver. |
@@ -97,10 +96,10 @@ time remaining.
 | `--out=FILE` | Write the `--print-triangulations` lines to FILE instead of standard output; implies `--print-triangulations`. |
 
 Kissat supports first-solution searches, including with `--flag-sat`, but rejects
-`--all`, `--regular`, `--flag` and `--flag-carrier`. Combining `--flag` and `--flag-sat` runs both checks and
+`--all`, `--regular` and `--flag`. Combining `--flag` and `--flag-sat` runs both checks and
 warns that the extra check is redundant.
 
-With `--flag-sat` or `--flag-carrier`, results show flag counts and, when
+With `--flag-sat`, results show flag counts and, when
 requested, quadratic counts; they do not establish general triangulability
 counts. See `--help` for all options and limits.
 

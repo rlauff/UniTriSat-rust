@@ -89,7 +89,7 @@ struct SavedSettings {
     flag: bool,
     #[serde(default)]
     flag_sat: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     flag_carrier: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     break_symmetries: bool,
@@ -116,7 +116,7 @@ impl From<Settings> for SavedSettings {
             regular_learn: false,
             flag: s.flag,
             flag_sat: s.flag_sat,
-            flag_carrier: s.flag_carrier,
+            flag_carrier: false,
             break_symmetries: false,
             short_first: s.short_first,
             max_solutions: s.max_solutions,
@@ -132,6 +132,7 @@ impl SavedSettings {
         [
             (self.regular_learn, "--regular-learn"),
             (self.break_symmetries, "--break-symmetries"),
+            (self.flag_carrier, "--flag-carrier"),
         ]
         .into_iter()
         .find_map(|(on, option)| on.then_some(option))
@@ -150,7 +151,7 @@ impl SavedSettings {
     /// Whether results with these settings answer the request `now`.
     fn same_query(&self, now: Settings) -> Result<bool, ResumeError> {
         // Breaking symmetries kept the answers.
-        Ok(!self.regular_learn && same_query(self.decode()?, now))
+        Ok(!self.regular_learn && !self.flag_carrier && same_query(self.decode()?, now))
     }
 
     /// The settings without the removed options.
@@ -168,7 +169,6 @@ impl SavedSettings {
             .with_regular(self.regular)
             .with_flag(self.flag)
             .with_flag_sat(self.flag_sat)
-            .with_flag_carrier(self.flag_carrier)
             .with_short_first(self.short_first)
             .with_max_solutions(self.max_solutions)
             .with_max_regularity_tests(self.max_regularity_tests)
@@ -247,7 +247,6 @@ fn same_query(a: Settings, b: Settings) -> bool {
         && a.regular == b.regular
         && a.flag == b.flag
         && a.flag_sat == b.flag_sat
-        && a.flag_carrier == b.flag_carrier
         && a.max_solutions == b.max_solutions
         && a.max_regularity_tests == b.max_regularity_tests
         && a.timeout == b.timeout
@@ -819,8 +818,7 @@ impl Session {
                 crate::cli::settings_message(&error)
             )));
         }
-        if settings.max_regularity_tests.is_some() && !(settings.regular && settings.checks_flag())
-        {
+        if settings.max_regularity_tests.is_some() && !(settings.regular && settings.flag) {
             return Err(ResumeError::Invalid(
                 crate::cli::REGULARITY_TESTS_MESSAGE.into(),
             ));
@@ -835,11 +833,6 @@ impl Session {
                 ("--regular", previous.regular, settings.regular),
                 ("--flag", previous.flag, settings.flag),
                 ("--flag-sat", previous.flag_sat, settings.flag_sat),
-                (
-                    "--flag-carrier",
-                    previous.flag_carrier,
-                    settings.flag_carrier,
-                ),
             ] {
                 if !old && new {
                     enabled.push(name);
@@ -867,9 +860,6 @@ impl Session {
             if !saved.attempt_elapsed.is_empty() {
                 warnings.push("unfinished polytopes start again from the beginning\nthe time already spent on them is added to their seconds".into());
             }
-        }
-        if settings.flag_carrier && settings.max_regularity_tests.is_some() {
-            warnings.push("--max-regularity-tests has no effect with --flag-carrier\nit limits the tests of non-flag triangulations, and --flag-carrier makes none".into());
         }
         let input_path = input_path
             .or_else(|| saved.as_ref().map(|s| s.input.as_path()))

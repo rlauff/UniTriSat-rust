@@ -48,9 +48,8 @@ pub enum Solver {
     PicoSat,
     /// CaDiCaL 2.2.1. Supports every option.
     Cadical,
-    /// Kissat 4.0.4: first-target searches without `regular`, `flag` or
-    /// `flag_carrier`, in every mode; it cannot add
-    /// clauses after its first solve ([`SettingsError::KissatUnsupported`]
+    /// Kissat 4.0.4: first-target searches without `regular` or
+    /// `flag`, in every mode; it cannot add clauses after its first solve ([`SettingsError::KissatUnsupported`]
     /// otherwise). [`Settings::flag_sat`] is supported. Unavailable on
     /// Windows ([`SettingsError::KissatUnavailable`]).
     Kissat,
@@ -166,14 +165,6 @@ pub struct Settings {
     /// check when requested (redundantly). Counts and caps then refer to the
     /// flag triangulations only. Default: `false`.
     pub flag_sat: bool,
-    /// Add level-two and level-three carrier SAT constraints and check
-    /// flagness exactly on every candidate, which makes flag part of the
-    /// target. The constraints are necessary conditions for flagness: they
-    /// exclude many non-flag triangulations before they are reached, so, as
-    /// with `flag_sat`, counts do not describe all triangulations. With
-    /// `regular`, only flag candidates are tested for regularity. Requires
-    /// unimodular simplices. Default: `false`.
-    pub flag_carrier: bool,
     /// Look for the target in small candidate sets before listing all
     /// simplices, which finds triangulations of polytopes far too large for
     /// the complete list. In this order, until a set has a target:
@@ -241,8 +232,7 @@ pub struct Settings {
     /// With both `regular` and `flag`: once this many regularity tests have
     /// run (flag triangulations included), stop testing non-flag
     /// triangulations. Flag triangulations are always tested. Has no effect
-    /// otherwise, including with `flag_carrier`, which never tests non-flag
-    /// ones. See [`Counts::regularity_limited`](crate::Counts::regularity_limited).
+    /// otherwise. See [`Counts::regularity_limited`](crate::Counts::regularity_limited).
     /// Default: `None` (no limit).
     pub max_regularity_tests: Option<NonZeroU64>,
     /// Interrupt the search this long after [`Search::run`](crate::Search::run)
@@ -269,12 +259,6 @@ pub struct Settings {
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum SettingsError {
-    /// `flag_carrier` requires [`Simplices::Unimodular`]: the carrier lemma
-    /// applies to unimodular triangulations.
-    #[error(
-        "carrier filtering requires unimodular simplices; use flag or flag_sat for other simplices"
-    )]
-    CarrierRequiresUnimodular,
     /// `short_first` requires [`Goal::First`]: enumerating every
     /// triangulation needs every simplex.
     #[error("searching short simplices first requires the first-target goal")]
@@ -325,8 +309,6 @@ pub enum SettingsError {
 pub enum KissatConflict {
     /// [`Settings::regular`].
     Regular,
-    /// [`Settings::flag_carrier`].
-    FlagCarrier,
     /// [`Settings::flag`].
     Flag,
     /// [`Goal::All`].
@@ -338,7 +320,6 @@ impl fmt::Display for KissatConflict {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Regular => "regularity filtering",
-            Self::FlagCarrier => "carrier filtering",
             Self::Flag => "flag filtering",
             Self::AllTargets => "enumerating all triangulations",
         })
@@ -371,8 +352,6 @@ impl Settings {
         with_flag(flag: bool);
         /// Sets [`Settings::flag_sat`].
         with_flag_sat(flag_sat: bool);
-        /// Sets [`Settings::flag_carrier`].
-        with_flag_carrier(flag_carrier: bool);
         /// Sets [`Settings::short_first`].
         with_short_first(short_first: Option<bool>);
         /// Sets [`Settings::max_solutions`].
@@ -441,21 +420,6 @@ impl Settings {
         }
     }
 
-    /// Whether every encountered candidate receives an exact flag check
-    /// (`flag` or `flag_carrier`).
-    #[must_use]
-    pub const fn checks_flag(&self) -> bool {
-        self.flag || self.flag_carrier
-    }
-
-    /// Whether a SAT-level flag option (`flag_sat` or `flag_carrier`)
-    /// restricts the candidates to flag triangulations. Counts then do not
-    /// describe the unrestricted set of triangulations.
-    #[must_use]
-    pub const fn restricts_to_flag(&self) -> bool {
-        self.flag_sat || self.flag_carrier
-    }
-
     /// Checks that the options are compatible with each other, with the
     /// solver and with this platform.
     ///
@@ -466,7 +430,7 @@ impl Settings {
     /// # Errors
     ///
     /// The first incompatibility found, as a [`SettingsError`]:
-    /// `flag_carrier` without unimodular simplices, `short_first` with another goal or other simplices than it
+    /// `short_first` with another goal or other simplices than it
     /// supports, or Kissat with an option it cannot serve or on Windows.
     ///
     /// # Examples
@@ -478,9 +442,6 @@ impl Settings {
     /// assert_eq!(settings.validate(), Err(conflict));
     /// ```
     pub fn validate(&self) -> Result<(), SettingsError> {
-        if self.flag_carrier && self.simplices != Simplices::Unimodular {
-            return Err(SettingsError::CarrierRequiresUnimodular);
-        }
         if self.short_first == Some(true) && self.goal != Goal::First {
             return Err(SettingsError::ShortFirstRequiresFirst);
         }
@@ -490,8 +451,6 @@ impl Settings {
         if self.solver == Solver::Kissat {
             let unsupported = if self.regular {
                 Some(KissatConflict::Regular)
-            } else if self.flag_carrier {
-                Some(KissatConflict::FlagCarrier)
             } else if self.flag {
                 Some(KissatConflict::Flag)
             } else if self.goal == Goal::All {
@@ -577,7 +536,6 @@ mod tests {
             .with_regular(true)
             .with_flag(true)
             .with_flag_sat(true)
-            .with_flag_carrier(true)
             .with_short_first(Some(true))
             .with_max_solutions(cap)
             .with_max_regularity_tests(cap)
@@ -590,7 +548,6 @@ mod tests {
             regular: true,
             flag: true,
             flag_sat: true,
-            flag_carrier: true,
             short_first: Some(true),
             max_solutions: cap,
             max_regularity_tests: cap,
@@ -607,7 +564,6 @@ mod tests {
                 regular: false,
                 flag: false,
                 flag_sat: false,
-                flag_carrier: false,
                 short_first: None,
                 max_solutions: None,
                 max_regularity_tests: None,
@@ -622,12 +578,6 @@ mod tests {
     fn validation_reports_the_first_incompatibility() {
         let kissat = Settings::default().with_solver(Solver::Kissat);
         let cases = [
-            (
-                Settings::default()
-                    .with_flag_carrier(true)
-                    .with_simplices(Simplices::Nondegenerate),
-                Err(SettingsError::CarrierRequiresUnimodular),
-            ),
             (
                 Settings::default()
                     .with_short_first(Some(true))
@@ -650,12 +600,6 @@ mod tests {
             (
                 kissat.with_regular(true),
                 Err(SettingsError::KissatUnsupported(KissatConflict::Regular)),
-            ),
-            (
-                kissat.with_flag_carrier(true).with_flag(true),
-                Err(SettingsError::KissatUnsupported(
-                    KissatConflict::FlagCarrier,
-                )),
             ),
             (
                 kissat.with_flag(true),

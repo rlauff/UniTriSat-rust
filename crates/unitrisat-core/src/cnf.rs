@@ -16,10 +16,8 @@
 use crate::solve::MAX_VARIABLES;
 
 mod compact;
-mod flag_carrier;
 mod flag_sat;
 pub use compact::{Compact, compact};
-pub use flag_carrier::with_flag_carriers;
 pub use flag_sat::{with_flag, with_flag_until};
 
 /// Failure to build a formula.
@@ -55,22 +53,6 @@ pub enum CnfError {
     /// Each simplex must contain distinct vertices.
     #[error("simplex contains repeated vertex {0}")]
     RepeatedPoint(u32),
-    /// Carrier supports require distinct lattice points.
-    #[error("carrier point {second} duplicates point {first}")]
-    DuplicateCarrierPoint {
-        /// First occurrence of the coordinates.
-        first: usize,
-        /// Repeated occurrence of the coordinates.
-        second: usize,
-    },
-    /// The cubic carrier encoding exceeds its explicit memory/work budget.
-    #[error("carrier encoding exceeds the {limit} {resource} limit; use --flag or --flag-sat")]
-    CarrierResourceLimit {
-        /// Resource whose checked upper bound exceeded the limit.
-        resource: &'static str,
-        /// Maximum supported resource count.
-        limit: usize,
-    },
     /// The faces were not computed from `n` simplices.
     #[error("the faces do not belong to {0} simplices")]
     Faces(usize),

@@ -252,9 +252,7 @@ impl Inner {
 
 fn cnf_kind(error: &CnfError) -> ErrorKind {
     match error {
-        CnfError::TooManySimplices(_)
-        | CnfError::TooManyVariables(_)
-        | CnfError::CarrierResourceLimit { .. } => ErrorKind::Unsupported,
+        CnfError::TooManySimplices(_) | CnfError::TooManyVariables(_) => ErrorKind::Unsupported,
         _ => ErrorKind::Internal,
     }
 }

@@ -133,8 +133,7 @@
 //!   skipped one before any regular triangulation was seen,
 //!   [`Counts::regularity_limited`] is set.
 //! - [`Settings::flag_sat`] restricts the SAT search to flag
-//!   triangulations, and [`Settings::flag_carrier`] excludes many non-flag
-//!   ones: [`Counts::triangulations`] then counts only those that remain,
+//!   triangulations: [`Counts::triangulations`] then counts only those,
 //!   and [`Counts::regular`] is `None` (regular flag triangulations are
 //!   counted in [`Counts::quadratic`]).
 //! - [`Settings::short_first`], on by default for the first unimodular
@@ -157,7 +156,7 @@
 //! |---|---|
 //! | [`Solver::PicoSat`] (default) | Supports every option. |
 //! | [`Solver::Cadical`] | Supports every option. |
-//! | [`Solver::Kissat`] | First-target searches without `regular`, `flag` or `flag_carrier`: it cannot take clauses after its first solve. Not available on Windows. |
+//! | [`Solver::Kissat`] | First-target searches without `regular` or `flag`: it cannot take clauses after its first solve. Not available on Windows. |
 //!
 //! [`Settings::mode`] picks how the formula is solved:
 //!
@@ -167,9 +166,7 @@
 //! | [`Mode::Split`] | The formula of [`Mode::Compact`], split by which simplex contains a fixed generic interior point: one solver per group of these simplices, on the rayon threads. |
 //! | [`Mode::Compact`] | One solver on a formula linear in the number of simplices, with auxiliary variables. [`Solver::Kissat`] is usually the fastest solver for the first triangulation of a large polytope. |
 //!
-//! [`Settings::flag_sat`] encodes flagness in the formula,
-//! [`Settings::flag_carrier`] adds carrier constraints and an exact flag
-//! check.
+//! [`Settings::flag_sat`] encodes flagness in the formula.
 //! With [`Settings::short_first`], the default for the first unimodular
 //! target, a search first tries to build a regular triangulation directly
 //! (then [`Report::heights`] proves its regularity) and searches growing sets
@@ -183,7 +180,7 @@
 //! ([arXiv 2606.11014](https://arxiv.org/abs/2606.11014)), which can also show
 //! that there is none.
 //! The background, measurements and trade-offs are documented on GitHub:
-//! [performance], [flag encoding] and [carrier filtering].
+//! [performance] and [flag encoding].
 //!
 //! # Threads and progress
 //!
@@ -270,7 +267,6 @@
 //! [`examples/`]: https://github.com/rlauff/UniTriSat-rust/tree/main/crates/unitrisat/examples
 //! [performance]: https://github.com/rlauff/UniTriSat-rust/blob/main/docs/PERFORMANCE.md
 //! [flag encoding]: https://github.com/rlauff/UniTriSat-rust/blob/main/docs/FLAG_SAT.md
-//! [carrier filtering]: https://github.com/rlauff/UniTriSat-rust/blob/main/docs/FLAG_CARRIER.md
 //! [rayon]: https://docs.rs/rayon
 //! [repository README]: https://github.com/rlauff/UniTriSat-rust#readme
 //! [`CITATION.cff`]: https://github.com/rlauff/UniTriSat-rust/blob/main/CITATION.cff

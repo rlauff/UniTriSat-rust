@@ -25,7 +25,7 @@ The file-based CLI has no dataset, chunk or table commands. Plain TSV rows
 remain available with `--output-format=tsv`. Human output includes stage and
 aggregate progress; incomplete searches are labeled separately from proven
 negative results, which explicitly name the unimodular restriction when used.
-With `--flag-sat` or `--flag-carrier`, generic triangulation and standalone regular counts are
+With `--flag-sat`, generic triangulation and standalone regular counts are
 omitted from human output and CLI TSV; TSV contains only flag counts and,
 when requested, quadratic counts. Other CLI requests retain the canonical
 count columns. Stage allocation sizes are not measured or fabricated.
@@ -57,8 +57,7 @@ Kissat 4.0.4 is available through the existing `rustsat-kissat` binding for
 first-solution searches without classification filters. All modes
 are supported, as are independent parallel jobs.
 The static `--flag-sat` encoding is compatible with Kissat first-solution searches.
-Full enumeration, regularity filtering and `--flag` or
-`--flag-carrier` postfiltering
+Full enumeration, regularity filtering and `--flag` postfiltering
 are rejected before computation. Saved settings and direct Rust library calls
 use the same compatibility checks. No solver is silently substituted.
 

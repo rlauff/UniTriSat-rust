@@ -44,8 +44,8 @@ git; binary `unitrisat`). This is a Rust port of the Julia package
   triangulation that its exact certificate accepts is returned without formula
   and SAT solver, unless the caller, a visitor or `Search::retain` sees the
   geometry. With `--parallel` each polytope has one thread.
-- Without `--mode`, first-solution searches with `--flag`, `--flag-sat` or
-  `--flag-carrier` start with two searches that list no simplices: a height
+- Without `--mode`, first-solution searches with `--flag` or `--flag-sat`
+  start with two searches that list no simplices: a height
   search for quadratic triangulations (after Corey and Payne,
   arXiv 2612.09770), whose results are certified exactly, and for up to 100
   lattice points a SAT search over the edges (fibres after Corey and Payne and
@@ -83,7 +83,6 @@ git; binary `unitrisat`). This is a Rust port of the Julia package
   cddlib and GMP rationals) and flagness (`--flag`); quadratic (regular and
   flag) triangulations by combining them.
 - SAT encoding of flagness (`--flag-sat`).
-- Carrier constraints with exact flag checking (`--flag-carrier`).
 - SAT solvers PicoSAT (default), CaDiCaL and Kissat (first-solution searches,
   not on Windows); split and compact solving modes.
 - Command-line tool for text files of polytopes: parallel processing of
@@ -98,8 +97,7 @@ git; binary `unitrisat`). This is a Rust port of the Julia package
 - Error messages that name the file or option at fault, with the place, the
   expected format or a next step on indented lines, and warnings for a file
   without polytopes, a checkpoint that could not be written or would replace a
-  file, options without effect
-  (`--max-regularity-tests` with `--flag-carrier`), and, after the run, the list
+  file, options without effect, and, after the run, the list
   of polytopes that failed or timed out. `NO_COLOR` is respected.
 - A build for browsers: `web/build-web.sh` compiles the command-line tool to
   WebAssembly with a pinned Emscripten and writes `unitrisat.wasm`,
@@ -171,6 +169,10 @@ The git tag `pairwise-formula` has the last version with the removed parts.
   `SettingsError::RegularLearnRequiresRegular` and, in the low-level stages,
   the conflicts of a `Classification`. A checkpoint with this option on is
   refused with a message that names the last version that can resume it.
+- `--flag-carrier` and `Settings::flag_carrier` are gone, with the methods
+  `Settings::checks_flag` (now the same as `flag`) and
+  `Settings::restricts_to_flag` (now the same as `flag_sat`). Checkpoints as
+  above.
 - `--break-symmetries` and `Settings::break_symmetries` are gone, with the
   module `symmetry` of the low-level stages. Checkpoints as above.
 - The `job` module and `Detailed`/`JobError` are gone. Use `Search` and its
@@ -194,7 +196,7 @@ The git tag `pairwise-formula` has the last version with the removed parts.
   `InputError` and `LineError` are `#[non_exhaustive]`.
 - Error messages: the `Display` text of `unitrisat::Error` is the failing
   stage alone (for example `hull`); the cause is its `source()`.
-- With `flag_sat` or `flag_carrier`, `Counts::regular` is `None`: only flag
+- With `flag_sat`, `Counts::regular` is `None`: only flag
   triangulations are tested, and their regular ones are counted in
   `Counts::quadratic`. TSV output is unchanged.
 

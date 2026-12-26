@@ -36,6 +36,7 @@
 use criterion as _;
 
 pub mod cnf;
+pub mod dicing;
 pub mod enumerate;
 pub mod families;
 pub mod fibre;
@@ -43,6 +44,7 @@ pub mod flag;
 pub mod front;
 pub mod heights;
 pub mod hull;
+pub mod idp;
 pub mod input;
 pub mod io;
 pub mod lattice;

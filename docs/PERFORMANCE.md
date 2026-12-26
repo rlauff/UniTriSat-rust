@@ -524,3 +524,48 @@ measured have 2.2 million variables and 14.9 million clauses and take 0.8 GB
 with PicoSAT or 1.2 GB with CaDiCaL for one part, 6.0 and 8.8 GB for eight.
 Without `--mode` the number of parts therefore falls with the size of the
 formula; `--mode=split` always uses all threads.
+
+## Short proofs and unimodular facet normals (2026-12-26)
+
+If a lattice polytope `P` has a unimodular triangulation, every lattice point of
+`k P` is a sum of `k` lattice points of `P`, for all `k`. One point without such
+a sum therefore proves that there is none, also with `--regular`, `--flag` and
+`--all`. Searches without `--mode` look for such a point first, within a bound
+on the work (2^20 evaluations of a facet at a point, 2^24 before steps that
+need more), and check it again before it is used.
+
+If all facet normals are unimodular, the hyperplanes parallel to the facets cut
+`P` into cells with unimodular triangulations. A search for the first
+unimodular or regular unimodular triangulation builds it from heights if the
+random heights failed. It then passes the exact certificate of every directly
+built triangulation.
+
+EPYC 7302, one thread, 6 GB, limit 60 s; "before" is the build without both.
+
+| Inputs | Options | Runs | Answered, new | Answered, before | Time, new | Time, before |
+| --- | --- | --- | --- | --- | --- | --- |
+| 226 polytopes, most without a unimodular triangulation | none | 226 | 226 | 181 | 10.0 s | 3340 s |
+| the same | `--regular` | 226 | 225 | 173 | 69.7 s | 3834 s |
+| the same | `--regular --flag` | 226 | 226 | 185 | 3.9 s | 2590 s |
+| 348 with unimodular facet normals, dimension 6 to 10 | none | 348 | 281 | 248 | 5250 s | 6660 s |
+| 48 held-out polytopes, three copies each | none | 144 | 144 | 144 | 1.2 s | 30.0 s |
+| the same | `--regular` | 144 | 144 | 144 | 3.8 s | 60.5 s |
+
+The first inputs are Reeve simplices, also dilated and in boxes, and random
+simplices and polytopes of dimension 3 to 7; those of the fourth row are random
+cographic, graphic, order and transportation polytopes. In all runs of the first
+row without a unimodular triangulation (209 of 226) such a point was found, in
+0.6 s or less; nearly always it is one of `2 P`. A polytope can have none of
+these points and still no unimodular triangulation, and then the search goes on
+as before. Hard simplices and matroid polytopes with a triangulation do not gain
+either.
+
+In the fourth row 34 polytopes gained an answer, 20 of them in less than a second
+(for 19 of these the search ran out of memory before), and one lost it. In
+dimension 9 to 12 all direct constructions now also use the fast test for
+points below a simplex that was limited to dimension 8.
+
+Losses: the facet normals can take longer than what the search did before. Of the
+247 polytopes of the fourth row that both builds solve, 28 are faster and 14
+slower, by a factor of at most 2.5. One of dimension 10 takes 70 s instead of
+35 s and so misses the limit.

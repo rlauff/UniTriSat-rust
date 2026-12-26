@@ -128,11 +128,22 @@ impl Geometry {
         else {
             return Ok(None);
         };
-        let labels = lattice::simplices_until(&geometry.projected, kind.to_core(), interrupted)?;
-        if let Some(labels) = labels {
-            geometry.set_candidates::<PROGRESS>(labels, true, interrupted, observer)?;
-        }
+        geometry.list_candidates::<PROGRESS>(interrupted, observer)?;
         Ok(Some(geometry))
+    }
+
+    /// Lists all simplices; none if `interrupted` returned `true`.
+    pub(crate) fn list_candidates<const PROGRESS: bool>(
+        &mut self,
+        interrupted: &(dyn Fn() -> bool + Sync),
+        observer: &mut impl FnMut(Progress),
+    ) -> Result<(), Inner> {
+        let kind = self.kind.to_core();
+        let labels = lattice::simplices_until(&self.projected, kind, interrupted)?;
+        if let Some(labels) = labels {
+            self.set_candidates::<PROGRESS>(labels, true, interrupted, observer)?;
+        }
+        Ok(())
     }
 
     /// The polytope and its lattice points, with no candidate simplex yet;
@@ -293,7 +304,8 @@ impl Geometry {
     ///
     /// Always `true` for a geometry from [`Geometry::new`]. `false` for the
     /// geometry in the report of a first-target search that ended with a
-    /// restricted candidate set or without any ([`Mode::Auto`]),
+    /// restricted candidate set, of any search that ended without a candidate
+    /// set ([`Mode::Auto`]),
     /// or of a search stopped while listing the simplices: that geometry
     /// resolves the reported triangulations, but cannot be searched again
     /// ([`SettingsError::PartialGeometry`]).

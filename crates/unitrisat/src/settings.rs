@@ -77,6 +77,17 @@ pub enum Mode {
     /// so many groups that the formulas in the solvers stay below some
     /// gigabytes.
     ///
+    /// With [`Simplices::Unimodular`] it first looks for a short proof that
+    /// there is no unimodular triangulation: a lattice point of a multiple
+    /// `k P` that is no sum of `k` lattice points of the polytope `P`. With such
+    /// a triangulation there is none. The point is checked exactly, and the
+    /// search is then [`Complete`](crate::Outcome::Complete) without any
+    /// candidate set, for every goal and option. This takes at most some
+    /// milliseconds; before steps that need more it goes on for at most some
+    /// tenths of a second. Finding no point shows nothing. Not in searches
+    /// that ask for the complete geometry
+    /// ([`Search::keep_geometry`](crate::Search::keep_geometry)).
+    ///
     /// With [`Goal::First`] and [`Simplices::Unimodular`] it looks for the
     /// target in small candidate sets before listing all simplices, which finds
     /// triangulations of polytopes far too large for the complete list
@@ -108,12 +119,21 @@ pub enum Mode {
     ///    from random heights and verified exactly. One of them is a target
     ///    unless a flag option is set and it is not flag. Many polytopes,
     ///    also triangulable ones, give none.
-    /// 4. Growing sets of the simplices with short edges, measured by the sum
+    /// 4. Without flag options and `max_solutions`: one regular unimodular
+    ///    triangulation built from the hyperplanes parallel to the facets
+    ///    through lattice points and verified exactly. It exists if every
+    ///    maximal set of independent facet normals is a lattice basis, as for
+    ///    order, flow and transportation polytopes; otherwise a test of the
+    ///    normals skips this step at once. If it fails, one of the height
+    ///    searches of step 1, in dimension 5 or more and from 100 lattice
+    ///    points.
+    /// 5. Growing sets of the simplices with short edges, measured by the sum
     ///    of squares of the facet normals on them, which does not depend on
     ///    coordinates.
-    /// 5. All simplices. Except in step 1, only a search that exhausted this
-    ///    set is [`Complete`](crate::Outcome::Complete), so that still proves
-    ///    that no target exists. It can take about twice as long as without the
+    /// 6. All simplices. Except in step 1 and with a proof as above, only a
+    ///    search that exhausted this set is
+    ///    [`Complete`](crate::Outcome::Complete), so that still proves that no
+    ///    target exists. It can take about twice as long as without the
     ///    smaller sets; so can a search whose targets need nearly all
     ///    simplices.
     ///

@@ -166,7 +166,9 @@
 //! | [`Mode::Compact`] | One solver on a formula linear in the number of simplices, with auxiliary variables. [`Solver::Kissat`] is usually the fastest solver for the first triangulation of a large polytope. |
 //!
 //! [`Settings::flag_sat`] encodes flagness in the formula.
-//! In [`Mode::Auto`], a search for the first unimodular target first tries to build a regular triangulation directly
+//! In [`Mode::Auto`], a search for unimodular triangulations first looks for a
+//! lattice point of a multiple of the polytope that is no sum of its lattice
+//! points, which proves that there is none. A search for the first one then tries to build a regular triangulation directly
 //! (then [`Report::heights`] proves its regularity) and searches growing sets
 //! of simplices with short edges, instead of listing all simplices first. This
 //! can find a triangulation where the complete formula does not fit in memory.

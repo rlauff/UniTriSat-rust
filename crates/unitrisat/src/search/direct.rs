@@ -225,9 +225,18 @@ impl<'g> Direct<'g> {
         };
         self.heights(HEIGHTS_TIME, FIRST_RAYS, bounds)
             .or_else(|| self.fibre(first, bounds))
+            .or_else(|| self.decomposition(bounds))
             .or_else(|| self.heights(HEIGHTS_TIME, u64::MAX, bounds))
             .or_else(|| self.fibre(second, bounds))
             .unwrap_or(Answer::Unknown)
+    }
+
+    /// The longer search for a lattice point that shows that there is no
+    /// unimodular triangulation; the [`ladder`](super::ladder) has the same one.
+    fn decomposition(&self, bounds: Bounds<'_>) -> Option<Answer> {
+        let [_, work] = super::DECOMPOSITION_WORK;
+        let interrupted = || (bounds.interrupted)() || passed(bounds.deadline);
+        super::is_undecomposable(self.geometry, work, &interrupted).then_some(Answer::None)
     }
 
     /// How long the ladder may take before the next [`Self::turn`]; `None` if

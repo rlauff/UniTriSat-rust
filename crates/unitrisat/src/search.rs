@@ -3,7 +3,7 @@
 use crate::{
     error::{Error, Inner},
     geometry::{Geometry, Heights, Triangulation},
-    settings::{Goal, Mode, Settings, SettingsError, Solver},
+    settings::{Goal, Mode, Settings, SettingsError, Simplices, Solver},
 };
 use std::{
     borrow::Cow,
@@ -23,7 +23,7 @@ use unitrisat_core::{
         self, AnyTriangulation, Cancel, Classification, Classify, EnumerateError, Enumeration,
         Keep, Options, unlimited,
     },
-    lattice,
+    idp, lattice,
     matrix::Matrix,
     quadratic::Quadratic,
 };
@@ -206,9 +206,9 @@ impl<'a> Search<'a> {
     ///
     /// On a search from vertices, retaining also keeps the geometry in
     /// [`Report::geometry`], so that [`Report::retained`] can resolve the
-    /// simplex indices. After a search for the first target it may lack
-    /// other simplices ([`Mode::Auto`]). Retaining is independent of visitors: a search may
-    /// do both.
+    /// simplex indices. After a search for the first target, or one without
+    /// any target, it may lack other simplices ([`Mode::Auto`]). Retaining is
+    /// independent of visitors: a search may do both.
     ///
     /// # Examples
     ///
@@ -858,7 +858,7 @@ pub struct StageTimes {
 ///
 /// With [`Settings::small_sets_first`], everything from
 /// [`Simplices`](Progress::Simplices) to step 3 repeats for each candidate
-/// set, and is missing if the search ends before the first one.
+/// set. It is missing if a search of [`Mode::Auto`] ends before the first one.
 ///
 /// A search that fails stops reporting at the failing stage; there is no
 /// `Finished` event. Variants and fields may be added in minor releases, so
@@ -914,6 +914,23 @@ pub enum Progress {
     },
 }
 
+/// Work on the search for a lattice point that shows that there is no
+/// unimodular triangulation, in evaluations of a facet at a point: at most
+/// some milliseconds before anything else, and at most some tenths of a second
+/// before steps that need more. On 730 polytopes of dimension 3 to 9 this
+/// found all but one of the points that 64 times the work finds, mostly in the
+/// first part.
+const DECOMPOSITION_WORK: [u64; 2] = [1 << 20, 1 << 24];
+
+/// Whether a lattice point that shows that there is no unimodular
+/// triangulation ([`idp`]) was found within `work`.
+fn is_undecomposable(geometry: &Geometry, work: u64, interrupted: &dyn Fn() -> bool) -> bool {
+    #[cfg(test)]
+    let work = tests::instrument::decomposition_work(work);
+    let (points, facets) = (geometry.projected_points(), geometry.hull_facets());
+    idp::undecomposable(points, facets, work, interrupted).is_some()
+}
+
 /// The per-run state of [`Search::run`].
 struct Job<'s, 'a> {
     settings: Settings,
@@ -947,16 +964,21 @@ impl Job<'_, '_> {
         }
         let geometry: &Geometry = match input {
             Input::Vertices(vertices) => {
-                let built = Geometry::build::<PROGRESS>(
+                let interrupted = || self.interruption().is_some();
+                let Some(mut geometry) = Geometry::without_candidates::<PROGRESS>(
                     vertices,
                     self.settings.simplices,
-                    &|| self.interruption().is_some(),
+                    &interrupted,
                     observer,
-                )?;
-                let Some(built) = built else {
+                )?
+                else {
                     return Ok(self.interrupted_in_points::<PROGRESS>(clock, observer));
                 };
-                owned.insert(built)
+                if self.is_undecomposable(&geometry) {
+                    return Ok(self.refuted::<PROGRESS>(geometry, clock, observer));
+                }
+                geometry.list_candidates::<PROGRESS>(&interrupted, observer)?;
+                owned.insert(geometry)
             }
             Input::Geometry(geometry) => {
                 if PROGRESS {
@@ -992,6 +1014,37 @@ impl Job<'_, '_> {
         self.report::<PROGRESS>(found, None, timings, None, observer)
     }
 
+    /// Whether a lattice point shows at the start that there is no unimodular
+    /// triangulation. Only in searches of [`Mode::Auto`] for these, and not
+    /// where the complete geometry is needed whatever the answer is.
+    fn is_undecomposable(&self, geometry: &Geometry) -> bool {
+        let settings = &self.settings;
+        let applies = settings.mode == Mode::Auto
+            && settings.simplices == Simplices::Unimodular
+            && self.keep != Keeps::Complete;
+        // Without small candidate sets the list of all simplices is next.
+        let [first, second] = DECOMPOSITION_WORK;
+        let large = !settings.small_sets_first() && !ladder::is_small(geometry);
+        let work = if large { second } else { first };
+        applies && is_undecomposable(geometry, work, &|| self.interruption().is_some())
+    }
+
+    /// The report of a search ended by [`Self::is_undecomposable`], begun at
+    /// `clock`.
+    fn refuted<const PROGRESS: bool>(
+        &self,
+        geometry: Geometry,
+        clock: Instant,
+        observer: &mut impl FnMut(Progress),
+    ) -> Report {
+        let timings = StageTimes {
+            lattice: clock.elapsed(),
+            ..StageTimes::default()
+        };
+        let found = self.unsolved(Outcome::Complete);
+        self.report::<PROGRESS>(found, None, timings, Some(geometry), observer)
+    }
+
     /// Whether a search from vertices starts with small candidate sets
     /// ([`Settings::small_sets_first`]).
     fn climbs(&self) -> bool {
@@ -1020,6 +1073,9 @@ impl Job<'_, '_> {
         else {
             return Ok(self.interrupted_in_points::<PROGRESS>(clock, observer));
         };
+        if self.is_undecomposable(&geometry) {
+            return Ok(self.refuted::<PROGRESS>(geometry, clock, observer));
+        }
         let mut ladder = Ladder::new(&geometry);
         let mut heights = None;
         // The direct searches need the geometry while its candidates change.
@@ -1073,6 +1129,9 @@ impl Job<'_, '_> {
             }) = candidates
             else {
                 timings.lattice = timings.lattice.saturating_add(clock.elapsed());
+                if ladder.is_refuted() {
+                    break self.unsolved(Outcome::Complete);
+                }
                 break self.unsolved(self.interruption().unwrap_or(Outcome::Stopped));
             };
             let regular = certificate.is_some();

@@ -77,6 +77,19 @@ git; binary `unitrisat`). This is a Rust port of the Julia package
   option try it once, in dimension 5 or more and for 100 lattice points or
   more, if no regular triangulation could be built directly, before they list
   simplices.
+- Without `--mode`, searches for unimodular triangulations, also with `--all`,
+  first look for a lattice point of a multiple `k P` that is no sum of `k`
+  lattice points of the polytope `P` (`idp`). Such a point proves that there is
+  no unimodular triangulation, is checked exactly, and ends the search without
+  listing simplices. A bound on the work limits this to milliseconds, and to
+  tenths of a second before steps that need more.
+- First-solution searches without any flag option build a regular unimodular
+  triangulation from the hyperplanes parallel to the facets if the random
+  heights failed and the facet normals are unimodular, as for order, flow and
+  transportation polytopes (`dicing`; after Haase, Paffenholz, Piechnik and
+  Santos, arXiv 1405.1687). It passes the same exact certificate.
+- Direct constructions in dimension 9 to 12 are faster: they use the test for
+  points below a simplex that lower dimensions had.
 - `Report::heights`: integer heights that induce a triangulation built
   directly, which prove that it is regular.
 - Timeouts and stop requests also end the listing of lattice points (thin

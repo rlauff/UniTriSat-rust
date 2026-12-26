@@ -11,10 +11,16 @@
 //! the candidates came from; the formula of a single triangulation is solved
 //! by propagation.
 //!
-//! If the fronts fail, a search that asked for it ([`Ladder::rescue`]) tries
-//! the height search for a quadratic triangulation ([`heights`]) before the
-//! sets that list simplices: for smooth polytopes with many points these need
-//! far more time and memory. Its result is a candidate set like a front.
+//! If the fronts fail, a longer search for a lattice point that shows that
+//! there is no unimodular triangulation follows
+//! ([`idp`](unitrisat_core::idp)); a short one came before the ladder.
+//!
+//! Then a search that asked for it ([`Ladder::rescue`]) tries the arrangement
+//! of the facet normals ([`dicing`]), which gives a triangulation whenever
+//! these are unimodular and costs next to nothing otherwise. Then it tries the
+//! height search for a quadratic triangulation ([`heights`]) before the sets
+//! that list simplices: for smooth polytopes with many points these need far
+//! more time and memory. The results of both are candidate sets like a front.
 //!
 //! A new source of candidates is a new [`Rung`]: list them in
 //! [`Ladder::climb`] and say there which rung follows.
@@ -24,7 +30,7 @@
 use crate::{error::Inner, geometry::Geometry};
 use rug::Integer;
 use unitrisat_core::{
-    front, heights,
+    dicing, front, heights,
     lattice::{self, Near, NearError, NearSimplices, Restriction},
 };
 
@@ -33,6 +39,11 @@ use unitrisat_core::{
 enum Rung {
     /// A regular unimodular triangulation, with this many attempts left.
     Front { attempts: usize },
+    /// No candidates, but maybe a proof that there is no unimodular
+    /// triangulation ([`Ladder::is_refuted`]).
+    Decomposition,
+    /// A regular unimodular triangulation from the facet normals.
+    Dicing,
     /// A quadratic triangulation from the height search.
     Heights,
     /// The unimodular simplices with edges among this many shortest ones;
@@ -64,8 +75,10 @@ pub(super) struct Ladder {
     listed: Option<NearSimplices>,
     /// State of the random choices of the fronts.
     random: u64,
-    /// Whether [`Rung::Heights`] follows the fronts.
+    /// Whether [`Rung::Dicing`] and [`Rung::Heights`] follow the fronts.
     rescue: bool,
+    /// Whether [`Rung::Decomposition`] found a proof.
+    refuted: bool,
 }
 
 /// Inputs with at most this many sets of `dimension + 1` points start with the
@@ -131,8 +144,7 @@ fn growth_percent(dimension: usize) -> usize {
 impl Ladder {
     /// The ladder for the points of `geometry`.
     pub(super) fn new(geometry: &Geometry) -> Self {
-        // A segment has fewer unimodular simplices than points.
-        let small = geometry.dimension() <= 1 || simplex_bound(geometry) <= COMPLETE_BELOW;
+        let small = is_small(geometry);
         #[cfg(test)]
         let small = super::tests::instrument::small(small);
         let fronts = FRONTS;
@@ -157,20 +169,28 @@ impl Ladder {
             listed: None,
             random: 0,
             rescue: false,
+            refuted: false,
         }
     }
 
-    /// After the fronts, the height search is tried before simplices are
-    /// listed. For searches that are content with any unimodular or any
-    /// regular unimodular triangulation, and do not run the height search
-    /// themselves.
+    /// After the fronts, the facet normals and the height search are tried
+    /// before simplices are listed. For searches that are content with any
+    /// unimodular or any regular unimodular triangulation, and do not run the
+    /// height search themselves.
     pub(super) fn rescue(&mut self) {
         self.rescue = true;
     }
 
+    /// Whether there is no unimodular triangulation, so that
+    /// [`Self::climb`] has no candidates.
+    pub(super) fn is_refuted(&self) -> bool {
+        self.refuted
+    }
+
     /// The next candidates for `geometry`, or `None` if `interrupted`
-    /// returned `true`. Sets without any simplex are skipped, except for a
-    /// complete one. Not to be called after a complete set.
+    /// returned `true` or [`Self::is_refuted`]. Sets without any simplex are
+    /// skipped, except for a complete one. Not to be called after a complete
+    /// set.
     pub(super) fn climb(
         &mut self,
         geometry: &Geometry,
@@ -183,11 +203,7 @@ impl Ladder {
             match self.rung {
                 Rung::Front { attempts } => {
                     let Some(left) = attempts.checked_sub(1) else {
-                        self.rung = if self.rescue {
-                            Rung::Heights
-                        } else {
-                            Rung::Near { edges: self.edges }
-                        };
+                        self.rung = Rung::Decomposition;
                         continue;
                     };
                     let found = self.front(geometry, interrupted);
@@ -200,6 +216,29 @@ impl Ladder {
                     };
                     // Every failure only means that this rung has no
                     // candidates; the later ones do not depend on it.
+                    if let Ok(Some(found)) = found {
+                        return Ok(Some(found));
+                    }
+                }
+                Rung::Decomposition => {
+                    let [_, work] = super::DECOMPOSITION_WORK;
+                    self.refuted = super::is_undecomposable(geometry, work, interrupted);
+                    if self.refuted || interrupted() {
+                        return Ok(None);
+                    }
+                    self.rung = if self.rescue {
+                        Rung::Dicing
+                    } else {
+                        Rung::Near { edges: self.edges }
+                    };
+                }
+                Rung::Dicing => {
+                    let found = self.dicing(geometry, interrupted);
+                    if interrupted() {
+                        return Ok(None);
+                    }
+                    self.rung = Rung::Heights;
+                    // A failure only means that this rung has no candidates.
                     if let Ok(Some(found)) = found {
                         return Ok(Some(found));
                     }
@@ -296,16 +335,39 @@ impl Ladder {
             &mut choose,
             &mut || interrupted(),
         )?;
-        Ok(found.map(|found| {
-            // In the order of the other candidate sets.
-            let mut simplices: Vec<&[u32]> = found.simplices.chunks_exact(width).collect();
-            simplices.sort_unstable();
-            Candidates {
-                labels: simplices.concat(),
-                complete: false,
-                heights: Some(found.heights),
-            }
-        }))
+        Ok(found.map(|found| regular(found, width)))
+    }
+
+    /// The triangulation from the facet normals. `None` if these are not
+    /// unimodular, or if it was interrupted.
+    fn dicing(
+        &mut self,
+        geometry: &Geometry,
+        interrupted: &(dyn Fn() -> bool + Sync),
+    ) -> Result<Option<Candidates>, front::FrontError> {
+        let points = geometry.projected_points();
+        let random = &mut self.random;
+        let found = dicing::regular_triangulation(
+            points,
+            geometry.hull_facets(),
+            FRONT_CAP,
+            &mut |k| below(random, k),
+            &mut || interrupted(),
+        )?;
+        let width = points.columns().saturating_add(1);
+        Ok(found.map(|found| regular(found, width)))
+    }
+}
+
+/// The candidate set of a regular triangulation.
+fn regular(found: front::Regular, width: usize) -> Candidates {
+    // In the order of the other candidate sets.
+    let mut simplices: Vec<&[u32]> = found.simplices.chunks_exact(width).collect();
+    simplices.sort_unstable();
+    Candidates {
+        labels: simplices.concat(),
+        complete: false,
+        heights: Some(found.heights),
     }
 }
 
@@ -340,6 +402,12 @@ fn near(
     interrupted: &(dyn Fn() -> bool + Sync),
 ) -> Result<Option<NearSimplices>, NearError> {
     Near::new(geometry.projected_points(), geometry.hull_facets())?.simplices(edges, interrupted)
+}
+
+/// Whether all simplices are listed at once.
+pub(super) fn is_small(geometry: &Geometry) -> bool {
+    // A segment has fewer unimodular simplices than points.
+    geometry.dimension() <= 1 || simplex_bound(geometry) <= COMPLETE_BELOW
 }
 
 /// The number of sets of `dimension + 1` lattice points, or `u64::MAX` if it
@@ -512,7 +580,7 @@ mod tests {
     }
 
     #[test]
-    fn the_height_search_follows_failed_fronts_if_asked_for() {
+    fn the_height_search_offers_quadratic_triangulations() {
         // 126 points in dimension 5; the alcoved triangulation is quadratic.
         let points = |vertices: &Matrix| {
             Geometry::without_candidates::<false>(
@@ -525,8 +593,7 @@ mod tests {
             .unwrap()
         };
         let large = points(&families::scaled_simplex(5, 4).unwrap());
-        let mut ladder = near_only(&large);
-        ladder.rescue();
+        let mut ladder = Ladder::starting(&large, Rung::Heights);
         let found = ladder.climb(&large, &|| false).unwrap().unwrap();
         assert_eq!(
             ladder.rung,
@@ -537,29 +604,59 @@ mod tests {
         assert!(found.heights.is_some() && !found.complete);
         assert_eq!(found.labels.len(), 1024 * 6);
         // An interruption leaves the rung for the next call.
-        let mut ladder = near_only(&large);
-        ladder.rescue();
+        let mut ladder = Ladder::starting(&large, Rung::Heights);
         assert!(ladder.climb(&large, &|| true).unwrap().is_none());
-        // Not unless asked for, not for few points (56) and not in a low
-        // dimension (105 points in the plane).
+        assert_eq!(ladder.rung, Rung::Heights);
+        // Not for few points (56) and not in a low dimension (105 points in
+        // the plane).
         let few = points(&families::scaled_simplex(5, 3).unwrap());
         let flat = geometry(&families::scaled_simplex(2, 13).unwrap());
         assert!(quadratic(&few, &|| false).is_none());
         assert!(quadratic(&flat, &|| false).is_none());
-        for rescue in [false, true] {
-            let mut ladder = near_only(&flat);
+    }
+
+    #[test]
+    fn the_facet_normals_follow_failed_fronts_if_asked_for() {
+        // The normals of the triangle are unimodular, those of the kite are
+        // not.
+        let plane = |vertices: &[i64]| geometry(&Matrix::new(2, vertices.to_vec()).unwrap());
+        let triangle = geometry(&families::scaled_simplex(2, 13).unwrap());
+        let kite = plane(&[0, 0, 7, 1, 14, 0, 7, 13]);
+        for (geometry, rescue, found) in [
+            (&triangle, false, false),
+            (&triangle, true, true),
+            (&kite, true, false),
+        ] {
+            let mut ladder = near_only(geometry);
             if rescue {
                 ladder.rescue();
             }
-            let found = ladder.climb(&flat, &|| false).unwrap().unwrap();
-            assert!(found.heights.is_none());
+            assert!(ladder.climb(geometry, &|| true).unwrap().is_none());
+            let candidates = ladder.climb(geometry, &|| false).unwrap().unwrap();
+            assert_eq!(candidates.heights.is_some(), found);
+            if found {
+                assert_eq!(candidates.labels.len(), 169 * 3);
+                assert_eq!(ladder.rung, Rung::Heights);
+            }
         }
+    }
+
+    #[test]
+    fn a_point_that_is_no_sum_ends_the_ladder_after_the_fronts() {
+        let reeve = vec![0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 2];
+        let geometry = geometry(&Matrix::new(3, reeve).unwrap());
+        let mut ladder = Ladder::starting(&geometry, Rung::Front { attempts: FRONTS });
+        assert!(ladder.climb(&geometry, &|| true).unwrap().is_none());
+        assert!(!ladder.is_refuted());
+        assert!(ladder.climb(&geometry, &|| false).unwrap().is_none());
+        assert!(ladder.is_refuted());
     }
 
     #[test]
     fn inputs_without_triangulation_fall_through_to_all_simplices() {
         // An empty Reeve tetrahedron, alone and with a unit simplex on one
-        // facet.
+        // facet, without the check that would end the ladder.
+        let _ladder = super::super::tests::instrument::ladder(false, FRONTS);
         let reeve = vec![0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 2];
         let mixed = [&reeve[..], &[0, 0, -1]].concat();
         for (vertices, simplices) in [(reeve, 0), (mixed, 4)] {

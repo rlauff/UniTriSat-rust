@@ -248,9 +248,10 @@ pub struct SearchArgs {
     /// Encode flagness in SAT; --flag additionally checks every returned triangulation.
     #[arg(long, action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true", default_value_t = false, require_equals = true)]
     pub flag_sat: bool,
-    /// Solving mode [default: auto]. For the first unimodular triangulation,
-    /// auto tries direct constructions and small sets of simplices before it
-    /// lists all simplices; compact and split list all of them at once.
+    /// Solving mode [default: auto]. Auto first looks for a short proof that
+    /// there is no unimodular triangulation; for the first one it then tries
+    /// direct constructions and small sets of simplices before it lists all
+    /// simplices. Compact and split list all of them at once.
     #[arg(long, value_enum)]
     pub mode: Option<ModeArg>,
     /// SAT solver [default: auto].

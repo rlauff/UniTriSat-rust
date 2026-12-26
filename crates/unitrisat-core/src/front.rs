@@ -391,14 +391,14 @@ fn unimodular_inverse(mut rows: Vec<Vec<i128>>) -> Result<Option<Vec<Vec<i64>>>,
 }
 
 /// `a - b * c`, checked.
-fn sub_mul(a: i64, b: i64, c: i64) -> Result<i64, FrontError> {
+pub(crate) fn sub_mul(a: i64, b: i64, c: i64) -> Result<i64, FrontError> {
     b.checked_mul(c)
         .and_then(|p| a.checked_sub(p))
         .ok_or(FrontError::Overflow)
 }
 
 /// `a + b * c`, checked.
-fn add_mul(a: i64, b: i64, c: i64) -> Result<i64, FrontError> {
+pub(crate) fn add_mul(a: i64, b: i64, c: i64) -> Result<i64, FrontError> {
     b.checked_mul(c)
         .and_then(|p| a.checked_add(p))
         .ok_or(FrontError::Overflow)
@@ -626,14 +626,23 @@ impl<'a> Work<'a> {
     ) -> Result<Option<Analysis>, FrontError> {
         // e_l(x) = h_l(x) - form_l · (x, 1), with form_l[c] = sum_i inverse[c][i] h_l(s_i).
         let mut forms: Vec<Vec<i64>> = Vec::with_capacity(self.levels.len());
+        // The vertices with nonzero height, few on the levels of a pulling.
+        let mut high: Vec<(usize, i64)> = Vec::with_capacity(self.width);
         for (level, &tallest) in self.levels.iter().zip(&self.tallest) {
+            high.clear();
+            for (i, &s) in simplex.iter().enumerate() {
+                let s = usize::try_from(s).map_err(|_| FrontError::Shape)?;
+                let h = level.get(s).copied().ok_or(FrontError::Shape)?;
+                if h != 0 {
+                    high.push((i, h));
+                }
+            }
             let mut form = Vec::with_capacity(self.width);
             let mut bound = tallest;
             for (line, &e) in inverse.iter().zip(&self.extent) {
                 let mut v = 0i128;
-                for (&m, &s) in line.iter().zip(simplex) {
-                    let s = usize::try_from(s).map_err(|_| FrontError::Shape)?;
-                    let h = level.get(s).copied().ok_or(FrontError::Shape)?;
+                for &(i, h) in &high {
+                    let m = line.get(i).copied().ok_or(FrontError::Shape)?;
                     v = i128::from(m)
                         .checked_mul(i128::from(h))
                         .and_then(|p| v.checked_add(p))
@@ -668,10 +677,6 @@ impl<'a> Work<'a> {
                 .zip(linear)
                 .fold(start, |s, (&c, &w)| s.wrapping_sub(c.wrapping_mul(w)))
         };
-        // The heights of x on the levels after the first, until one is nonzero.
-        let lower = |x: usize, row: &[i64]| -> Vec<i64> {
-            (1..self.levels.len()).map(|l| height(l, x, row)).collect()
-        };
         // First level for all points at once: e_0(x) = (h_0(x), x) · key - form_0[d].
         let (constant, linear) = forms
             .first()
@@ -689,6 +694,10 @@ impl<'a> Work<'a> {
                 7 => sweep::<7>(&self.packed, &key, *constant),
                 8 => sweep::<8>(&self.packed, &key, *constant),
                 9 => sweep::<9>(&self.packed, &key, *constant),
+                10 => sweep::<10>(&self.packed, &key, *constant),
+                11 => sweep::<11>(&self.packed, &key, *constant),
+                12 => sweep::<12>(&self.packed, &key, *constant),
+                13 => sweep::<13>(&self.packed, &key, *constant),
                 _ => None,
             };
             let Some(swept) = swept else {
@@ -702,6 +711,10 @@ impl<'a> Work<'a> {
         for &x in &zeros {
             if !clean {
                 break;
+            }
+            // The vertices are on the simplex on every level.
+            if u32::try_from(x).is_ok_and(|x| simplex.contains(&x)) {
+                continue;
             }
             let row = self.points.iter_rows().nth(x).ok_or(FrontError::Shape)?;
             let negative = (1..self.levels.len())
@@ -765,31 +778,49 @@ impl<'a> Work<'a> {
                 7 => lowest::<7>(&self.packed, run, &key),
                 8 => lowest::<8>(&self.packed, run, &key),
                 9 => lowest::<9>(&self.packed, run, &key),
+                10 => lowest::<10>(&self.packed, run, &key),
+                11 => lowest::<11>(&self.packed, run, &key),
+                12 => lowest::<12>(&self.packed, run, &key),
+                13 => lowest::<13>(&self.packed, run, &key),
                 _ => None,
             };
             let Some((value, tied)) = lowest else {
                 return Ok(None);
             };
             // Ties on the first level are decided by the lower ones, then by label.
-            let mut best: Option<(Vec<i64>, u32)> = None;
-            for label in tied {
-                let x = usize::try_from(label).map_err(|_| FrontError::Shape)?;
-                let mine = lower(x, point(self.points, label)?);
-                if best.as_ref().is_none_or(|b| mine < b.0) {
-                    best = Some((mine, label));
+            let mut tied = tied
+                .into_iter()
+                .map(|label| {
+                    let x = usize::try_from(label).map_err(|_| FrontError::Shape)?;
+                    Ok((label, x, point(self.points, label)?))
+                })
+                .collect::<Result<Vec<_>, FrontError>>()?;
+            // `value` is below 2^63 with the constant, by the bound above.
+            let e = value.wrapping_sub(*constant);
+            // The first nonzero height of the lowest point, which matters
+            // unless all points were tested.
+            let mut sign = if full { 1 } else { e };
+            for l in 1..self.levels.len() {
+                if tied.is_empty() || tied.len() == 1 && sign != 0 {
+                    break;
+                }
+                let heights: Vec<i64> = tied.iter().map(|&(_, x, row)| height(l, x, row)).collect();
+                let least = heights.iter().copied().min().unwrap_or(0);
+                let mut heights = heights.into_iter();
+                tied.retain(|_| heights.next() == Some(least));
+                if sign == 0 {
+                    sign = least;
                 }
             }
-            if let Some((rest, _)) = best.as_ref().filter(|_| !full) {
-                // `value` is below 2^63 with the constant, by the bound above.
-                let e = value.wrapping_sub(*constant);
-                let sign = std::iter::once(&e).chain(rest).find(|&&v| v != 0);
+            let best = tied.first().map(|&(label, ..)| label);
+            if best.is_some() && !full {
                 below = below.saturating_add(usize::from(e < 0));
-                clean &= sign.is_none_or(|&v| v > 0);
+                clean &= sign >= 0;
             }
             if beyond && best.is_none() {
                 missing = missing.saturating_add(1);
             }
-            partner.push(best.map(|b| b.1));
+            partner.push(best);
         }
         Ok(Some(Analysis {
             clean,
@@ -814,17 +845,31 @@ impl<'a> Work<'a> {
         let mut clean = true;
         let mut below = 0usize;
         let mut best: Vec<Option<(Vec<i64>, u32)>> = vec![None; self.width];
-        let mut beyond = vec![false; self.width];
-        let mut lambda = vec![0i64; self.width];
-        let mut key = vec![0i64; self.levels.len()];
-        for (x, row) in self.points.iter_rows().enumerate() {
-            barycentric(inverse, row, &mut lambda)?;
-            for ((k, level), heights) in key.iter_mut().zip(self.levels).zip(&corner) {
+        let extend = |key: &mut Vec<i64>, x: usize, lambda: &[i64], count: usize| {
+            for (level, heights) in (self.levels.iter().zip(&corner))
+                .take(count)
+                .skip(key.len())
+            {
                 let mut e = level.get(x).copied().ok_or(FrontError::Shape)?;
                 for (&l, &h) in lambda.iter().zip(heights) {
                     e = sub_mul(e, l, h)?;
                 }
-                *k = e;
+                key.push(e);
+            }
+            Ok::<(), FrontError>(())
+        };
+        let mut beyond = vec![false; self.width];
+        let mut lambda = vec![0i64; self.width];
+        let mut spare = vec![0i64; self.width];
+        // The heights of a point on the first levels; the others only where
+        // these tie.
+        let mut key: Vec<i64> = Vec::with_capacity(self.levels.len());
+        for (x, row) in self.points.iter_rows().enumerate() {
+            barycentric(inverse, row, &mut lambda)?;
+            key.clear();
+            extend(&mut key, x, &lambda, 1)?;
+            if key.first() == Some(&0) {
+                extend(&mut key, x, &lambda, usize::MAX)?;
             }
             if key.iter().find(|&&e| e != 0).is_some_and(|&e| e < 0) {
                 clean = false;
@@ -836,11 +881,24 @@ impl<'a> Work<'a> {
             for ((&l, slot), far) in lambda.iter().zip(best.iter_mut()).zip(beyond.iter_mut()) {
                 if l < 0 {
                     *far = true;
+                    if l != -1 {
+                        continue;
+                    }
                     let better = match slot {
-                        Some(b) => key < b.0,
+                        Some((other, _)) if other.first() != key.first() => {
+                            key.first() < other.first()
+                        }
+                        Some((other, at)) => {
+                            let label_at = *at;
+                            let at = usize::try_from(label_at).map_err(|_| FrontError::Shape)?;
+                            barycentric(inverse, point(self.points, label_at)?, &mut spare)?;
+                            extend(other, at, &spare, usize::MAX)?;
+                            extend(&mut key, x, &lambda, usize::MAX)?;
+                            key < *other
+                        }
                         None => true,
                     };
-                    if l == -1 && better {
+                    if better {
                         *slot = Some((key.clone(), label));
                     }
                 }
@@ -1945,34 +2003,91 @@ mod tests {
             (box_vertices(&[2, 2, 1, 2]), 4),
             (simplex_vertices(4, 3), 4),
             (vec![0, 0, 0, 3, 1, 0, 1, 4, 0, 2, 2, 5, 1, 1, 1], 3),
+            (
+                [simplex_vertices(9, 1), vec![1, 1, 0, 0, 0, 0, 0, 0, 0]]
+                    .into_iter()
+                    .chain([vec![0, 0, 1, 1, 1, 0, 0, 0, 0]])
+                    .flatten()
+                    .collect(),
+                9,
+            ),
         ];
         for (vertices, d) in cases {
             let (points, facets) = polytope(vertices, d);
             let n = points.rows();
             let mut state = 11u64;
             let mut choose = |k: usize| rng(&mut state) % k.max(1);
-            let levels = lifting(&points, &facets, &mut choose).unwrap();
-            let work = Work::new(&points, &levels, d + 1);
-            let mut compared = 0;
-            for _ in 0..3000 {
-                let mut simplex: Vec<u32> = (0..=d).map(|_| (choose(n)) as u32).collect();
-                simplex.sort_unstable();
-                simplex.dedup();
-                let Some(inverse) = (simplex.len() == d + 1)
-                    .then(|| simplex_inverse(&points, &simplex).unwrap())
-                    .flatten()
-                else {
-                    continue;
-                };
-                let scan = work.scan(&simplex, &inverse).unwrap();
-                assert_eq!(
-                    work.local(&simplex, &inverse, true, 0).unwrap(),
-                    Some(scan),
-                    "{simplex:?}"
-                );
-                compared += 1;
+            let random = lifting(&points, &facets, &mut choose).unwrap();
+            // Many levels that tie.
+            let tied: Vec<Vec<i64>> = (0..12)
+                .map(|_| (0..n).map(|_| -i64::from(choose(6) == 0)).collect())
+                .collect();
+            for levels in [random, tied] {
+                let work = Work::new(&points, &levels, d + 1);
+                let mut compared = 0;
+                for _ in 0..3000 {
+                    let mut labels: Vec<u32> = (0..n as u32).collect();
+                    let mut simplex: Vec<u32> = (0..=d)
+                        .map(|_| labels.swap_remove(choose(labels.len())))
+                        .collect();
+                    simplex.sort_unstable();
+                    let Some(inverse) = simplex_inverse(&points, &simplex).unwrap() else {
+                        continue;
+                    };
+                    let scan = work.scan(&simplex, &inverse).unwrap();
+                    assert_eq!(scan, by_definition(&points, &levels, &simplex, &inverse));
+                    // Without the test of all points only what the
+                    // neighbours show is known.
+                    let near = work.local(&simplex, &inverse, false, 0).unwrap().unwrap();
+                    assert_eq!(near.partner, scan.partner);
+                    assert!(near.clean || !scan.clean);
+                    assert_eq!(
+                        work.local(&simplex, &inverse, true, 0).unwrap(),
+                        Some(scan),
+                        "{simplex:?}"
+                    );
+                    compared += 1;
+                }
+                assert!(compared > 20, "{compared}");
             }
-            assert!(compared > 20, "{compared}");
+        }
+    }
+
+    /// [`Work::scan`] with every level at every point.
+    fn by_definition(
+        points: &Matrix,
+        levels: &[Vec<i64>],
+        simplex: &[u32],
+        inverse: &[Vec<i64>],
+    ) -> Analysis {
+        let zero = vec![0; levels.len()];
+        let mut lambda = vec![0i64; simplex.len()];
+        let mut keys = Vec::new();
+        for (x, row) in points.iter_rows().enumerate() {
+            barycentric(inverse, row, &mut lambda).unwrap();
+            let key: Vec<i64> = levels
+                .iter()
+                .map(|h| {
+                    let flat = lambda.iter().zip(simplex).map(|(l, &s)| l * h[s as usize]);
+                    h[x] - flat.sum::<i64>()
+                })
+                .collect();
+            keys.push((key, x as u32, lambda.clone()));
+        }
+        let partner: Vec<Option<u32>> = (0..simplex.len())
+            .map(|i| {
+                let across = keys.iter().filter(|k| k.2[i] == -1);
+                across.min_by_key(|k| (&k.0, k.1)).map(|k| k.1)
+            })
+            .collect();
+        let missing = (0..simplex.len())
+            .filter(|&i| partner[i].is_none() && keys.iter().any(|k| k.2[i] < 0))
+            .count();
+        Analysis {
+            clean: keys.iter().all(|k| k.0 >= zero),
+            below: keys.iter().filter(|k| k.0[0] < 0).count(),
+            partner,
+            missing,
         }
     }
 

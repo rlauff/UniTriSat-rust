@@ -17,13 +17,16 @@ pub(super) mod instrument {
         static SMALL: Cell<Option<bool>> = const { Cell::new(None) };
         static FRONTS: Cell<Option<usize>> = const { Cell::new(None) };
         static TURNS: Cell<Option<Duration>> = const { Cell::new(None) };
+        static DECOMPOSITION: Cell<Option<u64>> = const { Cell::new(None) };
     }
 
     /// Replaces the start of every ladder on this thread until the guard is
-    /// dropped: whether inputs count as small, and the number of fronts.
+    /// dropped: whether inputs count as small, and the number of fronts. No
+    /// lattice point ends a search before.
     pub(crate) fn ladder(small: bool, fronts: usize) -> LadderGuard {
         SMALL.set(Some(small));
         FRONTS.set(Some(fronts));
+        DECOMPOSITION.set(Some(0));
         LadderGuard
     }
 
@@ -33,7 +36,13 @@ pub(super) mod instrument {
         fn drop(&mut self) {
             SMALL.set(None);
             FRONTS.set(None);
+            DECOMPOSITION.set(None);
         }
+    }
+
+    /// The work on the search for a lattice point that is no sum.
+    pub(crate) fn decomposition_work(work: u64) -> u64 {
+        DECOMPOSITION.get().unwrap_or(work)
     }
 
     /// Lets the direct searches of this thread find nothing until the guard is
@@ -742,6 +751,176 @@ fn small_sets_keep_existence_with_every_constraint() {
             let report = Search::new(&vertices, &short).run().unwrap();
             assert_eq!(report.outcome, expected.outcome, "{settings:?}");
         }
+    }
+}
+
+/// The empty simplex of dimension 3 and volume `q`, alone and
+/// with a unit simplex on one facet, and the first one in a space of
+/// dimension 5.
+fn without_decomposition(q: i64) -> [Matrix; 3] {
+    let alone = vec![0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, q];
+    let mixed = [&alone[..], &[0, 0, -1]].concat();
+    let embedded = alone
+        .chunks(3)
+        .flat_map(|x| [x[0] + 2, x[1] - x[2], 7, x[2] + 3 * x[0], x[0] + x[1]])
+        .collect();
+    [(3, alone), (3, mixed), (5, embedded)].map(|(d, values)| Matrix::new(d, values).unwrap())
+}
+
+#[test]
+fn a_point_that_is_no_sum_settles_every_unimodular_search() {
+    for vertices in without_decomposition(3) {
+        for goal in [Goal::First, Goal::All] {
+            for (regular, flag, flag_sat) in [
+                (false, false, false),
+                (true, false, false),
+                (false, true, false),
+                (true, true, false),
+                (false, false, true),
+                (true, false, true),
+            ] {
+                let settings = Settings::default()
+                    .with_goal(goal)
+                    .with_regular(regular)
+                    .with_flag(flag)
+                    .with_flag_sat(flag_sat);
+                let listed = std::cell::Cell::new(false);
+                let report = Search::new(&vertices, &settings)
+                    .retain(Retain::First)
+                    .progress(|event| {
+                        listed.set(listed.get() || matches!(event, Progress::Simplices { .. }));
+                    })
+                    .run()
+                    .unwrap();
+                assert!(!listed.get(), "{settings:?}");
+                assert_eq!(report.outcome, Outcome::Complete);
+                let geometry = report.geometry.unwrap();
+                assert!(!geometry.has_all_simplices());
+                assert_eq!(geometry.points().columns(), vertices.columns());
+                let compact = settings.with_mode(Mode::Compact);
+                let complete = Search::new(&vertices, &compact).run().unwrap();
+                assert_eq!(report.outcome, complete.outcome);
+                assert_eq!(report.counts, complete.counts);
+            }
+        }
+        // Not where other simplices are allowed, nor for a complete geometry.
+        let other = Settings::default().with_simplices(Simplices::Nondegenerate);
+        let report = Search::new(&vertices, &other).run().unwrap();
+        assert_eq!(report.outcome, Outcome::Found);
+        let settings = Settings::default().with_goal(Goal::All);
+        let report = Search::new(&vertices, &settings).keep_geometry().run();
+        let report = report.unwrap();
+        assert_eq!(report.outcome, Outcome::Complete);
+        assert!(report.geometry.unwrap().has_all_simplices());
+    }
+}
+
+#[test]
+fn polytopes_whose_points_are_sums_are_left_to_the_search() {
+    // W. Bruns and J. Gubeladze, "Normality and covering properties of affine
+    // semigroups" (1999): ten points of dimension 5.
+    let points = [
+        [0, 0, 0, 0, 0],
+        [0, 1, 0, 0, 0],
+        [0, 0, 1, 0, 0],
+        [0, 0, 0, 1, 0],
+        [0, 0, 0, 0, 1],
+        [1, 0, 2, 1, 1],
+        [1, 2, 0, 2, 1],
+        [1, 1, 2, 0, 2],
+        [1, 1, 1, 2, 0],
+        [1, 2, 1, 1, 2],
+    ];
+    let vertices = Matrix::new(5, points.concat()).unwrap();
+    for goal in [Goal::First, Goal::All] {
+        let settings = Settings::default().with_goal(goal);
+        let report = Search::new(&vertices, &settings).retain(Retain::All).run();
+        let report = report.unwrap();
+        assert_eq!(report.outcome, Outcome::Complete);
+        assert_eq!(report.counts.triangulations, 0);
+        assert!(report.geometry.unwrap().has_all_simplices());
+    }
+}
+
+#[test]
+fn settled_searches_agree_with_complete_ones() {
+    // Pseudorandom 0/1/2 polytopes; both answers must occur.
+    let mut state = 1u64;
+    let mut below = |k: u64| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        i64::try_from((state >> 33) % k).unwrap()
+    };
+    let mut answers = [0, 0];
+    for round in 0..200 {
+        let d = 3 + round % 3;
+        let top = if d == 5 { 2 } else { 3 };
+        let values = (0..d * (d + 2)).map(|_| below(top)).collect();
+        let vertices = Matrix::new(d, values).unwrap();
+        let compact = Settings::default().with_mode(Mode::Compact);
+        let Ok(expected) = Search::new(&vertices, &compact).run() else {
+            continue; // a single point
+        };
+        let report = Search::new(&vertices, &Settings::default()).run().unwrap();
+        assert_eq!(report.outcome, expected.outcome, "{vertices:?}");
+        answers[usize::from(report.outcome == Outcome::Found)] += 1;
+    }
+    assert!(answers.iter().all(|&n| n > 20), "{answers:?}");
+}
+
+#[test]
+fn a_stopped_search_is_not_settled() {
+    let [vertices, ..] = without_decomposition(3);
+    let token = StopToken::new();
+    token.stop();
+    for goal in [Goal::First, Goal::All] {
+        let settings = Settings::default().with_goal(goal);
+        let search = Search::new(&vertices, &settings).stop_token(&token);
+        assert_eq!(search.run().unwrap().outcome, Outcome::Stopped);
+    }
+}
+
+#[test]
+fn unimodular_facet_normals_give_a_triangulation_without_fronts() {
+    // The order polytope of seven elements with four relations, in sheared
+    // coordinates.
+    let _ladder = instrument::ladder(false, 0);
+    let relations = [(0, 1), (0, 2), (3, 4), (5, 6)];
+    let values = (0..128u32)
+        .filter(|set| relations.iter().all(|&(a, b)| set >> a & 1 <= set >> b & 1))
+        .flat_map(|set| {
+            let x = [0, 1, 2, 3, 4, 5, 6].map(|i| i64::from(set >> i & 1));
+            [
+                x[0] + 2 * x[6],
+                x[1] - x[0],
+                x[2],
+                x[3] + x[1],
+                x[4],
+                x[5] - x[3],
+                x[6],
+            ]
+        })
+        .collect();
+    let vertices = Matrix::new(7, values).unwrap();
+    for regular in [false, true] {
+        let settings = Settings::default().with_regular(regular);
+        let search = Search::new(&vertices, &settings).retain(Retain::First);
+        let report = search.run().unwrap();
+        assert_eq!(report.outcome, Outcome::Found);
+        assert_eq!(report.counts.regular, regular.then_some(1));
+        assert!(report.heights.is_some());
+        let geometry = report.geometry.as_ref().unwrap();
+        let (points, facets) = (geometry.projected_points(), geometry.hull_facets());
+        let triangulation = report.retained().next().unwrap();
+        let labels: Vec<u32> = triangulation
+            .simplices()
+            .flat_map(|simplex| simplex.points().to_vec())
+            .collect();
+        assert!(unitrisat_core::front::is_triangulation(points, facets, &labels).unwrap());
+        assert!(triangulation.is_regular().unwrap());
+        // The linear extensions of the order.
+        assert_eq!(triangulation.simplices().count(), 420);
     }
 }
 

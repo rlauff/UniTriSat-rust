@@ -130,14 +130,26 @@ fn updates_agree_with_a_fresh_start() {
         for &p in &support {
             engine.direction[p] = if random.percent(50) { 1 } else { -1 };
         }
-        if let Some(step) = engine.next_region(&support) {
-            let before = engine.hash;
-            // One step less changes nothing but ties.
-            engine.go(&support, step - 1);
-            if engine.ties == 0 {
-                assert_eq!(engine.hash, before);
+        let start = (engine.heights.clone(), engine.hash);
+        engine.begin_ray(&support);
+        for _ in 0..REGIONS {
+            let (before, last) = (engine.hash, engine.ray.at);
+            if !engine.next_region(&support) {
+                break;
             }
-            engine.go(&support, 1);
+            // One step less changes nothing but ties.
+            let step = engine.ray.at - last;
+            fresh.reset(&engine.heights.clone());
+            fresh.direction.copy_from_slice(&engine.direction);
+            assert_eq!((engine.ties, engine.hash), (fresh.ties, fresh.hash));
+            fresh.go(&support, -1);
+            if fresh.ties == 0 && step > 1 {
+                assert_eq!(fresh.hash, before);
+            }
+        }
+        if random.percent(50) {
+            engine.undo_ray(&support);
+            assert_eq!((engine.heights.clone(), engine.hash), start);
         }
         for &p in &support {
             engine.direction[p] = 0;

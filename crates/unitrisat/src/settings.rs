@@ -102,7 +102,9 @@ pub enum Mode {
     ///    that list no simplices. One changes heights until they induce a
     ///    quadratic triangulation, which is verified exactly (up to 5000
     ///    lattice points; beyond 500 with one kind of start heights only, two
-    ///    attempts of at most a second each). The other is a SAT search over
+    ///    attempts of at most a second each); before a longer attempt,
+    ///    projections to a segment are tried, which often give one without a
+    ///    search, up to 50,000 lattice points and until `timeout`. The other is a SAT search over
     ///    the edges with [`Solver::Cadical`], whatever [`Settings::solver`]
     ///    says (up to 100 lattice points). It can also show that there is no
     ///    target; the search is then [`Complete`](crate::Outcome::Complete)
@@ -115,11 +117,13 @@ pub enum Mode {
     /// 2. If the polytope is a segment, or has so few lattice points that at
     ///    most 10,000 sets of `dimension + 1` points exist, all simplices at
     ///    once.
-    /// 3. Up to four regular unimodular triangulations, each built directly
+    /// 3. Without flag options, for 100 lattice points or more: a regular
+    ///    unimodular triangulation by the same projections.
+    /// 4. Up to four regular unimodular triangulations, each built directly
     ///    from random heights and verified exactly. One of them is a target
     ///    unless a flag option is set and it is not flag. Many polytopes,
     ///    also triangulable ones, give none.
-    /// 4. Without flag options and `max_solutions`: one regular unimodular
+    /// 5. Without flag options and `max_solutions`: one regular unimodular
     ///    triangulation built from the hyperplanes parallel to the facets
     ///    through lattice points and verified exactly. It exists if every
     ///    maximal set of independent facet normals is a lattice basis, as for
@@ -127,10 +131,10 @@ pub enum Mode {
     ///    normals skips this step at once. If it fails, one of the height
     ///    searches of step 1, in dimension 5 or more and from 100 lattice
     ///    points.
-    /// 5. Growing sets of the simplices with short edges, measured by the sum
+    /// 6. Growing sets of the simplices with short edges, measured by the sum
     ///    of squares of the facet normals on them, which does not depend on
     ///    coordinates.
-    /// 6. All simplices. Except in step 1 and with a proof as above, only a
+    /// 7. All simplices. Except in step 1 and with a proof as above, only a
     ///    search that exhausted this set is
     ///    [`Complete`](crate::Outcome::Complete), so that still proves that no
     ///    target exists. It can take about twice as long as without the

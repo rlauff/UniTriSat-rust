@@ -1082,7 +1082,7 @@ impl Job<'_, '_> {
         // A visitor of all candidates would miss those of a refutation.
         let direct = direct::applies(&self.settings) && !self.visitor.is_some_and(|v| v.all);
         if direct::rescues(&self.settings) {
-            ladder.rescue();
+            ladder.rescue(&geometry);
         }
         let base = direct.then(|| geometry.clone());
         let mut direct = base
@@ -1126,6 +1126,7 @@ impl Job<'_, '_> {
                 labels,
                 complete,
                 heights: certificate,
+                flag,
             }) = candidates
             else {
                 timings.lattice = timings.lattice.saturating_add(clock.elapsed());
@@ -1135,7 +1136,7 @@ impl Job<'_, '_> {
                 break self.unsolved(self.interruption().unwrap_or(Outcome::Stopped));
             };
             let regular = certificate.is_some();
-            let certified = regular && self.takes_any_regular();
+            let certified = regular && self.takes_regular(flag);
             if certified && !self.shows_geometry() {
                 // Nobody sees the simplices, so their faces are not needed.
                 if PROGRESS {
@@ -1219,25 +1220,27 @@ impl Job<'_, '_> {
         self.keep != Keeps::Nothing || self.retain != Retain::None || self.visitor.is_some()
     }
 
-    /// Whether any regular triangulation ends the search: the first target is
-    /// wanted, and no property is asked for that it might not have.
-    fn takes_any_regular(&self) -> bool {
+    /// Whether any regular triangulation, or any that is flag as well if
+    /// `flag`, ends the search: the first target is wanted, and no property is
+    /// asked for that it might not have.
+    fn takes_regular(&self, flag: bool) -> bool {
         let settings = &self.settings;
-        settings.goal == Goal::First && !settings.flag && !settings.flag_sat
+        settings.goal == Goal::First && (flag || !(settings.flag || settings.flag_sat))
     }
 
-    /// Ends a search with [`Self::takes_any_regular`] whose candidates are one
+    /// Ends a search with [`Self::takes_regular`] whose candidates are one
     /// certified regular triangulation. A solver could only select all of
     /// them, which costs more than finding them did when there are many.
     fn certified(&self, geometry: &Geometry) -> Found {
         let regular = self.settings.regular;
+        let flag = self.settings.flag || self.settings.flag_sat;
         let all: Vec<u32> = (0u32..).take(geometry.simplex_count()).collect();
         if let Some(visitor) = self.visitor {
             let candidate = Candidate {
                 triangulation: Triangulation::trusted(geometry, &all),
                 target: true,
                 regular: regular.then_some(true),
-                flag: None,
+                flag: flag.then_some(true),
             };
             // The first target ends the search whatever the visitor answers.
             let _ = unlimited(|| (visitor.visit)(&candidate));
@@ -1246,7 +1249,10 @@ impl Job<'_, '_> {
             outcome: Outcome::Found,
             counts: Counts {
                 triangulations: 1,
-                regular: regular.then_some(1),
+                // As in every search restricted to flag triangulations.
+                regular: (regular && !self.settings.flag_sat).then_some(1),
+                flag: flag.then_some(1),
+                quadratic: (regular && flag).then_some(1),
                 regularity_tests: regular.then_some(1),
                 ..Counts::default()
             },

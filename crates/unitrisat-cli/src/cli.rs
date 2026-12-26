@@ -705,26 +705,14 @@ fn execute_run<O: Write, E: Write>(
                         points = Some(streamed.points);
                         streamed.row
                     })
-                } else if !cli.terminal_output.running {
-                    job::run_detailed(index, &record.vertices, &settings, unitrisat::Retain::None)
-                        .map(|detailed| {
-                            stage_timings = Some(detailed.timings);
-                            write_error = report
-                                .event(
-                                    job::Progress::Finished {
-                                        timings: detailed.timings,
-                                    },
-                                    stream,
-                                )
-                                .err();
-                            detailed.row
-                        })
                 } else {
                     job::run_with_progress(index, &record.vertices, &settings, &mut |event| {
+                        let mut shown = cli.terminal_output.running;
                         if let job::Progress::Finished { timings } = event {
                             stage_timings = Some(timings);
+                            shown = true;
                         }
-                        if write_error.is_none() {
+                        if shown && write_error.is_none() {
                             write_error = report.event(event, stream).err();
                         }
                     })

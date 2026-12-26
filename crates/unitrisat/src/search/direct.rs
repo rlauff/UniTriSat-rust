@@ -2,6 +2,12 @@
 //! no simplices, before and between the candidate sets of the
 //! [`ladder`](super::ladder).
 //!
+//! After a short attempt with the first of them, [`heights::Projection`] gives
+//! a quadratic triangulation without any search for nearly all smooth
+//! reflexive polytopes and many others: it projects them down to a segment and
+//! lifts. Where a polytope of larger dimension is left that needs a search, it
+//! takes turns with the sessions of [`heights`].
+//!
 //! Two searches take turns, short attempts of both before long ones:
 //!
 //! - [`heights`] changes heights until they induce a quadratic triangulation,
@@ -161,6 +167,7 @@ pub(super) struct Direct<'g> {
     /// Whether a quadratic triangulation is asked for, not only a flag one.
     regular: bool,
     heights: [heights::Session<'g>; 2],
+    projection: heights::Projection<'g>,
     /// Made when first needed; `None` in the end for large point sets.
     arms: Option<Arms<'g>>,
     /// The next turn of the ladder.
@@ -180,6 +187,11 @@ impl<'g> Direct<'g> {
             geometry,
             regular,
             heights: [heights::Start::Norm, heights::Start::Facets].map(session),
+            projection: heights::Projection::new(
+                geometry.projected_points(),
+                geometry.hull_facets(),
+                1,
+            ),
             arms: None,
             ladder: large,
         };
@@ -197,16 +209,26 @@ impl<'g> Direct<'g> {
     /// Whether further turns are useless.
     fn is_over(&self) -> bool {
         self.heights.iter().all(heights::Session::is_over)
+            && self.projection.is_over()
             && (!self.has_fibre() || self.arms.as_ref().is_some_and(Arms::is_empty))
     }
 
     /// The searches before the ladder, for at most half of what is left until
-    /// the deadline.
+    /// the deadline, except for the projections.
     pub(super) fn begin(&mut self, bounds: Bounds<'_>) -> Answer {
         #[cfg(test)]
         if let Some(first) = super::tests::instrument::first_turn() {
             self.ladder = first;
             return Answer::Unknown;
+        }
+        // Most inputs are solved by one of these two within a moment. The time
+        // of the projections is for the certificate of what they found, and
+        // the other searches are far slower for as many simplices.
+        let quick = self
+            .heights(HEIGHTS_TIME, FIRST_RAYS, bounds)
+            .or_else(|| self.project(0, bounds.interrupted));
+        if let Some(found) = quick {
+            return found;
         }
         let half = bounds.deadline.map(|deadline| {
             let now = Instant::now();
@@ -223,8 +245,7 @@ impl<'g> Direct<'g> {
         } else {
             FIBRE_TIMES
         };
-        self.heights(HEIGHTS_TIME, FIRST_RAYS, bounds)
-            .or_else(|| self.fibre(first, bounds))
+        self.fibre(first, bounds)
             .or_else(|| self.decomposition(bounds))
             .or_else(|| self.heights(HEIGHTS_TIME, u64::MAX, bounds))
             .or_else(|| self.fibre(second, bounds))
@@ -266,6 +287,12 @@ impl<'g> Direct<'g> {
         .unwrap_or(Answer::Unknown)
     }
 
+    /// The projections, with at most `rays` rays in the last polytopes.
+    fn project(&mut self, rays: u64, stopped: &dyn Fn() -> bool) -> Option<Answer> {
+        let found = self.projection.advance(true, rays, &mut || stopped())?;
+        Some(Answer::Found(quadratic(found)))
+    }
+
     /// The sessions of [`heights`] in turns for `time`, or the first one along
     /// `rays` rays.
     fn heights(&mut self, time: Duration, rays: u64, bounds: Bounds<'_>) -> Option<Answer> {
@@ -277,15 +304,20 @@ impl<'g> Direct<'g> {
                 let turn = bounds.end(length);
                 let mut stopped = || (bounds.interrupted)() || passed(limit) || passed(turn);
                 if let Some(found) = session.advance(rays, &mut stopped) {
-                    return Some(Answer::Found(candidates(
-                        found.simplices,
-                        Some(found.heights),
-                    )));
+                    return Some(Answer::Found(quadratic(found)));
                 }
                 if rays != u64::MAX {
                     return None;
                 }
                 active |= !session.is_over();
+            }
+            if !self.projection.is_over() {
+                let turn = bounds.end(length);
+                let stopped = || (bounds.interrupted)() || passed(limit) || passed(turn);
+                if let Some(found) = self.project(rays, &stopped) {
+                    return Some(found);
+                }
+                active |= !self.projection.is_over();
             }
             if !active {
                 break;
@@ -331,6 +363,16 @@ fn candidates(labels: Vec<u32>, heights: Option<Vec<Integer>>) -> Candidates {
         labels,
         complete: false,
         heights,
+        flag: false,
+    }
+}
+
+fn quadratic(found: heights::Found) -> Candidates {
+    Candidates {
+        labels: found.simplices,
+        complete: false,
+        heights: Some(found.heights),
+        flag: true,
     }
 }
 

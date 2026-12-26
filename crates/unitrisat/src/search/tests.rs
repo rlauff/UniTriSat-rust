@@ -678,6 +678,21 @@ fn small_sets(settings: Settings) -> Settings {
 }
 
 #[test]
+fn regular_triangulations_from_fronts_need_not_be_flag() {
+    let _ladder = instrument::ladder(false, 4);
+    let _turns = instrument::turns(Duration::from_secs(60));
+    // One point inside: the only triangulation is regular but not flag.
+    let vertices = Matrix::new(2, vec![1, 0, 0, 1, -1, -1]).unwrap();
+    for (flag, outcome) in [(false, Outcome::Found), (true, Outcome::Complete)] {
+        for regular in [false, true] {
+            let settings = Settings::default().with_regular(regular).with_flag(flag);
+            let report = Search::new(&vertices, &settings).run().unwrap();
+            assert_eq!(report.outcome, outcome, "{settings:?}");
+        }
+    }
+}
+
+#[test]
 fn small_sets_agree_with_complete_searches() {
     let _ladder = instrument::ladder(false, 0);
     // A lower-dimensional triangle, and the empty Reeve tetrahedron without

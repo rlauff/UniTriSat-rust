@@ -496,6 +496,41 @@ dimension 5. Where neither helps, the search ends later: an 8-dimensional
 input on which every direct construction failed ran to the limit of 300 s
 instead of running out of memory after 63 s.
 
+## Repeated projection (2026-12-26)
+
+Before the other searches, polytopes are projected along lattice directions
+`w` with `|a . w| <= 1` for all facet normals `a`, down to a segment if
+possible, and a triangulation is lifted back (`heights::Projection`). There is
+nothing to search for then: nearly all of the time goes into the exact
+certificate.
+
+EPYC 7302, one thread, 12 GB, limit 120 s, whole program; answered runs and
+median seconds before and after, for the first quadratic triangulation
+(`--regular --flag`) and the first one of any kind (no options).
+
+| Inputs | Lattice points | Runs | Quadratic, before | after | Any, before | after |
+| --- | --- | --- | --- | --- | --- | --- |
+| Smooth reflexive, dimension 6 | 0-1000 | 32 | 31, 4.7 s | 32, 0.4 s | 32, 0.8 s | 32, 0.3 s |
+| | 1000-2000 | 16 | 16, 8.3 s | 16, 0.6 s | 16, 1.7 s | 16, 0.5 s |
+| | 2000-5000 | 16 | 12, 34 s | 16, 1.0 s | 16, 3.6 s | 16, 0.9 s |
+| Smooth reflexive, dimension 7 | 1000-2000 | 6 | 4, 101 s | 6, 4.0 s | 6, 15 s | 6, 3.6 s |
+| | 2000-5000 | 62 | 5, limit | 62, 7.4 s | 62, 36 s | 62, 6.8 s |
+| | over 5000 | 12 | 0 | 12, 15 s | 8, 95 s | 12, 14 s |
+| Smooth reflexive, dimension 8 | 4000-28,000 | 40 | 0 | 19, limit | 0 | 19, limit |
+| Smooth reflexive, dimension 9 | 14,000-42,000 | 30 | 0 | 0 | 0 | 0 |
+
+In dimension 8 there are up to 21 million simplices. The projections take 2 to
+14 s, the rest is verification; with 900 s and 32 GB, four of the polytopes took
+110 to 223 s. Polytopes of 3 x 4 transportation matrices need the search
+after one inexact projection (0.3 s; before, none in 120 s). It does not help
+for some larger transportation polytopes.
+
+The search along a ray now computes when each fibre changes and rescans only
+those that do. The states are the same; a fixed number of rays from the
+squared norm takes 1.6 to 8.5 times less time. With both changes, the 132 runs
+with matroid polytopes from above have 101 answers instead of 89 in 60 s, median
+1.5 s instead of 21.4 s.
+
 ## Complete enumeration with the compact formula (2026-12-26)
 
 `--all` used the formula with one clause per intersecting pair of simplices

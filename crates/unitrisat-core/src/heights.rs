@@ -60,10 +60,14 @@ use std::hash::{BuildHasherDefault, Hasher};
 
 use rug::Integer;
 
-use crate::fibre::{Fibres, Graph, cliques};
+use crate::fibre::{Fibres, Graph, cliques_of_large};
 use crate::front::convex_triangulation;
 use crate::hull::Facet;
 use crate::matrix::Matrix;
+
+mod projection;
+
+pub use projection::Projection;
 
 /// More points than this are not tried: the tables grow with their square,
 /// and the search was measured only up to 4836 points.
@@ -368,21 +372,24 @@ fn clique_simplices(
 ) -> Option<Vec<u32>> {
     /// Cliques between two polls of `stop`.
     const POLL: usize = 1024;
-    let mut simplices: Vec<Vec<u32>> = Vec::new();
-    let complete = cliques(graph, &mut |clique| {
-        if clique.len() != width || (simplices.len().is_multiple_of(POLL) && stop()) {
+    let mut simplices: Vec<u32> = Vec::new();
+    let mut count = 0usize;
+    let complete = cliques_of_large(graph, &mut |clique| {
+        if clique.len() != width || (count.is_multiple_of(POLL) && stop()) {
             return Ok(false);
         }
-        let mut simplex: Vec<u32> = clique.iter().map(|&x| x as u32).collect();
-        simplex.sort_unstable();
-        simplices.push(simplex);
+        count += 1;
+        let start = simplices.len();
+        simplices.extend(clique.iter().map(|&x| x as u32));
+        simplices[start..].sort_unstable();
         Ok(true)
     });
     if !complete.ok()? {
         return None;
     }
-    simplices.sort_unstable();
-    Some(simplices.concat())
+    let mut sorted: Vec<&[u32]> = simplices.chunks_exact(width).collect();
+    sorted.sort_unstable();
+    Some(sorted.concat())
 }
 
 /// Hasher for keys that are sums of point keys.
@@ -479,6 +486,23 @@ struct Engine {
     hot: Vec<[u32; 3]>,
     /// The direction of the current ray.
     direction: Vec<i64>,
+    ray: Ray,
+}
+
+/// The current ray: the fibres whose least pair can change along it, each
+/// once, with the number of steps from its start until the next change, so
+/// that only fibres that change are scanned again.
+#[derive(Debug, Default)]
+struct Ray {
+    fibres: Vec<u32>,
+    changes: Vec<i64>,
+    /// Steps made.
+    at: i64,
+    /// Fibres updated.
+    touched: Vec<u32>,
+    /// The number of the last ray through every fibre, and of this one.
+    last: Vec<u32>,
+    number: u32,
 }
 
 /// An [`Engine`] whose numbers of the degree-3 fibres are being made: for
@@ -517,6 +541,12 @@ impl Tables {
 
     /// `None` if the coordinates are too large.
     fn new(points: &Matrix) -> Option<Self> {
+        Self::refining(points, None)
+    }
+
+    /// Only the pairs of least `omega` in their fibre compete, so that a
+    /// triangulation refines the subdivision of `omega`.
+    fn refining(points: &Matrix, omega: Option<&[i64]>) -> Option<Self> {
         let n = points.rows();
         let mut keys = vec![0u64; n];
         let mut place = 1u64;
@@ -546,6 +576,13 @@ impl Tables {
                 lists[f as usize].push((a as u32, b as u32));
                 fibre_of[a * n + b] = f;
                 fibre_of[b * n + a] = f;
+            }
+        }
+        if let Some(omega) = omega {
+            for list in &mut lists {
+                let sum = |p: &(u32, u32)| omega[p.0 as usize] + omega[p.1 as usize];
+                let least = list.iter().map(sum).min()?;
+                list.retain(|p| sum(p) == least);
             }
         }
         let mut starts = vec![0u32];
@@ -580,6 +617,10 @@ impl Tables {
             penalty: 0,
             hot: Vec::new(),
             direction: vec![0; n],
+            ray: Ray {
+                last: vec![0; lists.len()],
+                ..Ray::default()
+            },
             cubic: Numbers::default(),
         };
         Some(Self {
@@ -763,28 +804,87 @@ impl Engine {
         }
     }
 
-    /// The smallest integer step along `direction`, which is nonzero on
-    /// `support`, after which some fibre has a new least pair.
-    fn next_region(&self, support: &[usize]) -> Option<i64> {
-        let mut step: Option<i64> = None;
+    /// Steps along `direction` until the fibre has a new least pair;
+    /// `i64::MAX` if it never has.
+    fn change(&self, f: usize) -> i64 {
+        let (a, c) = self.pair(self.least[f] as usize);
+        let least = self.heights[a] + self.heights[c];
+        let slope = self.direction[a] + self.direction[c];
+        let mut step = i64::MAX;
+        for i in self.range(f) {
+            let (a, c) = self.pair(i);
+            let other = self.direction[a] + self.direction[c];
+            if other < slope {
+                let gap = self.heights[a] + self.heights[c] - least;
+                step = step.min(gap / (slope - other) + 1);
+            }
+        }
+        step
+    }
+
+    /// Starts a ray along `direction`, which is nonzero on `support`.
+    fn begin_ray(&mut self, support: &[usize]) {
+        let mut ray = std::mem::take(&mut self.ray);
+        ray.fibres.clear();
+        ray.changes.clear();
+        ray.touched.clear();
+        ray.at = 0;
+        ray.number = ray.number.wrapping_add(1);
+        if ray.number == 0 {
+            ray.last.fill(0);
+            ray.number = 1;
+        }
         for &p in support {
             for b in 0..self.n {
-                let f = self.fibre_of[p * self.n + b] as usize;
-                let (a, c) = self.pair(self.least[f] as usize);
-                let least = self.heights[a] + self.heights[c];
-                let slope = self.direction[a] + self.direction[c];
-                for i in self.range(f) {
-                    let (a, c) = self.pair(i);
-                    let other = self.direction[a] + self.direction[c];
-                    if other < slope {
-                        let gap = self.heights[a] + self.heights[c] - least;
-                        let t = gap / (slope - other) + 1;
-                        step = Some(step.map_or(t, |s| s.min(t)));
+                let f = self.fibre_of[p * self.n + b];
+                if ray.last[f as usize] != ray.number {
+                    ray.last[f as usize] = ray.number;
+                    let change = self.change(f as usize);
+                    if change != i64::MAX || self.tied[f as usize] {
+                        ray.fibres.push(f);
+                        ray.changes.push(change);
                     }
                 }
             }
         }
-        step
+        self.ray = ray;
+    }
+
+    /// Goes to the next point of the ray where some fibre has a new least
+    /// pair; `false` if there is none within the bounds of a ray.
+    fn next_region(&mut self, support: &[usize]) -> bool {
+        let mut ray = std::mem::take(&mut self.ray);
+        let next = ray.changes.iter().copied().min().unwrap_or(i64::MAX);
+        let found = next <= RAY_LIMIT && next - ray.at <= STEP_LIMIT;
+        if found {
+            for &p in support {
+                self.heights[p] += (next - ray.at) * self.direction[p];
+            }
+            ray.at = next;
+            for (&f, change) in ray.fibres.iter().zip(&mut ray.changes) {
+                // A pair is tied one step before it is the only least one.
+                let f = f as usize;
+                if *change <= next + 1 || self.tied[f] {
+                    self.update(f);
+                    ray.touched.push(f as u32);
+                    *change = self.change(f).saturating_add(next);
+                }
+            }
+        }
+        self.ray = ray;
+        found
+    }
+
+    /// Back to the start of the ray.
+    fn undo_ray(&mut self, support: &[usize]) {
+        let ray = std::mem::take(&mut self.ray);
+        for &p in support {
+            self.heights[p] -= ray.at * self.direction[p];
+        }
+        for &f in &ray.touched {
+            self.update(f as usize);
+        }
+        self.ray = ray;
     }
 
     /// Moves the heights by `step` times the direction.
@@ -1304,16 +1404,11 @@ fn descend(
                     -1
                 };
             }
-            let mut total = 0i64;
+            engine.begin_ray(&support);
             for _ in 0..REGIONS {
-                let Some(step) = engine.next_region(&support) else {
-                    break;
-                };
-                if step > STEP_LIMIT || total + step > RAY_LIMIT {
+                if !engine.next_region(&support) {
                     break;
                 }
-                engine.go(&support, step);
-                total += step;
                 if engine.ties != 0
                     || engine.score() > at.best + ALLOWANCE
                     || at.visited.contains(&engine.hash)
@@ -1329,12 +1424,12 @@ fn descend(
                     choice = Some(Move {
                         energy: reached,
                         direction: support.iter().map(|&p| (p, engine.direction[p])).collect(),
-                        step: total,
+                        step: engine.ray.at,
                     });
                 }
             }
             if !improved {
-                engine.go(&support, -total);
+                engine.undo_ray(&support);
             }
             for &p in &support {
                 engine.direction[p] = 0;

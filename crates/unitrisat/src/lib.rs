@@ -174,7 +174,8 @@
 //! can find a triangulation where the complete formula does not fit in memory.
 //! Before that, a search for a flag or quadratic triangulation tries two
 //! methods that need no simplices: the height search of D. Corey and S. Payne
-//! ([arXiv 2612.09770](https://arxiv.org/abs/2612.09770)), and a SAT search
+//! ([arXiv 2612.09770](https://arxiv.org/abs/2612.09770)) with the
+//! projections of the same paper, and a SAT search
 //! over the edges and the sums of two and three lattice points, a view taken
 //! from them and from J. A. De Loera, L. Ferroni, A. H. Morales and J. Rambau
 //! ([arXiv 2606.11014](https://arxiv.org/abs/2606.11014)), which can also show

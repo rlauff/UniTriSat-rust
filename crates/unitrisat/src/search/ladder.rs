@@ -5,11 +5,13 @@
 //! next rung offers more candidates, and the last rung offers all of them, so
 //! that a search which exhausts the ladder is exact.
 //!
-//! The first rung ([`front`]) offers the simplices of one regular
-//! triangulation that needed no search. It goes through the same formula,
-//! classifiers and visitors as every other set, so nothing depends on where
-//! the candidates came from; the formula of a single triangulation is solved
-//! by propagation.
+//! The first rung for 100 points or more, if the search asked for it
+//! ([`Ladder::rescue`]), offers a triangulation that repeated projection gives
+//! without a search ([`heights::Projection`]). The next one ([`front`]) offers
+//! the simplices of one regular triangulation that needed no search. It goes
+//! through the same formula, classifiers and visitors as every other set, so
+//! nothing depends on where the candidates came from; the formula of a single
+//! triangulation is solved by propagation.
 //!
 //! If the fronts fail, a longer search for a lattice point that shows that
 //! there is no unimodular triangulation follows
@@ -37,6 +39,9 @@ use unitrisat_core::{
 /// Where the next candidates come from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Rung {
+    /// A regular unimodular triangulation by repeated projection, with this
+    /// many attempts of [`Rung::Front`] to follow.
+    Projection { attempts: usize },
     /// A regular unimodular triangulation, with this many attempts left.
     Front { attempts: usize },
     /// No candidates, but maybe a proof that there is no unimodular
@@ -63,6 +68,8 @@ pub(super) struct Candidates {
     /// If the candidates are exactly the simplices of one regular
     /// triangulation: heights that prove it, one per point.
     pub(super) heights: Option<Vec<Integer>>,
+    /// With heights: whether the triangulation is proven to be flag as well.
+    pub(super) flag: bool,
 }
 
 /// The sequence of candidate sets of one search.
@@ -112,6 +119,10 @@ const RESCUE_FROM: usize = 100;
 /// too much memory; where it fails it costs time (2.3 s on one polytope of
 /// dimension 3 whose candidate sets take 3.4 s).
 const RESCUE_DIMENSION: usize = 5;
+
+/// The least number of lattice points for the projections before the fronts.
+/// For fewer, a front takes milliseconds.
+const PROJECT_FROM: usize = 100;
 
 /// Simplices of one front at most. Fronts end at their first defect, so only
 /// triangulations with more simplices are given up.
@@ -173,12 +184,18 @@ impl Ladder {
         }
     }
 
-    /// After the fronts, the facet normals and the height search are tried
-    /// before simplices are listed. For searches that are content with any
-    /// unimodular or any regular unimodular triangulation, and do not run the
-    /// height search themselves.
-    pub(super) fn rescue(&mut self) {
+    /// Projections are tried before the fronts, and after these the facet
+    /// normals and the height search before simplices are listed. For searches
+    /// that are content with any unimodular or any regular unimodular
+    /// triangulation, and do not run the height search themselves.
+    pub(super) fn rescue(&mut self, geometry: &Geometry) {
         self.rescue = true;
+        if let Rung::Front { attempts } = self.rung
+            && attempts > 0
+            && geometry.projected_points().rows() >= PROJECT_FROM
+        {
+            self.rung = Rung::Projection { attempts };
+        }
     }
 
     /// Whether there is no unimodular triangulation, so that
@@ -201,6 +218,23 @@ impl Ladder {
                 return Ok(None);
             }
             match self.rung {
+                Rung::Projection { attempts } => {
+                    let (points, facets) = (geometry.projected_points(), geometry.hull_facets());
+                    let mut projection = heights::Projection::new(points, facets, 1);
+                    let found = projection.advance(false, 0, &mut || interrupted());
+                    if found.is_none() && interrupted() {
+                        return Ok(None);
+                    }
+                    self.rung = Rung::Front { attempts };
+                    if let Some(found) = found {
+                        return Ok(Some(Candidates {
+                            labels: found.simplices,
+                            complete: false,
+                            heights: Some(found.heights),
+                            flag: false,
+                        }));
+                    }
+                }
                 Rung::Front { attempts } => {
                     let Some(left) = attempts.checked_sub(1) else {
                         self.rung = Rung::Decomposition;
@@ -269,6 +303,7 @@ impl Ladder {
                                     labels: found.labels,
                                     complete: found.complete,
                                     heights: None,
+                                    flag: false,
                                 }));
                             }
                         }
@@ -284,6 +319,7 @@ impl Ladder {
                         labels,
                         complete: true,
                         heights: None,
+                        flag: false,
                     }));
                 }
             }
@@ -368,6 +404,7 @@ fn regular(found: front::Regular, width: usize) -> Candidates {
         labels: simplices.concat(),
         complete: false,
         heights: Some(found.heights),
+        flag: false,
     }
 }
 
@@ -384,6 +421,7 @@ fn quadratic(geometry: &Geometry, interrupted: &(dyn Fn() -> bool + Sync)) -> Op
         labels: found.simplices,
         complete: false,
         heights: Some(found.heights),
+        flag: true,
     })
 }
 
@@ -460,6 +498,14 @@ mod tests {
 
     fn geometry(vertices: &Matrix) -> Geometry {
         Geometry::new(vertices, Simplices::Unimodular).unwrap()
+    }
+
+    /// Without simplices, for many points.
+    fn points(vertices: &Matrix) -> Geometry {
+        let simplices = Simplices::Unimodular;
+        let geometry =
+            Geometry::without_candidates::<false>(vertices, simplices, &|| false, &mut |_| {});
+        geometry.unwrap().unwrap()
     }
 
     /// The ladder without its shortcut for small inputs and without fronts.
@@ -582,16 +628,6 @@ mod tests {
     #[test]
     fn the_height_search_offers_quadratic_triangulations() {
         // 126 points in dimension 5; the alcoved triangulation is quadratic.
-        let points = |vertices: &Matrix| {
-            Geometry::without_candidates::<false>(
-                vertices,
-                Simplices::Unimodular,
-                &|| false,
-                &mut |_| {},
-            )
-            .unwrap()
-            .unwrap()
-        };
         let large = points(&families::scaled_simplex(5, 4).unwrap());
         let mut ladder = Ladder::starting(&large, Rung::Heights);
         let found = ladder.climb(&large, &|| false).unwrap().unwrap();
@@ -629,7 +665,7 @@ mod tests {
         ] {
             let mut ladder = near_only(geometry);
             if rescue {
-                ladder.rescue();
+                ladder.rescue(geometry);
             }
             assert!(ladder.climb(geometry, &|| true).unwrap().is_none());
             let candidates = ladder.climb(geometry, &|| false).unwrap().unwrap();
@@ -650,6 +686,32 @@ mod tests {
         assert!(!ladder.is_refuted());
         assert!(ladder.climb(&geometry, &|| false).unwrap().is_none());
         assert!(ladder.is_refuted());
+    }
+
+    #[test]
+    fn projections_come_before_the_fronts_if_asked_for() {
+        // 126 points in dimension 5.
+        let large = points(&families::scaled_simplex(5, 4).unwrap());
+        let next = Rung::Front { attempts: FRONTS };
+        let mut ladder = Ladder::new(&large);
+        assert_eq!(ladder.rung, next);
+        ladder.rescue(&large);
+        let first = Rung::Projection { attempts: FRONTS };
+        assert_eq!(ladder.rung, first);
+        assert!(ladder.climb(&large, &|| true).unwrap().is_none());
+        assert_eq!(ladder.rung, first);
+        let found = ladder.climb(&large, &|| false).unwrap().unwrap();
+        assert_eq!(ladder.rung, next);
+        assert!(found.heights.is_some() && !found.complete);
+        assert_eq!(found.labels.len(), 1024 * 6);
+        // Few points start with a front, or with all simplices.
+        for side in [2, 3] {
+            let few = points(&families::scaled_simplex(5, side).unwrap());
+            let mut ladder = Ladder::new(&few);
+            let rung = ladder.rung;
+            ladder.rescue(&few);
+            assert_eq!(ladder.rung, rung);
+        }
     }
 
     #[test]

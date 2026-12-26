@@ -42,6 +42,45 @@ fn unimodularity_of_cliques() {
 }
 
 #[test]
+fn both_clique_searches_agree() {
+    let mut state = 1u64;
+    for n in (0..80).chain([200]) {
+        let mut graph = Graph::new(n);
+        for b in 0..n {
+            for a in 0..b {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1);
+                if state >> 61 < (n % 6) as u64 {
+                    graph.insert(a, b);
+                }
+            }
+        }
+        let sorted = |clique: &[usize]| {
+            let mut clique = clique.to_vec();
+            clique.sort_unstable();
+            clique
+        };
+        let (mut first, mut second) = (Vec::new(), Vec::new());
+        let mut one = |clique: &[usize]| {
+            first.push(sorted(clique));
+            Ok(true)
+        };
+        assert!(cliques(&graph, &mut one).unwrap());
+        let mut other = |clique: &[usize]| {
+            second.push(sorted(clique));
+            Ok(true)
+        };
+        assert!(cliques_of_large(&graph, &mut other).unwrap());
+        first.sort_unstable();
+        second.sort_unstable();
+        // The empty graph has the empty clique for one of them.
+        assert!(first == second || n == 0);
+        assert!(n < 2 || !cliques_of_large(&graph, &mut |_| Ok(false)).unwrap());
+    }
+}
+
+#[test]
 fn symmetry_groups() {
     let square = Matrix::new(2, SQUARE.to_vec()).unwrap();
     assert_eq!(group::symmetries(&square, 1000).len(), 8);

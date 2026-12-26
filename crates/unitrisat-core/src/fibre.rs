@@ -1844,6 +1844,70 @@ pub(crate) fn cliques(
     cliques_within(graph, &mut Vec::new(), everything, nothing, report)
 }
 
+/// The same as [`cliques`] in another order, for large sparse graphs: every
+/// clique is found from its first vertex in the order of the degrees,
+/// within the graph on the neighbours of that vertex, whose sets are far
+/// smaller than those of a graph with thousands of vertices.
+pub(crate) fn cliques_of_large(
+    graph: &Graph,
+    report: &mut dyn FnMut(&[usize]) -> Result<bool, FibreError>,
+) -> Result<bool, FibreError> {
+    let n = graph.rows.len();
+    let near: Vec<Vec<usize>> = graph.rows.iter().map(|row| members(row)).collect();
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by_key(|&x| near.get(x).map_or(0, Vec::len));
+    let mut done = vec![false; n];
+    // Where a neighbour of the current vertex is in its list.
+    let mut place = vec![0; n];
+    let mut clique = Vec::new();
+    for x in order {
+        let near_x = near.get(x).map_or(&[][..], Vec::as_slice);
+        let mut local = Graph::new(near_x.len());
+        let mut candidates = vec![0u64; local.words];
+        let mut excluded = vec![0u64; local.words];
+        for (i, &y) in near_x.iter().enumerate() {
+            let set = if done.get(y) == Some(&true) {
+                &mut excluded
+            } else {
+                &mut candidates
+            };
+            if let Some(word) = set.get_mut(i >> 6) {
+                *word |= 1 << (i & 63);
+            }
+            if let Some(place) = place.get_mut(y) {
+                *place = i;
+            }
+        }
+        if let Some(done) = done.get_mut(x) {
+            *done = true;
+        }
+        if !near_x.is_empty() && candidates.iter().all(|&w| w == 0) {
+            continue;
+        }
+        for (i, &y) in near_x.iter().enumerate() {
+            for z in members(&meet(graph.row(y), graph.row(x))) {
+                local.insert(i, place.get(z).copied().unwrap_or_default());
+            }
+        }
+        let go = cliques_within(
+            &local,
+            &mut Vec::new(),
+            candidates,
+            excluded,
+            &mut |found| {
+                clique.clear();
+                clique.push(x);
+                clique.extend(found.iter().filter_map(|&i| near_x.get(i)));
+                report(&clique)
+            },
+        )?;
+        if !go {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// Bron-Kerbosch with pivoting: [`cliques`] for the maximal cliques that
 /// contain `clique` and otherwise only `candidates`, none of `excluded`.
 fn cliques_within(

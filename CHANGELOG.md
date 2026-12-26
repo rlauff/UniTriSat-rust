@@ -90,6 +90,17 @@ git; binary `unitrisat`). This is a Rust port of the Julia package
   Santos, arXiv 1405.1687). It passes the same exact certificate.
 - Direct constructions in dimension 9 to 12 are faster: they use the test for
   points below a simplex that lower dimensions had.
+- Repeated projection (`heights::Projection`; Haase, Paffenholz, Piechnik and
+  Santos; Corey and Payne, arXiv 2612.09770, Section 2.2): polytopes are
+  projected along lattice directions, down to a segment if possible, and a
+  quadratic triangulation of the last polytope is lifted and certified exactly.
+  Without `--mode`, searches for the first flag, quadratic, regular or any
+  unimodular triangulation try this first, without flag options from 100 lattice
+  points on. Most smooth reflexive polytopes need no search at all. It has no
+  limit of 5000 lattice points, and a triangulation found by it or by the
+  height search no longer goes through the flag check and its limit of 5120.
+- Along a ray, the height search scans a sum of two points again only when its
+  least pair changes (same results; 2 to 8 times as fast from the squared norm).
 - `Report::heights`: integer heights that induce a triangulation built
   directly, which prove that it is regular.
 - Timeouts and stop requests also end the listing of lattice points (thin

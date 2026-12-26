@@ -246,6 +246,20 @@ fn timeouts_are_summed_up_as_lower_bounds() {
 }
 
 #[test]
+fn a_timeout_in_the_lattice_point_listing_is_a_timeout() {
+    // A thin tetrahedron with 3 * 10^10 lines in its bounding box.
+    let tree = Tree::new();
+    tree.file("thin", "[[0,0,0],[2,30037000500,0],[0,2,0],[0,0,2]]\n");
+    for more in [&[][..], &["--out=found"][..], &["--all"][..]] {
+        let mut args = vec!["thin", "--timeout=0.05", "--terminal-output=none"];
+        args.extend_from_slice(more);
+        let (code, _, err) = tree.run(&args);
+        assert_eq!(code, 0, "{err}");
+        contains(&err, &["warning: the search stopped at --timeout=0.05"]);
+    }
+}
+
+#[test]
 fn output_and_checkpoint_paths_are_named() {
     let tree = Tree::new();
     tree.file("points", TRIANGLE);

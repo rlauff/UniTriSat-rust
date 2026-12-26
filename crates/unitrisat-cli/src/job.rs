@@ -352,7 +352,8 @@ pub struct Stream {
     /// Exact search termination reason.
     pub outcome: Outcome,
     /// Lattice points in the input coordinates, indexed by
-    /// [`Target::point_indices`].
+    /// [`Target::point_indices`]; only the given vertices if a limit ended the
+    /// search while the lattice points were listed.
     pub points: Matrix,
     /// Wall times of consecutive pipeline stages.
     pub timings: StageTimes,
@@ -365,7 +366,9 @@ pub struct Detailed {
     pub row: Row,
     /// Exact search termination reason.
     pub outcome: Outcome,
-    /// Lattice points in the effective full-dimensional coordinates.
+    /// Lattice points in the effective full-dimensional coordinates; the
+    /// given vertices, with no simplex, if a limit ended the search while the
+    /// lattice points were listed.
     pub points: Matrix,
     /// Flat simplex vertex indices into `points`.
     pub simplices: Vec<u32>,
@@ -460,10 +463,11 @@ fn streaming(
     }
     let row = Row::from_report(index, &report, seconds(start));
     let timings = report.timings.into();
+    // Without a geometry a limit ended the search while the lattice points
+    // were listed; nothing went to the sink then.
     let points = report
         .geometry
-        .map(|geometry| geometry.points().clone())
-        .ok_or_else(|| JobError::Panic("the search did not keep its geometry".into()))?;
+        .map_or_else(|| vertices.clone(), |geometry| geometry.points().clone());
     Ok(Stream {
         row,
         outcome: report.outcome,
@@ -487,17 +491,23 @@ pub fn run_detailed(
         .keep_geometry()
         .run()?;
     let row = Row::from_report(index, &report, seconds(start));
-    let geometry = report
-        .geometry
-        .ok_or_else(|| JobError::Panic("the search did not keep its geometry".into()))?;
+    // Without a geometry a limit ended the search while the lattice points
+    // were listed: there is no simplex and no triangulation then.
+    let (simplices, points) = match &report.geometry {
+        Some(geometry) => (
+            geometry
+                .simplices()
+                .flat_map(|simplex| simplex.points().iter().copied())
+                .collect(),
+            geometry.projected_points().clone(),
+        ),
+        None => (Vec::new(), vertices.clone()),
+    };
     Ok(Detailed {
         row,
         outcome: report.outcome,
-        simplices: geometry
-            .simplices()
-            .flat_map(|simplex| simplex.points().iter().copied())
-            .collect(),
-        points: geometry.projected_points().clone(),
+        simplices,
+        points,
         triangulations: report.triangulations,
         timings: report.timings.into(),
     })

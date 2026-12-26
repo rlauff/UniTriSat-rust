@@ -119,8 +119,9 @@ completion order:
 
 `index` is the input position, `points` the lattice points in the input
 coordinates (also for lower-dimensional input), and each triangulation a list
-of simplices of indices into `points`. Lines are written only when a polytope
-completes; failed polytopes get none. Both options are saved in resume
+of simplices of indices into `points`. If `--timeout` ends a search while the
+lattice points are listed, `points` has only the given vertices. Lines are
+written only when a polytope completes; failed polytopes get none. Both options are saved in resume
 snapshots: a resumed run appends to the same `--out` file (dropping a line
 torn by a crash) and does not repeat polytopes completed earlier.
 

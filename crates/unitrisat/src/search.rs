@@ -640,7 +640,8 @@ pub struct Report {
     /// The geometry, with [`Search::keep_geometry`] or when retaining
     /// triangulations of a search from vertices. With
     /// [`Settings::short_first`] it has the simplices of the last candidate
-    /// set only ([`Geometry::has_all_simplices`]).
+    /// set only ([`Geometry::has_all_simplices`]). `None` also if a limit
+    /// ended the search while the lattice points were listed.
     pub geometry: Option<Geometry>,
     /// Heights that induce the target found, one for each lattice point, if
     /// the search has them without a regularity test

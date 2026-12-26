@@ -82,7 +82,8 @@ struct SavedSettings {
     solver: String,
     all: bool,
     regular: bool,
-    /// Of versions with this option.
+    /// The fields that are not saved again when they are off belong to options
+    /// of earlier versions.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     regular_learn: bool,
     flag: bool,
@@ -90,7 +91,7 @@ struct SavedSettings {
     flag_sat: bool,
     #[serde(default)]
     flag_carrier: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     break_symmetries: bool,
     #[serde(default)]
     short_first: Option<bool>,
@@ -116,7 +117,7 @@ impl From<Settings> for SavedSettings {
             flag: s.flag,
             flag_sat: s.flag_sat,
             flag_carrier: s.flag_carrier,
-            break_symmetries: s.break_symmetries,
+            break_symmetries: false,
             short_first: s.short_first,
             max_solutions: s.max_solutions,
             max_regularity_tests: s.max_regularity_tests,
@@ -128,7 +129,12 @@ impl From<Settings> for SavedSettings {
 impl SavedSettings {
     /// An option that is on and exists in earlier versions only.
     fn removed(&self) -> Option<&'static str> {
-        self.regular_learn.then_some("--regular-learn")
+        [
+            (self.regular_learn, "--regular-learn"),
+            (self.break_symmetries, "--break-symmetries"),
+        ]
+        .into_iter()
+        .find_map(|(on, option)| on.then_some(option))
     }
 
     /// The settings to continue with; an error if they need a removed option.
@@ -143,7 +149,8 @@ impl SavedSettings {
 
     /// Whether results with these settings answer the request `now`.
     fn same_query(&self, now: Settings) -> Result<bool, ResumeError> {
-        Ok(self.removed().is_none() && same_query(self.decode()?, now))
+        // Breaking symmetries kept the answers.
+        Ok(!self.regular_learn && same_query(self.decode()?, now))
     }
 
     /// The settings without the removed options.
@@ -162,7 +169,6 @@ impl SavedSettings {
             .with_flag(self.flag)
             .with_flag_sat(self.flag_sat)
             .with_flag_carrier(self.flag_carrier)
-            .with_break_symmetries(self.break_symmetries)
             .with_short_first(self.short_first)
             .with_max_solutions(self.max_solutions)
             .with_max_regularity_tests(self.max_regularity_tests)
@@ -233,9 +239,9 @@ impl From<SavedTimings> for crate::job::StageTimes {
     }
 }
 fn same_query(a: Settings, b: Settings) -> bool {
-    // Symmetry breaking and searching short simplices first change execution
-    // and observed candidate counts, but preserve the requested existence
-    // result. They are not a different query.
+    // Searching short simplices first changes execution and observed candidate
+    // counts, but preserves the requested existence result. It is not a
+    // different query.
     a.simplices == b.simplices
         && a.goal == b.goal
         && a.regular == b.regular
@@ -820,16 +826,6 @@ impl Session {
             ));
         }
         let mut warnings = Vec::new();
-        if settings.break_symmetries {
-            if settings.goal == Goal::All {
-                warnings.push(
-                    "--break-symmetries is ignored with --all\na complete list needs every triangulation"
-                        .into(),
-                );
-            } else {
-                warnings.push("with --break-symmetries, the counts are observed lower bounds\nwhether a triangulation of the requested type exists is still decided exactly".into());
-            }
-        }
         if settings.flag_sat && settings.flag {
             warnings.push("--flag is redundant with --flag-sat\n--flag-sat already finds only flag triangulations; --flag independently checks each of them again".into());
         }

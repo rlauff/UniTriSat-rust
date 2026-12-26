@@ -545,8 +545,7 @@ fn every_formula_step_can_be_interrupted() {
     let geometry = Geometry::new(&cube, Simplices::Unimodular).unwrap();
     let restricted = Settings::default()
         .with_flag_sat(true)
-        .with_flag_carrier(true)
-        .with_break_symmetries(true);
+        .with_flag_carrier(true);
     for mode in MODES {
         for settings in [Settings::default(), restricted] {
             let settings = settings.with_mode(mode);
@@ -561,8 +560,8 @@ fn every_formula_step_can_be_interrupted() {
                     .is_some()
             );
             let checks = calls.into_inner();
-            assert!(checks >= 3, "{mode:?}: {checks} checks");
-            // Stopping at any check, the pair rows included, ends the build.
+            assert!(checks >= 2, "{mode:?}: {checks} checks");
+            // Stopping at any check ends the build.
             for allowed in 0..checks {
                 let calls = AtomicUsize::new(0);
                 let after = || calls.fetch_add(1, Ordering::SeqCst) >= allowed;
@@ -725,9 +724,7 @@ fn short_first_keeps_existence_with_every_constraint() {
         for settings in [
             plain.with_flag_sat(true),
             plain.with_flag_carrier(true),
-            plain.with_break_symmetries(true),
             plain.with_regular(true).with_flag_carrier(true),
-            plain.with_flag_sat(true).with_break_symmetries(true),
         ] {
             for mode in [Mode::Split, Mode::Compact] {
                 let settings = settings.with_mode(mode);
@@ -849,7 +846,6 @@ fn default_searches_with_fronts_agree_with_complete_ones() {
             plain.with_regular(true).with_flag(true),
             plain.with_flag_sat(true),
             plain.with_regular(true).with_flag_carrier(true),
-            plain.with_break_symmetries(true),
         ] {
             let expected = Search::new(&vertices, &settings.with_mode(Mode::Compact))
                 .run()

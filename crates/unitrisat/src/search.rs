@@ -26,7 +26,6 @@ use unitrisat_core::{
     lattice,
     matrix::Matrix,
     quadratic::Quadratic,
-    symmetry,
 };
 
 mod classification_progress;
@@ -292,7 +291,7 @@ impl<'a> Search<'a> {
     ///
     /// [`Candidate::is_target`] tells them apart. Candidates excluded by
     /// SAT-level restrictions ([`Settings::flag_sat`],
-    /// [`Settings::flag_carrier`], [`Settings::break_symmetries`]) are never
+    /// [`Settings::flag_carrier`]) are never
     /// encountered. So that it meets each candidate once, the search uses all
     /// simplices from the start, unless [`Settings::short_first`] is
     /// `Some(true)`.
@@ -568,8 +567,7 @@ impl<'a> Candidate<'a> {
 /// The work between two checks runs to its end, so a search can return
 /// later than the stop or the deadline by the time of one such step:
 /// projection, hull and lattice points, sorting the faces of the simplices,
-/// verifying a triangulation that was built directly, detecting symmetries
-/// ([`Settings::break_symmetries`]), adding the flag or carrier constraints
+/// verifying a triangulation that was built directly, adding the flag or carrier constraints
 /// ([`Settings::flag_sat`], [`Settings::flag_carrier`]), or computing the
 /// central simplices. A search that ends before solving
 /// has zero counts, and still returns its geometry when asked to keep it, but
@@ -690,8 +688,7 @@ impl Report {
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Counts {
-    /// Triangulations encountered, targets or not. With
-    /// [`Settings::break_symmetries`] or a
+    /// Triangulations encountered, targets or not. With a
     /// SAT-level flag restriction ([`Settings::flag_sat`],
     /// [`Settings::flag_carrier`]), triangulations excluded before being
     /// reached are not counted. Neither are they in a search for the first
@@ -1538,12 +1535,6 @@ impl<'g> Formula<'g> {
         let labels = geometry.labels();
         let width = points.columns().saturating_add(1);
         let count = geometry.simplex_count();
-        let symmetries = (settings.break_symmetries && settings.goal == Goal::First)
-            .then(|| symmetry::detect(points, labels, width))
-            .transpose()?;
-        if interrupted() {
-            return Ok(None);
-        }
         let constrain = |cnf| -> Result<Option<Cnf>, Inner> {
             let cnf = if settings.flag_sat {
                 match cnf::with_flag_until(cnf, labels, width, points.rows(), interrupted)? {
@@ -1558,10 +1549,7 @@ impl<'g> Formula<'g> {
             } else {
                 cnf
             };
-            Ok(Some(match &symmetries {
-                Some(symmetries) => cnf::with_symmetries(cnf, symmetries)?,
-                None => cnf,
-            }))
+            Ok(Some(cnf))
         };
         let Some(central) = lattice::central_until(points, labels, geometry.faces(), interrupted)?
         else {
@@ -1569,7 +1557,7 @@ impl<'g> Formula<'g> {
         };
         // Blocking clauses name the simplex variables only, so a triangulation
         // is found once although the formula has auxiliary variables.
-        let formula = if settings.restricts_to_flag() || symmetries.is_some() {
+        let formula = if settings.restricts_to_flag() {
             let cnf = cnf::compact(count, geometry.faces(), &central)?;
             let central = central.simplices().to_vec();
             if interrupted() {

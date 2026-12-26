@@ -387,7 +387,6 @@ fn warnings_are_printed_once_per_run() {
         assert_eq!(err.matches("warning: ").count(), 1, "{err}");
         err
     };
-    contains(&run(&["--break-symmetries"]), &["lower bounds\n  "]);
     contains(
         &run(&["--flag", "--flag-sat"]),
         &["--flag is redundant with --flag-sat\n  "],

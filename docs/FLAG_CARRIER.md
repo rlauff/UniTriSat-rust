@@ -50,10 +50,6 @@ flag targets. With `--regular`, non-flag candidates skip regularity testing;
 flag candidates receive the existing exact regularity test. This is not a
 replacement of exact regularity by necessary height inequalities.
 
-Symmetry breaking is compatible because lattice automorphisms transport point
-sums, supports and their clique conditions. Its existing first-target-only
-policy remains unchanged.
-
 ## Work and resource limits
 
 For `n` lattice points, the preprocessing enumerates
@@ -84,8 +80,7 @@ Capped, interrupted or timed-out searches do not prove absence. With `--regular`
 a complete search can instead find flags but no quadratic target.
 
 `--all` enumerates all requested targets. Caps still limit encountered candidates,
-including non-flag rejections. Symmetry breaking retains
-their documented effects on observed counts. `--max-regularity-tests` is accepted
+including non-flag rejections. `--max-regularity-tests` is accepted
 with `--regular --flag-carrier`, but has no effect: carrier mode already skips
 all non-flag regularity tests, without setting `reglimit`.
 

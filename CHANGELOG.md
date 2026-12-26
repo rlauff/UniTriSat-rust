@@ -83,9 +83,7 @@ git; binary `unitrisat`). This is a Rust port of the Julia package
   cddlib and GMP rationals) and flagness (`--flag`); quadratic (regular and
   flag) triangulations by combining them.
 - SAT encoding of flagness (`--flag-sat`).
-- Carrier constraints with exact flag checking (`--flag-carrier`) and
-  optional symmetry breaking for first-solution searches
-  (`--break-symmetries`).
+- Carrier constraints with exact flag checking (`--flag-carrier`).
 - SAT solvers PicoSAT (default), CaDiCaL and Kissat (first-solution searches,
   not on Windows); split and compact solving modes.
 - Command-line tool for text files of polytopes: parallel processing of
@@ -173,6 +171,8 @@ The git tag `pairwise-formula` has the last version with the removed parts.
   `SettingsError::RegularLearnRequiresRegular` and, in the low-level stages,
   the conflicts of a `Classification`. A checkpoint with this option on is
   refused with a message that names the last version that can resume it.
+- `--break-symmetries` and `Settings::break_symmetries` are gone, with the
+  module `symmetry` of the low-level stages. Checkpoints as above.
 - The `job` module and `Detailed`/`JobError` are gone. Use `Search` and its
   `Report`, or `triangulate`, which now returns a `Report`; errors are
   `unitrisat::Error`. Resumable batch jobs moved into the command-line tool.

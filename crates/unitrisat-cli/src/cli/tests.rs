@@ -34,7 +34,6 @@ fn direct_help_lists_flags_and_no_commands_or_dataset_paths() {
         "--flag",
         "--flag-sat",
         "--flag-carrier",
-        "--break-symmetries",
         "--all",
         "--checkpoint",
         "--terminal-output",
@@ -455,7 +454,6 @@ fn snapshot_inherits_settings_and_explicit_defaults_clear_saved_values() {
         "--regular",
         "--flag",
         "--flag-sat",
-        "--break-symmetries",
         "--solver=cadical",
         "--mode=split",
         "--simplices=nondegenerate",
@@ -491,7 +489,6 @@ fn snapshot_inherits_settings_and_explicit_defaults_clear_saved_values() {
         "--regular=false",
         "--flag-triangulation=false",
         "--flag-sat=false",
-        "--break-symmetries=false",
         "--solver=picosat",
         "--mode=auto",
         "--simplices=unimodular",
@@ -1213,97 +1210,6 @@ fn out_cannot_name_a_checkpoint_that_does_not_exist_yet() {
 }
 
 #[test]
-fn symmetry_breaking_parses_and_warns_even_with_quiet_output() {
-    assert!(!parse(&["input"]).unwrap().search.break_symmetries);
-    assert!(
-        parse(&["input", "--break-symmetries"])
-            .unwrap()
-            .search
-            .break_symmetries
-    );
-    assert!(
-        !parse(&["input", "--break-symmetries=false"])
-            .unwrap()
-            .search
-            .break_symmetries
-    );
-    let tree = tempfile::tempdir().unwrap();
-    let input = tree.path().join("points");
-    fs::write(&input, "[[0,0],[1,0],[1,1],[0,1]]\n").unwrap();
-    let (first, _, warning) = run(&input, &["--break-symmetries", "--terminal-output=none"]);
-    assert_eq!(first.unwrap().triangulatable, 1);
-    assert!(warning.contains("is still decided exactly"), "{warning}");
-    assert!(warning.contains("observed lower bounds"), "{warning}");
-    let (all, out, warning) = run(
-        &input,
-        &[
-            "--break-symmetries",
-            "--all",
-            "--terminal-output=none",
-            "--output-format=tsv",
-        ],
-    );
-    assert_eq!(all.unwrap().triangulatable, 1);
-    assert_eq!(out.lines().find_map(Row::parse).unwrap().triangulations, 2);
-    assert!(warning.contains("ignored with --all"), "{warning}");
-    assert!(!warning.contains("observed lower bounds"), "{warning}");
-}
-
-#[test]
-fn resumed_symmetry_override_preserves_the_query_and_completed_rows() {
-    let tree = tempfile::tempdir().unwrap();
-    let input = tree.path().join("points");
-    let checkpoint = tree.path().join("snapshot");
-    fs::write(&input, TRIANGLE.repeat(2)).unwrap();
-    let session = Session::open(
-        Some(&input),
-        None,
-        Some(&checkpoint),
-        Some(Settings::default()),
-    )
-    .unwrap();
-    let old = Row {
-        index: 1,
-        status: Status::Ok,
-        triangulations: 1,
-        regular: 0,
-        flag: 0,
-        quadratic: 0,
-        seconds: 0.125,
-    };
-    session.begin(1).unwrap();
-    session.finish(old).unwrap();
-    session.save().unwrap();
-    let changed = parse(&[checkpoint.to_str().unwrap(), "--break-symmetries"]).unwrap();
-    let resumed =
-        Session::open_positional(&checkpoint, None, |s, r| changed.resolve(s, r)).unwrap();
-    assert!(resumed.settings().break_symmetries);
-    assert_eq!(resumed.completed(1).unwrap(), Some(old));
-    assert!(
-        !resumed
-            .warnings()
-            .iter()
-            .any(|w| w.contains("mixes different requests"))
-    );
-    resumed.save().unwrap();
-    let inherited = parse(&[checkpoint.to_str().unwrap()]).unwrap();
-    let restored =
-        Session::open_positional(&checkpoint, None, |s, r| inherited.resolve(s, r)).unwrap();
-    assert!(restored.settings().break_symmetries);
-    let disabled = parse(&[checkpoint.to_str().unwrap(), "--break-symmetries=false"]).unwrap();
-    let restored =
-        Session::open_positional(&checkpoint, None, |s, r| disabled.resolve(s, r)).unwrap();
-    assert!(!restored.settings().break_symmetries);
-    assert_eq!(restored.completed(1).unwrap(), Some(old));
-    assert!(
-        !restored
-            .warnings()
-            .iter()
-            .any(|w| w.contains("mixes different requests"))
-    );
-}
-
-#[test]
 fn flag_carrier_parsing_requires_supported_solver_and_unimodular_simplices() {
     assert!(!parse(&["input"]).unwrap().search.flag_carrier);
     let parsed = parse(&["input", "--flag-carrier"]).unwrap();
@@ -1616,6 +1522,13 @@ fn removed_options_say_what_replaces_them() {
         (
             &["--regular-learn"],
             ["--regular-learn was removed\n  ", "\n  hint: leave it out"],
+        ),
+        (
+            &["--all", "--break-symmetries"],
+            [
+                "--break-symmetries was removed\n  ",
+                "\n  hint: leave it out",
+            ],
         ),
     ] {
         let error = parse(&[&["polytopes.txt"], args].concat()).unwrap_err();

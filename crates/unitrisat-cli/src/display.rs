@@ -266,17 +266,6 @@ impl Reporter {
                 }
                 .into(),
             ),
-            (
-                "Breaking symmetries:",
-                if !s.break_symmetries {
-                    "disabled"
-                } else if s.goal == Goal::All {
-                    "disabled (ignored with --all)"
-                } else {
-                    "active (verified symmetries only)"
-                }
-                .into(),
-            ),
         ] {
             let _ = writeln!(text, "{label:<37}{value}");
         }

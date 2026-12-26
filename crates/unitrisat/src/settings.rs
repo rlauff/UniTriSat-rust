@@ -174,11 +174,6 @@ pub struct Settings {
     /// `regular`, only flag candidates are tested for regularity. Requires
     /// unimodular simplices. Default: `false`.
     pub flag_carrier: bool,
-    /// Reduce symmetry-equivalent candidates in first-target searches.
-    /// Verified affine lattice symmetries preserve the existence of the
-    /// requested type; encountered counts are then lower bounds, not orbit
-    /// counts. Ignored with [`Goal::All`]. Default: `false`.
-    pub break_symmetries: bool,
     /// Look for the target in small candidate sets before listing all
     /// simplices, which finds triangulations of polytopes far too large for
     /// the complete list. In this order, until a set has a target:
@@ -378,8 +373,6 @@ impl Settings {
         with_flag_sat(flag_sat: bool);
         /// Sets [`Settings::flag_carrier`].
         with_flag_carrier(flag_carrier: bool);
-        /// Sets [`Settings::break_symmetries`].
-        with_break_symmetries(break_symmetries: bool);
         /// Sets [`Settings::short_first`].
         with_short_first(short_first: Option<bool>);
         /// Sets [`Settings::max_solutions`].
@@ -585,7 +578,6 @@ mod tests {
             .with_flag(true)
             .with_flag_sat(true)
             .with_flag_carrier(true)
-            .with_break_symmetries(true)
             .with_short_first(Some(true))
             .with_max_solutions(cap)
             .with_max_regularity_tests(cap)
@@ -599,7 +591,6 @@ mod tests {
             flag: true,
             flag_sat: true,
             flag_carrier: true,
-            break_symmetries: true,
             short_first: Some(true),
             max_solutions: cap,
             max_regularity_tests: cap,
@@ -617,7 +608,6 @@ mod tests {
                 flag: false,
                 flag_sat: false,
                 flag_carrier: false,
-                break_symmetries: false,
                 short_first: None,
                 max_solutions: None,
                 max_regularity_tests: None,

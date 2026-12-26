@@ -615,34 +615,6 @@ fn worker_stage_transitions_keep_following_columns_fixed_across_frames() {
 }
 
 #[test]
-fn symmetry_setting_reports_effective_state_with_aligned_values() {
-    for (enabled, goal, expected) in [
-        (false, Goal::First, "disabled"),
-        (true, Goal::First, "active (verified symmetries only)"),
-        (true, Goal::All, "disabled (ignored with --all)"),
-    ] {
-        let settings = Settings::default()
-            .with_break_symmetries(enabled)
-            .with_goal(goal);
-        let report = Reporter::new(
-            TerminalOutput::parse("initial").unwrap(),
-            false,
-            1,
-            settings,
-        );
-        let mut output = Vec::new();
-        report.initial(&mut output).unwrap();
-        let output = String::from_utf8(output).unwrap();
-        let line = output
-            .lines()
-            .find(|line| line.starts_with("Breaking symmetries:"))
-            .unwrap();
-        assert_eq!(&line[37..], expected);
-        assert_eq!(line[..37].trim_end(), "Breaking symmetries:");
-    }
-}
-
-#[test]
 fn carrier_negative_summary_requires_completion_even_when_models_were_rejected() {
     for status in [Status::Ok, Status::Capped, Status::RegLimit] {
         let settings = Settings::default().with_flag_carrier(true);

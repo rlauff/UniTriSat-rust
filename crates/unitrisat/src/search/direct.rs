@@ -110,8 +110,7 @@ pub(super) enum Answer {
 /// exactly the quadratic triangulations and may answer without a candidate
 /// set.
 ///
-/// `flag`, `flag_sat` and `flag_carrier` have the same targets, and
-/// `break_symmetries` keeps the existence of a target.
+/// `flag`, `flag_sat` and `flag_carrier` have the same targets.
 /// No option concerns the use of points: a unimodular simplex contains no
 /// lattice points but its vertices, so all are used.
 /// Limits on encountered triangulations or regularity tests refer to the

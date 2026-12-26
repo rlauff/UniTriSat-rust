@@ -160,7 +160,6 @@ impl Cli {
         override_field!("flag", flag);
         override_field!("flag_sat", flag_sat);
         override_field!("flag_carrier", flag_carrier);
-        override_field!("break_symmetries", break_symmetries);
         override_field!("short_first", short_first);
         override_field!("max_solutions", max_solutions);
         override_field!("max_regularity_tests", max_regularity_tests);
@@ -262,10 +261,6 @@ pub struct SearchArgs {
     /// requires unimodular simplices and PicoSAT or CaDiCaL.
     #[arg(long, action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true", default_value_t = false, require_equals = true)]
     pub flag_carrier: bool,
-    /// Break verified geometric symmetries for first-target searches; ignored
-    /// with --all. Candidate classification counts become observed lower bounds.
-    #[arg(long, action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true", default_value_t = false, require_equals = true)]
-    pub break_symmetries: bool,
     /// Before listing all simplices, try to build a regular triangulation
     /// directly, then search growing sets of simplices with short edges;
     /// answers stay exact. Default: on for the first unimodular triangulation
@@ -318,7 +313,6 @@ impl SearchArgs {
             .with_flag(self.flag)
             .with_flag_sat(self.flag_sat)
             .with_flag_carrier(self.flag_carrier)
-            .with_break_symmetries(self.break_symmetries)
             .with_short_first(self.short_first)
             .with_max_solutions(NonZeroU64::new(self.max_solutions))
             .with_max_regularity_tests(NonZeroU64::new(self.max_regularity_tests))
@@ -398,6 +392,9 @@ fn removed(option: &str, value: &str) -> Option<&'static str> {
         }
         ("--regular-learn", _) => {
             "--regular-learn was removed\nit skipped some nonregular triangulations and was hardly ever faster\nhint: leave it out; --regular gives the same regular triangulations"
+        }
+        ("--break-symmetries", _) => {
+            "--break-symmetries was removed\nthe search for the first flag or quadratic triangulation breaks symmetries by itself\nhint: leave it out; the answers are the same"
         }
         _ => return None,
     })

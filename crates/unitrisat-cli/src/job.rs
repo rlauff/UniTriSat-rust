@@ -20,8 +20,7 @@ pub const TSV_HEADER: &str =
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Status {
     /// The requested search completed. First-target
-    /// searches report encountered counts, which may omit symmetry-equivalent
-    /// candidates even when the requested target is proved absent.
+    /// searches report encountered counts.
     Ok,
     /// The search was cut short by the solution cap or the timeout: the
     /// counts are lower bounds.

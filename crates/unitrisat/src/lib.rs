@@ -137,9 +137,6 @@
 //!   ones: [`Counts::triangulations`] then counts only those that remain,
 //!   and [`Counts::regular`] is `None` (regular flag triangulations are
 //!   counted in [`Counts::quadratic`]).
-//! - [`Settings::break_symmetries`] removes symmetric copies in
-//!   first-target searches. It preserves whether a target exists; counts are
-//!   lower bounds, not orbit counts.
 //! - [`Settings::short_first`], on by default for the first unimodular
 //!   target, restricts the candidate simplices of a first-target search.
 //!   [`Outcome::Complete`] still means that no target exists, since the last
@@ -172,7 +169,7 @@
 //!
 //! [`Settings::flag_sat`] encodes flagness in the formula,
 //! [`Settings::flag_carrier`] adds carrier constraints and an exact flag
-//! check, and [`Settings::break_symmetries`] adds symmetry-breaking clauses.
+//! check.
 //! With [`Settings::short_first`], the default for the first unimodular
 //! target, a search first tries to build a regular triangulation directly
 //! (then [`Report::heights`] proves its regularity) and searches growing sets
@@ -186,8 +183,7 @@
 //! ([arXiv 2606.11014](https://arxiv.org/abs/2606.11014)), which can also show
 //! that there is none.
 //! The background, measurements and trade-offs are documented on GitHub:
-//! [performance], [flag encoding], [carrier filtering] and
-//! [symmetry breaking].
+//! [performance], [flag encoding] and [carrier filtering].
 //!
 //! # Threads and progress
 //!
@@ -275,7 +271,6 @@
 //! [performance]: https://github.com/rlauff/UniTriSat-rust/blob/main/docs/PERFORMANCE.md
 //! [flag encoding]: https://github.com/rlauff/UniTriSat-rust/blob/main/docs/FLAG_SAT.md
 //! [carrier filtering]: https://github.com/rlauff/UniTriSat-rust/blob/main/docs/FLAG_CARRIER.md
-//! [symmetry breaking]: https://github.com/rlauff/UniTriSat-rust/blob/main/docs/SYMMETRY.md
 //! [rayon]: https://docs.rs/rayon
 //! [repository README]: https://github.com/rlauff/UniTriSat-rust#readme
 //! [`CITATION.cff`]: https://github.com/rlauff/UniTriSat-rust/blob/main/CITATION.cff

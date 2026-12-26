@@ -53,7 +53,6 @@ fn applies_only_where_the_targets_are_the_same() {
         flag.with_flag_sat(true),
         Settings::default().with_flag_sat(true),
         Settings::default().with_flag_carrier(true),
-        quadratic().with_break_symmetries(true),
         flag.with_solver(Solver::Cadical),
         flag.with_timeout(Some(Duration::from_secs(1))),
     ] {

@@ -18,11 +18,9 @@ use crate::solve::MAX_VARIABLES;
 mod compact;
 mod flag_carrier;
 mod flag_sat;
-mod symmetry_sat;
 pub use compact::{Compact, compact};
 pub use flag_carrier::with_flag_carriers;
 pub use flag_sat::{with_flag, with_flag_until};
-pub use symmetry_sat::with_symmetries;
 
 /// Failure to build a formula.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -72,14 +70,6 @@ pub enum CnfError {
         resource: &'static str,
         /// Maximum supported resource count.
         limit: usize,
-    },
-    /// Symmetry constraints were computed for another simplex count.
-    #[error("symmetries describe {expected} simplices, formula has {actual}")]
-    SymmetryShape {
-        /// Simplex count used for symmetry detection.
-        expected: u32,
-        /// Primary variable count of the supplied formula.
-        actual: u32,
     },
     /// The faces were not computed from `n` simplices.
     #[error("the faces do not belong to {0} simplices")]

@@ -35,7 +35,6 @@ fn completed_rows_restored_interrupted_job_restarts() {
         .with_flag(true)
         .with_flag_sat(true)
         .with_flag_carrier(false)
-        .with_break_symmetries(true)
         .with_max_solutions(NonZeroU64::new(15))
         .with_max_regularity_tests(NonZeroU64::new(4))
         .with_timeout(Some(Duration::new(60, 123)));
@@ -892,13 +891,11 @@ fn checkpoints_with_a_removed_option_on_are_refused_by_name() {
     let (_dir, input, checkpoint) = fixture();
     // The field, its value when it is on and off, the option, and whether
     // results found with it still answer the request without it.
-    for (field, on, off, option, same) in [(
-        "regular_learn",
-        serde_json::json!(true),
-        serde_json::json!(false),
-        "--regular-learn",
-        false,
-    )] {
+    let (yes, no) = (serde_json::json!(true), serde_json::json!(false));
+    for (field, on, off, option, same) in [
+        ("regular_learn", &yes, &no, "--regular-learn", false),
+        ("break_symmetries", &yes, &no, "--break-symmetries", true),
+    ] {
         edited(&checkpoint, &input, &|s| s[field] = on.clone());
         let error = Session::open(None, Some(&checkpoint), None, None)
             .err()
@@ -907,7 +904,7 @@ fn checkpoints_with_a_removed_option_on_are_refused_by_name() {
         for part in [option, "was removed", "pairwise-formula"] {
             assert!(error.contains(part), "{field}: {error}");
         }
-        for value in [Some(&off), None] {
+        for value in [Some(off), None] {
             edited(&checkpoint, &input, &|s| match value {
                 Some(value) => s[field] = value.clone(),
                 None => {
@@ -922,7 +919,7 @@ fn checkpoints_with_a_removed_option_on_are_refused_by_name() {
         let mut value: serde_json::Value =
             serde_json::from_slice(&fs::read(&checkpoint).unwrap()).unwrap();
         let mut earlier = value["settings"].clone();
-        earlier[field] = on;
+        earlier[field] = on.clone();
         value["settings_history"] = serde_json::json!([earlier, value["settings"]]);
         fs::write(&checkpoint, serde_json::to_vec(&value).unwrap()).unwrap();
         // Also after the history was written again.
@@ -933,31 +930,6 @@ fn checkpoints_with_a_removed_option_on_are_refused_by_name() {
             session.save().unwrap();
         }
     }
-}
-
-#[test]
-fn snapshots_without_symmetry_field_disable_symmetry_breaking() {
-    let (_dir, input, checkpoint) = fixture();
-    let session = Session::open(
-        Some(&input),
-        None,
-        Some(&checkpoint),
-        Some(Settings::default()),
-    )
-    .unwrap();
-    session.save().unwrap();
-    let mut value: serde_json::Value =
-        serde_json::from_slice(&fs::read(&checkpoint).unwrap()).unwrap();
-    value["settings"]
-        .as_object_mut()
-        .unwrap()
-        .remove("break_symmetries");
-    for settings in value["settings_history"].as_array_mut().unwrap() {
-        settings.as_object_mut().unwrap().remove("break_symmetries");
-    }
-    fs::write(&checkpoint, serde_json::to_vec(&value).unwrap()).unwrap();
-    let restored = Session::open(None, Some(&checkpoint), None, None).unwrap();
-    assert_eq!(restored.settings(), Settings::default());
 }
 
 #[test]
@@ -986,7 +958,7 @@ fn snapshots_without_carrier_field_disable_carrier_filtering() {
 }
 
 #[test]
-fn snapshots_written_with_carrier_and_symmetry_fields_load() {
+fn snapshots_written_with_carrier_field_load() {
     // The settings and runtime layout written by the binary that first
     // shipped `--flag-carrier` and `--break-symmetries`.
     let (_dir, input, checkpoint) = fixture();
@@ -1011,7 +983,7 @@ fn snapshots_written_with_carrier_and_symmetry_fields_load() {
         "flag": false,
         "flag_sat": false,
         "flag_carrier": true,
-        "break_symmetries": true,
+        "break_symmetries": false,
         "max_solutions": null,
         "max_regularity_tests": null,
         "timeout": null
@@ -1038,7 +1010,6 @@ fn snapshots_written_with_carrier_and_symmetry_fields_load() {
             .with_mode(Mode::Compact)
             .with_regular(true)
             .with_flag_carrier(true)
-            .with_break_symmetries(true)
     );
 }
 
@@ -1056,7 +1027,6 @@ fn saved_settings_round_trip_every_field_and_value() {
         base.with_flag(true),
         base.with_flag_sat(true),
         base.with_flag_carrier(true),
-        base.with_break_symmetries(true),
         base.with_short_first(Some(true)),
         base.with_short_first(Some(false)),
         base.with_max_solutions(NonZeroU64::new(9)),

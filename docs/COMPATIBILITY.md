@@ -21,11 +21,6 @@ applied its cap per worker. Without flag filtering every encountered solution
 is tested for regularity; a regularity limit is reported only when a required
 test was actually skipped. Exact regularity witnesses are checked.
 
-`--break-symmetries` preserves requested existence conclusions in first-target
-searches, while candidate and non-target counts are observed lower bounds,
-not orbit counts. It is ignored with `--all`; changing it on resume retains the
-same mathematical request. See [symmetry breaking](SYMMETRY.md).
-
 The file-based CLI has no dataset, chunk or table commands. Plain TSV rows
 remain available with `--output-format=tsv`. Human output includes stage and
 aggregate progress; incomplete searches are labeled separately from proven

@@ -189,7 +189,6 @@ fn settings() -> Settings {
         flag: false,
         flag_sat: false,
         flag_carrier: false,
-        break_symmetries: false,
         short_first: None,
         max_solutions: None,
         max_regularity_tests: None,
@@ -1312,150 +1311,6 @@ fn a_stopping_sink_stops_the_search_with_lower_bounds() {
     }
 }
 
-#[test]
-fn symmetry_breaking_preserves_requested_existence_across_modes() {
-    assert!(!Settings::default().break_symmetries);
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(2)
-        .build()
-        .unwrap();
-    pool.install(|| {
-        for vertices in [
-            families::hypercube(3).unwrap(),
-            Matrix::new(2, vec![-1, 0, 0, -1, 1, 1]).unwrap(),
-            Matrix::new(2, vec![3, -2, 5, -2, 3, -1, 5, -1]).unwrap(),
-            Matrix::new(3, vec![0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 2]).unwrap(),
-        ] {
-            for restriction in [Simplices::Unimodular, Simplices::Nondegenerate] {
-                for (regular, flag, flag_sat) in [
-                    (false, false, false),
-                    (true, false, false),
-                    (false, true, false),
-                    (true, true, false),
-                    (false, false, true),
-                    (true, false, true),
-                    (true, true, true),
-                ] {
-                    let base = Settings {
-                        simplices: restriction,
-                        regular,
-                        flag,
-                        flag_sat,
-                        ..settings()
-                    };
-                    let expected = run_detailed(1, &vertices, &base, Keep::All).unwrap();
-                    for mode in [Mode::Split, Mode::Compact] {
-                        let options = Settings {
-                            mode,
-                            goal: Goal::First,
-                            break_symmetries: true,
-                            ..base
-                        };
-                        let actual = run_detailed(1, &vertices, &options, Keep::All).unwrap();
-                        assert_eq!(
-                            actual.triangulations.is_empty(),
-                            expected.triangulations.is_empty(),
-                            "{options:?}"
-                        );
-                        assert!(
-                            actual
-                                .triangulations
-                                .iter()
-                                .all(|t| expected.triangulations.contains(t)),
-                            "{options:?}"
-                        );
-                        assert_eq!(
-                            actual.outcome,
-                            if expected.triangulations.is_empty() {
-                                Outcome::Complete
-                            } else {
-                                Outcome::Found
-                            },
-                            "{options:?}"
-                        );
-                    }
-                }
-            }
-        }
-    });
-}
-
-#[test]
-fn symmetry_breaking_is_bypassed_for_complete_enumeration() {
-    let vertices = families::hypercube(3).unwrap();
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(2)
-        .build()
-        .unwrap();
-    pool.install(|| {
-        for mode in [Mode::Split, Mode::Compact] {
-            for flag_sat in [false, true] {
-                let base = Settings {
-                    mode,
-                    flag_sat,
-                    regular: true,
-                    flag: true,
-                    ..settings()
-                };
-                let expected = run_detailed(1, &vertices, &base, Keep::All).unwrap();
-                let actual = run_detailed(
-                    1,
-                    &vertices,
-                    &Settings {
-                        break_symmetries: true,
-                        ..base
-                    },
-                    Keep::All,
-                )
-                .unwrap();
-                assert_eq!(actual.triangulations, expected.triangulations);
-                // The quadratic classifier stops testing non-flag candidates
-                // once a regular one is seen, so the regular count is an
-                // order-dependent lower bound under split threads.
-                let deterministic = |row: &Row| {
-                    let (status, triangulations, _, flag, quadratic) = counts_of(row);
-                    (status, triangulations, flag, quadratic)
-                };
-                assert_eq!(deterministic(&actual.row), deterministic(&expected.row));
-                assert_eq!(actual.outcome, Outcome::Complete);
-            }
-        }
-    });
-}
-
-#[test]
-fn symmetry_breaking_supports_solvers_devices_caps_and_progress() {
-    let vertices = families::hypercube(2).unwrap();
-    for backend in [Solver::PicoSat, Solver::Cadical, Solver::Kissat] {
-        if cfg!(windows) && backend == Solver::Kissat {
-            continue;
-        }
-        for mode in [Mode::Split, Mode::Compact] {
-            let options = Settings {
-                mode,
-                solver: backend,
-                flag_sat: true,
-                break_symmetries: true,
-                max_solutions: NonZeroU64::new(1),
-                ..Settings::default()
-            };
-            let row = run_with_progress(1, &vertices, &options, &mut |_| {}).unwrap();
-            assert_eq!(row.flag, 1, "{options:?}");
-            let timed = run(
-                1,
-                &vertices,
-                &Settings {
-                    timeout: Some(Duration::ZERO),
-                    ..options
-                },
-            )
-            .unwrap();
-            assert_eq!(timed.status, Status::Capped);
-            assert_eq!(timed.triangulations, 0);
-        }
-    }
-}
-
 fn carrier_tetrahedron() -> Matrix {
     Matrix::new(3, vec![1, 0, 0, 0, 1, 0, 0, 0, 1, -1, -1, -1]).unwrap()
 }
@@ -1615,7 +1470,7 @@ fn flag_carrier_rejects_higher_missing_cliques_and_skips_their_regularity_tests(
 }
 
 #[test]
-fn flag_carrier_and_symmetry_preserve_targets() {
+fn flag_carrier_with_regularity_preserves_targets() {
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(2)
         .build()
@@ -1631,7 +1486,6 @@ fn flag_carrier_and_symmetry_preserve_targets() {
                         flag_sat,
                         flag_carrier: true,
                         regular: true,
-                        break_symmetries: true,
                         ..settings()
                     };
                     let all = run_detailed(1, &vertices, &options, Keep::All).unwrap();
@@ -1647,7 +1501,8 @@ fn flag_carrier_and_symmetry_preserve_targets() {
                     )
                     .unwrap();
                     assert_eq!(first.outcome, Outcome::Found);
-                    assert_eq!(counts_of(&first.row), (Status::Ok, 1, 1, 1, 1));
+                    // Two solvers may each count one before they stop.
+                    assert_eq!(counts_of(&first.row).0, Status::Ok);
                     assert!(all.triangulations.contains(&first.triangulations[0]));
                 }
             }

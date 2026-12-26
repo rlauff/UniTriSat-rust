@@ -11,7 +11,6 @@ use unitrisat_core::{
     quadratic::QuadraticError,
     regular::RegularError,
     solve::SolveError,
-    symmetry::SymmetryError,
 };
 
 /// Why a search or geometry computation failed.
@@ -96,8 +95,6 @@ pub(crate) enum Inner {
     Faces(#[from] FacesError),
     #[error("formula")]
     Cnf(#[from] CnfError),
-    #[error("symmetry")]
-    Symmetry(#[from] SymmetryError),
     #[error("central simplices")]
     Central(#[from] CentralError),
     #[error("regularity")]
@@ -202,7 +199,6 @@ impl std::error::Error for Error {
             Inner::Near(error) => Some(error),
             Inner::Faces(error) => Some(error),
             Inner::Cnf(error) => Some(error),
-            Inner::Symmetry(error) => Some(error),
             Inner::Central(error) => Some(error),
             Inner::Regular(error) => Some(error),
             Inner::Flag(error) => Some(error),
@@ -239,7 +235,6 @@ impl Inner {
             | Self::Near(NearError::Overflow | NearError::TooManyPoints(_)) => Unsupported,
             Self::Faces(FacesError::Overflow | FacesError::TooManyFaces(_)) => Unsupported,
             Self::Cnf(error) => cnf_kind(error),
-            Self::Symmetry(SymmetryError::TooManySimplices(_)) => Unsupported,
             Self::Regular(error) => regular_kind(error),
             Self::Flag(error) => flag_kind(error),
             Self::Search(error) => search_kind(error, |never| match *never {}),

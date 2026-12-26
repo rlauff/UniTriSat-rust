@@ -82,8 +82,7 @@ git; binary `unitrisat`). This is a Rust port of the Julia package
 - Exact checks for regularity (`--regular`, exact linear programming with
   cddlib and GMP rationals) and flagness (`--flag`); quadratic (regular and
   flag) triangulations by combining them.
-- SAT encoding of flagness (`--flag-sat`) and exact regularity conflict
-  learning (`--regular-learn`), both opt-in.
+- SAT encoding of flagness (`--flag-sat`).
 - Carrier constraints with exact flag checking (`--flag-carrier`) and
   optional symmetry breaking for first-solution searches
   (`--break-symmetries`).
@@ -170,6 +169,10 @@ The git tag `pairwise-formula` has the last version with the removed parts.
   `--backend`. It computed the intersecting pairs, which the compact formula
   does not need. The tool says so, checkpoints ignore a saved backend, and
   `intersection_backend="gpu"` in Julia warns and has no effect.
+- `--regular-learn` and `Settings::regular_learn` are gone, with
+  `SettingsError::RegularLearnRequiresRegular` and, in the low-level stages,
+  the conflicts of a `Classification`. A checkpoint with this option on is
+  refused with a message that names the last version that can resume it.
 - The `job` module and `Detailed`/`JobError` are gone. Use `Search` and its
   `Report`, or `triangulate`, which now returns a `Report`; errors are
   `unitrisat::Error`. Resumable batch jobs moved into the command-line tool.

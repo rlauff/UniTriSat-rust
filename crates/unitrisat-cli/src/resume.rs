@@ -82,7 +82,8 @@ struct SavedSettings {
     solver: String,
     all: bool,
     regular: bool,
-    #[serde(default)]
+    /// Of versions with this option.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     regular_learn: bool,
     flag: bool,
     #[serde(default)]
@@ -111,7 +112,7 @@ impl From<Settings> for SavedSettings {
             solver: s.solver.as_str().into(),
             all: s.goal == Goal::All,
             regular: s.regular,
-            regular_learn: s.regular_learn,
+            regular_learn: false,
             flag: s.flag,
             flag_sat: s.flag_sat,
             flag_carrier: s.flag_carrier,
@@ -125,6 +126,27 @@ impl From<Settings> for SavedSettings {
 }
 
 impl SavedSettings {
+    /// An option that is on and exists in earlier versions only.
+    fn removed(&self) -> Option<&'static str> {
+        self.regular_learn.then_some("--regular-learn")
+    }
+
+    /// The settings to continue with; an error if they need a removed option.
+    fn resumable(&self) -> Result<Settings, ResumeError> {
+        match self.removed() {
+            Some(option) => Err(ResumeError::Invalid(format!(
+                "it was made with {option}, which was removed\nthe last version with it has the git tag pairwise-formula\nhint: start a new run from the input file"
+            ))),
+            None => self.decode(),
+        }
+    }
+
+    /// Whether results with these settings answer the request `now`.
+    fn same_query(&self, now: Settings) -> Result<bool, ResumeError> {
+        Ok(self.removed().is_none() && same_query(self.decode()?, now))
+    }
+
+    /// The settings without the removed options.
     fn decode(&self) -> Result<Settings, ResumeError> {
         let invalid = || ResumeError::Invalid("it has unknown search options".into());
         let settings = Settings::default()
@@ -137,7 +159,6 @@ impl SavedSettings {
             .with_solver(self.solver.parse().map_err(|_| invalid())?)
             .with_goal(if self.all { Goal::All } else { Goal::First })
             .with_regular(self.regular)
-            .with_regular_learn(self.regular_learn)
             .with_flag(self.flag)
             .with_flag_sat(self.flag_sat)
             .with_flag_carrier(self.flag_carrier)
@@ -218,7 +239,6 @@ fn same_query(a: Settings, b: Settings) -> bool {
     a.simplices == b.simplices
         && a.goal == b.goal
         && a.regular == b.regular
-        && a.regular_learn == b.regular_learn
         && a.flag == b.flag
         && a.flag_sat == b.flag_sat
         && a.flag_carrier == b.flag_carrier
@@ -286,7 +306,7 @@ impl LegacyCheckpoint {
                 return Err(invalid());
             }
         }
-        self.settings.decode()
+        self.settings.resumable()
     }
 }
 
@@ -449,7 +469,7 @@ impl Checkpoint {
         {
             return Err(invalid());
         }
-        sparse.settings.decode()?;
+        sparse.settings.resumable()?;
         let mut attempts = BTreeMap::new();
         for attempt in sparse.attempts {
             let index = attempt.index().ok_or_else(invalid)?;
@@ -777,7 +797,7 @@ impl Session {
         ) -> Result<(Settings, RuntimeOptions), ResumeError>,
     ) -> Result<Self, ResumeError> {
         let saved = resume_path.map(load).transpose()?;
-        let saved_settings = saved.as_ref().map(|s| s.settings.decode()).transpose()?;
+        let saved_settings = saved.as_ref().map(|s| s.settings.resumable()).transpose()?;
         let (settings, runtime) = resolve(
             saved_settings,
             saved
@@ -810,9 +830,6 @@ impl Session {
                 warnings.push("with --break-symmetries, the counts are observed lower bounds\nwhether a triangulation of the requested type exists is still decided exactly".into());
             }
         }
-        if settings.regular_learn {
-            warnings.push("with --regular-learn, the triangulation and flag counts are observed lower bounds\nit skips nonregular triangulations; the regular and quadratic counts of a complete search stay exact".into());
-        }
         if settings.flag_sat && settings.flag {
             warnings.push("--flag is redundant with --flag-sat\n--flag-sat already finds only flag triangulations; --flag independently checks each of them again".into());
         }
@@ -844,8 +861,7 @@ impl Session {
                 saved
                     .settings_history
                     .get(i)
-                    .and_then(|s| s.decode().ok())
-                    .is_some_and(|s| !same_query(s, settings))
+                    .is_some_and(|s| !s.same_query(settings).unwrap_or(false))
             }) {
                 warnings.push("this run mixes different requests\nresults completed with other options are kept, but left out of the counts".into());
             }
@@ -1108,7 +1124,7 @@ impl Session {
             .ok_or_else(|| {
                 ResumeError::Invalid("completed result has no request provenance".into())
             })?;
-        Ok(same_query(saved.decode()?, self.settings))
+        saved.same_query(self.settings)
     }
 
     /// All retained completed rows, with their saved completed-stage timings.

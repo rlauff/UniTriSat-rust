@@ -24,9 +24,7 @@
 //!
 //! **Honest results.** The [`Outcome`] says whether the counts are exact:
 //! only [`Outcome::Complete`] means the search was exhausted and the target
-//! count is exact. Classifier conflicts may prune non-target triangulations:
-//! `found` always counts only encountered candidates, even on completion.
-//! A search that
+//! count is exact. A search that
 //! stops at the cap reports [`Outcome::Capped`] even if no further
 //! triangulation exists, and its counts are lower bounds; one that hits the
 //! deadline reports [`Outcome::TimedOut`]. The cap is global in every mode.
@@ -183,9 +181,7 @@ impl Drop for Registration<'_> {
 /// How a search ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Outcome {
-    /// The search was exhausted: the target count is exact. Certified
-    /// conflicts may have excluded non-targets, so `found` counts only the
-    /// candidates actually encountered, not all unfiltered triangulations.
+    /// The search was exhausted: both counts are exact.
     Complete,
     /// [`Goal::First`] found a target triangulation and stopped: a target
     /// exists, and the counts are those seen until then.
@@ -205,7 +201,6 @@ pub struct Enumeration {
     /// How the search ended, and so what the counts mean.
     pub outcome: Outcome,
     /// Triangulations encountered (Julia's `number_of_triangulations_found`).
-    /// With classifier conflicts, omitted non-targets are not counted.
     pub found: u64,
     /// Of those, the targets.
     pub targets: u64,
@@ -214,29 +209,23 @@ pub struct Enumeration {
     pub triangulations: Vec<Vec<u32>>,
 }
 
-/// One classification result, optionally with a certified rejection conflict
-/// and the individual facts the classifier established.
+/// One classification result, with the individual facts the classifier
+/// established.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Classification {
     /// Whether this triangulation is a target.
     pub target: bool,
-    /// A nonempty subset of this rejected triangulation's zero-based simplex
-    /// indices whose joint selection is impossible in any target. Enumerators
-    /// may exclude every triangulation containing this subset. The classifier
-    /// must prove this stronger condition, not merely reject the current model.
-    pub conflict: Option<Vec<u32>>,
     /// Whether the triangulation is regular, if the classifier tested it.
     pub regular: Option<bool>,
     /// Whether the triangulation is flag, if the classifier tested it.
     pub flag: Option<bool>,
 }
 
-/// A target decision without conflict or individual facts.
+/// A target decision without individual facts.
 impl From<bool> for Classification {
     fn from(target: bool) -> Self {
         Self {
             target,
-            conflict: None,
             regular: None,
             flag: None,
         }
@@ -256,9 +245,7 @@ pub trait Classify: Sync {
 
     /// Classifies one model within the deadline and the cancellation of the
     /// search: these also end exact linear programs on the calling thread
-    /// ([`unlimited`] lifts that). May return a certified conflict that
-    /// excludes other non-target models. The default preserves ordinary exact
-    /// enumeration. With conflicts, `found` counts only encountered candidates.
+    /// ([`unlimited`] lifts that).
     fn classify(&self, simplices: &[u32]) -> Result<Classification, Self::Error> {
         self.is_target(simplices).map(Classification::from)
     }
@@ -307,9 +294,6 @@ pub enum EnumerateError<E: std::error::Error + 'static> {
     /// The simplices or central simplices do not belong to the formula.
     #[error("the simplices do not belong to the formula's {0} variables")]
     Mismatch(u32),
-    /// A classifier supplied an empty, accepted, or non-subset conflict.
-    #[error("classifier conflict must be a nonempty subset of a rejected triangulation")]
-    InvalidConflict,
     /// An internal invariant failed. This indicates a bug.
     #[error("internal invariant of the enumeration violated")]
     Internal,
@@ -489,9 +473,7 @@ impl<'a, C: Classify> Search<'a, C> {
         model: &[u32],
         simplices: &mut Vec<u32>,
         kept: &mut Vec<Vec<u32>>,
-        conflict: &mut Vec<u32>,
     ) -> EnumResult<bool, C> {
-        conflict.clear();
         simplices.clear();
         for &variable in model {
             simplices.push(variable.checked_sub(1).ok_or(EnumerateError::Internal)?);
@@ -531,20 +513,6 @@ impl<'a, C: Classify> Search<'a, C> {
                 return Err(EnumerateError::Check(error));
             }
         };
-        if let Some(mut selected) = answer.conflict {
-            if answer.target
-                || selected.is_empty()
-                || selected.iter().any(|s| simplices.binary_search(s).is_err())
-            {
-                self.end(&self.failed);
-                return Err(EnumerateError::InvalidConflict);
-            }
-            selected.sort_unstable();
-            selected.dedup();
-            for simplex in selected {
-                conflict.push(simplex.checked_add(1).ok_or(EnumerateError::Internal)?);
-            }
-        }
         if answer.target {
             self.targets.fetch_add(1, Ordering::SeqCst);
             let keep = match self.options.keep {
@@ -632,7 +600,6 @@ impl<'a, C: Classify> Search<'a, C> {
         };
         let mut model = Vec::new();
         let mut simplices = Vec::new();
-        let mut conflict = Vec::new();
         loop {
             if self.deadline_passed() {
                 break;
@@ -644,14 +611,10 @@ impl<'a, C: Classify> Search<'a, C> {
             match solver.solve(&[], &control)? {
                 Status::Sat => {
                     solver.model_prefix(cnf.simplex_variables(), &mut model)?;
-                    if !self.record(&model, &mut simplices, &mut kept, &mut conflict)? {
+                    if !self.record(&model, &mut simplices, &mut kept)? {
                         break;
                     }
-                    solver.block(if conflict.is_empty() {
-                        &model
-                    } else {
-                        &conflict
-                    })?;
+                    solver.block(&model)?;
                 }
                 Status::Unsat => break,
                 Status::TimedOut => {

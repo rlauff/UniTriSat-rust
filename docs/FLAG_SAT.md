@@ -86,9 +86,3 @@ counters. `--flag` still reports actual completed checks. An exhausted encoded
 search proves no flag triangulation using the selected simplex restriction;
 with unimodular simplices it does not exclude other flag triangulations.
 Existing cap and timeout rules still make incomplete counts lower bounds.
-
-When combined with `--regular --regular-learn`, learned clauses can also skip
-nonregular flag triangulations. The flag count and the
-internal encountered-triangulation count are then observed lower bounds on all
-flag triangulations using the selected simplex restriction. Requested regular/quadratic target counts retain their
-complete-search meaning. See [regularity learning](REGULAR_LEARNING.md).

@@ -461,9 +461,14 @@ fn failures_are_typed_errors() {
     let error = Search::new(&point, &Settings::default()).run().unwrap_err();
     assert_eq!(error.kind(), ErrorKind::Input);
     let square = families::hypercube(2).unwrap();
-    let error = Search::new(&square, &Settings::default().with_regular_learn(true))
-        .run()
-        .unwrap_err();
+    let error = Search::new(
+        &square,
+        &Settings::default()
+            .with_goal(Goal::All)
+            .with_solver(Solver::Kissat),
+    )
+    .run()
+    .unwrap_err();
     assert_eq!(error.kind(), ErrorKind::Settings);
     let error = Search::new(&square, &all())
         .for_each_target(|_| panic!("visitor failed"))
@@ -721,7 +726,6 @@ fn short_first_keeps_existence_with_every_constraint() {
             plain.with_flag_sat(true),
             plain.with_flag_carrier(true),
             plain.with_break_symmetries(true),
-            plain.with_regular(true).with_regular_learn(true),
             plain.with_regular(true).with_flag_carrier(true),
             plain.with_flag_sat(true).with_break_symmetries(true),
         ] {
@@ -845,7 +849,6 @@ fn default_searches_with_fronts_agree_with_complete_ones() {
             plain.with_regular(true).with_flag(true),
             plain.with_flag_sat(true),
             plain.with_regular(true).with_flag_carrier(true),
-            plain.with_regular(true).with_regular_learn(true),
             plain.with_break_symmetries(true),
         ] {
             let expected = Search::new(&vertices, &settings.with_mode(Mode::Compact))

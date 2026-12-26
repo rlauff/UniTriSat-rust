@@ -291,7 +291,6 @@ impl<'a> Search<'a> {
     /// earlier visitor.
     ///
     /// [`Candidate::is_target`] tells them apart. Candidates excluded by
-    /// learned regularity conflicts ([`Settings::regular_learn`]) or by
     /// SAT-level restrictions ([`Settings::flag_sat`],
     /// [`Settings::flag_carrier`], [`Settings::break_symmetries`]) are never
     /// encountered. So that it meets each candidate once, the search uses all
@@ -399,13 +398,13 @@ impl<'a> Search<'a> {
     /// # Examples
     ///
     /// ```
-    /// use unitrisat::{ErrorKind, Goal, Matrix, Outcome, Search, Settings};
+    /// use unitrisat::{ErrorKind, Goal, Matrix, Outcome, Search, Settings, Solver};
     /// let square = Matrix::new(2, vec![0, 0, 1, 0, 0, 1, 1, 1])?;
     /// let all = Settings::default().with_goal(Goal::All);
     /// let report = Search::new(&square, &all).run()?;
     /// assert_eq!((report.outcome, report.counts.triangulations), (Outcome::Complete, 2));
     /// // Incompatible settings fail before any computation.
-    /// let error = Search::new(&square, &all.with_regular_learn(true)).run().unwrap_err();
+    /// let error = Search::new(&square, &all.with_solver(Solver::Kissat)).run().unwrap_err();
     /// assert_eq!(error.kind(), ErrorKind::Settings);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
@@ -692,7 +691,7 @@ impl Report {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Counts {
     /// Triangulations encountered, targets or not. With
-    /// [`Settings::regular_learn`], [`Settings::break_symmetries`] or a
+    /// [`Settings::break_symmetries`] or a
     /// SAT-level flag restriction ([`Settings::flag_sat`],
     /// [`Settings::flag_carrier`]), triangulations excluded before being
     /// reached are not counted. Neither are they in a search for the first
@@ -1343,7 +1342,7 @@ impl Job<'_, '_> {
             #[cfg(test)]
             tests::instrument::regularity_built();
             MaybeCertified {
-                test: geometry.regularity().with_learning(settings.regular_learn),
+                test: geometry.regularity(),
                 simplices: certified.then_some(geometry.simplex_count()),
             }
         };

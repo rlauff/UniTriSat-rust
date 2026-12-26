@@ -111,7 +111,7 @@ pub(super) enum Answer {
 /// set.
 ///
 /// `flag`, `flag_sat` and `flag_carrier` have the same targets, and
-/// `regular_learn` and `break_symmetries` keep the existence of a target.
+/// `break_symmetries` keeps the existence of a target.
 /// No option concerns the use of points: a unimodular simplex contains no
 /// lattice points but its vertices, so all are used.
 /// Limits on encountered triangulations or regularity tests refer to the

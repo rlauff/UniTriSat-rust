@@ -32,7 +32,6 @@ fn completed_rows_restored_interrupted_job_restarts() {
         .with_simplices(unitrisat::Simplices::Nondegenerate)
         .with_goal(Goal::All)
         .with_regular(true)
-        .with_regular_learn(true)
         .with_flag(true)
         .with_flag_sat(true)
         .with_flag_carrier(false)
@@ -871,29 +870,69 @@ fn snapshots_without_flag_sat_field_keep_the_original_semantics() {
     assert_eq!(restored.settings(), Settings::default());
 }
 
-#[test]
-fn snapshots_without_regular_learning_field_disable_learning() {
-    let (_dir, input, checkpoint) = fixture();
-    let session = Session::open(
-        Some(&input),
-        None,
-        Some(&checkpoint),
-        Some(Settings::default()),
-    )
-    .unwrap();
+/// A checkpoint with one completed row, whose saved settings are changed by
+/// `edit` in the current settings and the first entry of the history.
+fn edited(checkpoint: &Path, input: &Path, edit: &dyn Fn(&mut serde_json::Value)) {
+    let settings = Settings::default().with_goal(Goal::All).with_regular(true);
+    let _ = fs::remove_file(checkpoint);
+    let session = Session::open(Some(input), None, Some(checkpoint), Some(settings)).unwrap();
+    session.begin(1).unwrap();
+    session.finish(row(1, Status::Ok)).unwrap();
     session.save().unwrap();
+    drop(session);
     let mut value: serde_json::Value =
-        serde_json::from_slice(&fs::read(&checkpoint).unwrap()).unwrap();
-    value["settings"]
-        .as_object_mut()
-        .unwrap()
-        .remove("regular_learn");
-    for settings in value["settings_history"].as_array_mut().unwrap() {
-        settings.as_object_mut().unwrap().remove("regular_learn");
+        serde_json::from_slice(&fs::read(checkpoint).unwrap()).unwrap();
+    edit(&mut value["settings"]);
+    edit(&mut value["settings_history"][0]);
+    fs::write(checkpoint, serde_json::to_vec(&value).unwrap()).unwrap();
+}
+
+#[test]
+fn checkpoints_with_a_removed_option_on_are_refused_by_name() {
+    let (_dir, input, checkpoint) = fixture();
+    // The field, its value when it is on and off, the option, and whether
+    // results found with it still answer the request without it.
+    for (field, on, off, option, same) in [(
+        "regular_learn",
+        serde_json::json!(true),
+        serde_json::json!(false),
+        "--regular-learn",
+        false,
+    )] {
+        edited(&checkpoint, &input, &|s| s[field] = on.clone());
+        let error = Session::open(None, Some(&checkpoint), None, None)
+            .err()
+            .unwrap()
+            .to_string();
+        for part in [option, "was removed", "pairwise-formula"] {
+            assert!(error.contains(part), "{field}: {error}");
+        }
+        for value in [Some(&off), None] {
+            edited(&checkpoint, &input, &|s| match value {
+                Some(value) => s[field] = value.clone(),
+                None => {
+                    s.as_object_mut().unwrap().remove(field);
+                }
+            });
+            let session = Session::open(None, Some(&checkpoint), None, None).unwrap();
+            assert!(session.result_matches_request(1).unwrap(), "{field}");
+        }
+        // The option was on for an earlier part of the run only.
+        edited(&checkpoint, &input, &|_| {});
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&fs::read(&checkpoint).unwrap()).unwrap();
+        let mut earlier = value["settings"].clone();
+        earlier[field] = on;
+        value["settings_history"] = serde_json::json!([earlier, value["settings"]]);
+        fs::write(&checkpoint, serde_json::to_vec(&value).unwrap()).unwrap();
+        // Also after the history was written again.
+        for _ in 0..2 {
+            let session = Session::open(None, Some(&checkpoint), None, None).unwrap();
+            assert_eq!(session.completed(1).unwrap(), Some(row(1, Status::Ok)));
+            assert_eq!(session.result_matches_request(1).unwrap(), same, "{field}");
+            session.save().unwrap();
+        }
     }
-    fs::write(&checkpoint, serde_json::to_vec(&value).unwrap()).unwrap();
-    let restored = Session::open(None, Some(&checkpoint), None, None).unwrap();
-    assert_eq!(restored.settings(), Settings::default());
 }
 
 #[test]
@@ -1015,7 +1054,6 @@ fn saved_settings_round_trip_every_field_and_value() {
     variants.extend([
         base.with_regular(true),
         base.with_flag(true),
-        base.with_regular_learn(true),
         base.with_flag_sat(true),
         base.with_flag_carrier(true),
         base.with_break_symmetries(true),

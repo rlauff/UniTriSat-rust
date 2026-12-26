@@ -19,9 +19,7 @@ pub const TSV_HEADER: &str =
 /// The status column of a [`Row`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Status {
-    /// The requested search completed. With regularity conflict learning,
-    /// regular targets are exact but visited-candidate counts can omit
-    /// nonregular triangulations pruned by learned clauses. First-target
+    /// The requested search completed. First-target
     /// searches report encountered counts, which may omit symmetry-equivalent
     /// candidates even when the requested target is proved absent.
     Ok,
@@ -29,9 +27,8 @@ pub enum Status {
     /// counts are lower bounds.
     Capped,
     /// The regularity-test cap skipped a test before any regular
-    /// triangulation was seen: the regular count is a lower bound. Encountered
-    /// triangulation/flag counts can also be lower bounds when learning prunes
-    /// candidates; the completed quadratic target count remains exact.
+    /// triangulation was seen: the regular count is a lower bound. The
+    /// quadratic target count of a completed search remains exact.
     RegLimit,
     /// No result: the polytope was skipped or its job failed. The row has
     /// no counts (written as -1).

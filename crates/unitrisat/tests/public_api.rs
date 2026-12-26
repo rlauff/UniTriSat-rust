@@ -4,7 +4,7 @@
 use std::{num::NonZeroU64, ops::ControlFlow, sync::Mutex};
 use unitrisat::{
     Candidate, Counts, Error, ErrorKind, Geometry, Goal, Heights, Matrix, Outcome, Progress,
-    Report, Retain, Search, Settings, SettingsError, Simplices, StageTimes, StopToken,
+    Report, Retain, Search, Settings, SettingsError, Simplices, Solver, StageTimes, StopToken,
     Triangulation, triangulate,
 };
 
@@ -62,9 +62,14 @@ fn stopping_and_errors_are_public() {
         .run()
         .unwrap();
     assert_eq!(report.outcome, Outcome::Stopped);
-    let error = Search::new(&square(), &Settings::default().with_regular_learn(true))
-        .run()
-        .unwrap_err();
+    let error = Search::new(
+        &square(),
+        &Settings::default()
+            .with_goal(Goal::All)
+            .with_solver(Solver::Kissat),
+    )
+    .run()
+    .unwrap_err();
     assert_eq!(error.kind(), ErrorKind::Settings);
     assert!(error.settings().is_some());
     let retained = Search::new(&square(), &Settings::default())
@@ -99,8 +104,13 @@ fn results_and_handles_cross_threads() {
     send_sync::<Matrix>();
     send_sync::<Candidate<'static>>();
     send_sync::<Triangulation<'static>>();
-    let error = Search::new(&square(), &Settings::default().with_regular_learn(true))
-        .run()
-        .unwrap_err();
+    let error = Search::new(
+        &square(),
+        &Settings::default()
+            .with_goal(Goal::All)
+            .with_solver(Solver::Kissat),
+    )
+    .run()
+    .unwrap_err();
     assert!(boxed_error(error).to_string().contains("settings"));
 }

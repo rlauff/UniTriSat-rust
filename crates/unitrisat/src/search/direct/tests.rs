@@ -53,7 +53,6 @@ fn applies_only_where_the_targets_are_the_same() {
         flag.with_flag_sat(true),
         Settings::default().with_flag_sat(true),
         Settings::default().with_flag_carrier(true),
-        quadratic().with_regular_learn(true),
         quadratic().with_break_symmetries(true),
         flag.with_solver(Solver::Cadical),
         flag.with_timeout(Some(Duration::from_secs(1))),
@@ -293,7 +292,6 @@ fn a_timeout_ends_every_stage() {
     for settings in [
         Settings::default().with_regular(true).with_goal(Goal::All),
         quadratic().with_goal(Goal::All),
-        quadratic().with_regular_learn(true).with_goal(Goal::All),
     ] {
         let limit = Duration::from_millis(300);
         let start = Instant::now();

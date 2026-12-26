@@ -267,13 +267,12 @@ numeric fields use the minimum shared padding needed in each frame.
 Raw checks and review receipts are retained beside the repository in
 `UniTriSat-eta-validation-2026-10-21`.
 
-## Flag SAT and regularity learning (2026-10-23)
+## Flag SAT (2026-10-23)
 
-Both features remain opt-in. Flag SAT helps some inputs and costs more on small
-controls. Exact regularity conflict learning did **not** provide a meaningful
-speedup on these tested inputs: its certificate cost outweighed the few
-candidates skipped. This is evidence about these workloads, not a claim that
-learning can never help a larger search.
+Flag SAT is opt-in: it helps some inputs and costs more on small controls. The
+same runs compared a learning of exact nonregularity conflicts
+(`--regular-learn`), which was never faster and up to 2.1× slower. It was removed
+on 2026-12-26.
 
 The release binary used CPU intersections, serial PicoSAT, one Rayon thread,
 `--all`, and quiet TSV output. Benchmark children were pinned to CPU 10 on an
@@ -286,41 +285,22 @@ exact accepted sets across modes and solvers.
 
 Median milliseconds per polytope:
 
-| Input | `--flag` | `--flag-sat` | `--regular` | `--regular --regular-learn` |
-|---|---:|---:|---:|---:|
-| Unit 3-cube | 1.080 | 1.813 | 8.001 | 7.975 |
-| 2 × standard 3-simplex | 2.955 | 4.795 | 36.590 | 36.163 |
-| v16-r6 | 1.940 | 0.854 | 101.633 | 193.455 |
-| v16-r16 | 13.498 | 12.476 | 817.866 | 822.445 |
+| Input | `--flag` | `--flag-sat` | `--regular` |
+|---|---:|---:|---:|
+| Unit 3-cube | 1.080 | 1.813 | 8.001 |
+| 2 × standard 3-simplex | 2.955 | 4.795 | 36.590 |
+| v16-r6 | 1.940 | 0.854 | 101.633 |
+| v16-r16 | 13.498 | 12.476 | 817.866 |
 
 Flag SAT was **2.27× faster** on v16-r6 and **1.08× faster** on v16-r16, but
 **1.68× slower** on the cube and **1.62× slower** on the dilated simplex.
 Its visited candidate counts changed respectively from 256 to 9, 998 to 654,
 72 to 64, and 192 to 180; accepted flag counts agreed exactly.
 
-Regular learning on v16-r6 was **1.90× slower**, visiting 255 instead of 256
-candidates while finding the same 158 regular triangulations. The complete
-baseline has 98 nonregular candidates, but the learned clauses happened to
-exclude little work still ahead of this solver. v16-r16 retained 998 visits and
-992 regular results; its ~0.6% timing change is small. The all-regular controls
-had no certificate solves and differed by roughly 1% or less.
-
-For combined regular/flag searches on v16-r6, enabling regular learning changed
-5.665 to 10.066 ms with the independent flag checker, and 4.160 to 8.662 ms with
-flag SAT: **1.78× and 2.08× slower**, respectively, with no further candidate
-reduction. The three regular flag target triangulations remained unchanged.
-
-A supplementary three-repeat paired CaDiCaL check gave the same conclusion:
-v16-r6 changed 109.783 to 196.189 ms (**1.79× slower**, 256 to 253 visits, 158
-regular results); v16-r16 changed 866.736 to 875.843 ms (~1.1% overhead, unchanged
-998 visits and 992 regular results). Thus changing solver order did not produce
-a performance win on these fixtures.
-
 These are small complete-enumeration cases, not hard first-solution searches.
 Desktop background activity and CPU frequency were not isolated. Small
 percentage differences should not be treated as established improvements.
-For example, the three PicoSAT v16-r6 regular runs ranged from 101.356–103.251 ms
-without learning and 190.672–198.555 ms with it. All raw timings, commands, batch
+All raw timings, commands, batch
 sizes, CPU affinity, binary hashes, target checks and supplementary results are
 retained outside the crate in
 `UniTriSat-regular-learn-validation-2026-10-23/benchmark`.

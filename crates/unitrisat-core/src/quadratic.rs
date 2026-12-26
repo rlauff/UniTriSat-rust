@@ -18,12 +18,10 @@
 //!   fewer than the regularity-test cap of tests have run; tests on
 //!   flag triangulations count towards the cap.
 //!
-//! Without learned conflicts, [`Counts::flag`] and [`Counts::quadratic`] are
-//! exact for a complete search. With conflicts from the regularity hook, the
-//! quadratic count stays exact but the flag count includes only encountered
-//! candidates, since nonregular flag triangulations may be pruned. In both cases, [`Counts::regular`] is a lower bound, and `regular > 0` still
-//! decides "has a regular triangulation", unless [`Counts::limited`] says
-//! that the cap skipped a test before any regular triangulation was seen.
+//! [`Counts::flag`] and [`Counts::quadratic`] are exact for a complete search.
+//! [`Counts::regular`] is a lower bound, and `regular > 0` still decides "has a
+//! regular triangulation", unless [`Counts::limited`] says that the cap skipped
+//! a test before any regular triangulation was seen.
 //!
 //! With one filter only, the hooks are used directly: [`Flag`] alone counts
 //! the flag triangulations as targets, and Julia tests regularity on every
@@ -63,8 +61,7 @@ pub struct Counts {
     pub tests: u64,
     /// The cap skipped a regularity test and no regular triangulation has
     /// been seen: "has a regular triangulation" is unknown (table status
-    /// `reglimit`). A completed search still has an exact quadratic count;
-    /// learned conflicts can omit nonregular flag candidates.
+    /// `reglimit`). A completed search still has an exact quadratic count.
     pub limited: bool,
 }
 
@@ -190,7 +187,6 @@ impl<R: Classify, F: Classify<Error = FlagError>> Classify for Quadratic<'_, R, 
         }
         Ok(Classification {
             target: regular.target && flag,
-            conflict: regular.conflict,
             regular: Some(regular.target),
             flag: Some(flag),
         })

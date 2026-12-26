@@ -60,7 +60,6 @@ const FLAG_C: &[u32] = &[3];
 fn facts(target: bool, regular: Option<bool>, flag: bool) -> Classification {
     Classification {
         target,
-        conflict: None,
         regular,
         flag: Some(flag),
     }
@@ -227,72 +226,20 @@ fn as_an_enumeration_hook() {
 }
 
 #[test]
-fn regular_learn_never_reuses_a_conflict_for_skipped_or_successful_tests() {
-    struct Learning(Stub);
-    impl Classify for Learning {
-        type Error = StubError;
-        fn is_target(&self, simplices: &[u32]) -> Result<bool, StubError> {
-            self.0.is_target(simplices)
-        }
-        fn classify(&self, simplices: &[u32]) -> Result<Classification, StubError> {
-            let target = self.is_target(simplices)?;
-            Ok(Classification {
-                target,
-                conflict: (!target).then(|| simplices.to_vec()),
-                regular: None,
-                flag: None,
-            })
-        }
-    }
-    let regular = Learning(Stub::new(Some(&[FLAG_C])));
-    let classifier = Quadratic::new(flag(), &regular, NonZeroU64::new(1));
-    let first = classifier.classify(NOT_FLAG_A).unwrap();
-    assert!(!first.target);
-    assert_eq!(first.conflict, Some(NOT_FLAG_A.to_vec()));
-    assert_eq!((first.regular, first.flag), (Some(false), Some(false)));
-    let capped = classifier.classify(NOT_FLAG_B).unwrap();
-    assert_eq!(capped, facts(false, None, false));
-    assert_eq!(regular.0.calls(), 1);
-    let accepted = classifier.classify(FLAG_C).unwrap();
-    assert_eq!(accepted, facts(true, Some(true), true));
-    let skipped = classifier.classify(NOT_FLAG_C).unwrap();
-    assert_eq!(skipped, facts(false, None, false));
-    assert_eq!(regular.0.calls(), 2);
-}
-
-#[test]
-fn flag_only_rejects_nonflags_without_lp_cap_or_conflict_learning() {
-    struct Learning(Stub);
-    impl Classify for Learning {
-        type Error = StubError;
-        fn is_target(&self, simplices: &[u32]) -> Result<bool, StubError> {
-            self.0.is_target(simplices)
-        }
-        fn classify(&self, simplices: &[u32]) -> Result<Classification, StubError> {
-            let target = self.is_target(simplices)?;
-            Ok(Classification {
-                target,
-                conflict: (!target).then(|| simplices.to_vec()),
-                regular: None,
-                flag: None,
-            })
-        }
-    }
-    let regular = Learning(Stub::new(Some(&[FLAG_C])));
+fn flag_only_rejects_nonflags_without_a_test() {
+    let regular = Stub::new(Some(&[FLAG_C]));
     let q = Quadratic::new(flag(), &regular, NonZeroU64::new(1)).with_flag_only(true);
     for nonflag in [NOT_FLAG_A, NOT_FLAG_B, NOT_FLAG_C] {
         assert_eq!(q.classify(nonflag).unwrap(), facts(false, None, false));
     }
-    assert_eq!(regular.0.calls(), 0);
+    assert_eq!(regular.calls(), 0);
     assert_eq!(q.counts(), Counts::default());
     let nonregular = q.classify(FLAG_A).unwrap();
     assert!(!nonregular.target);
-    assert_eq!(nonregular.conflict, Some(FLAG_A.to_vec()));
-    // Rejection after a learned conflict must not leak that conflict or
-    // consume an LP cap, even once the cap is reached.
+    // A rejection takes nothing from the cap, even once it is reached.
     assert_eq!(q.classify(NOT_FLAG_B).unwrap(), facts(false, None, false));
     assert!(!q.counts().limited);
-    assert_eq!(regular.0.calls(), 1);
+    assert_eq!(regular.calls(), 1);
     assert!(q.classify(FLAG_C).unwrap().target);
     assert_eq!(
         q.counts(),
@@ -304,5 +251,5 @@ fn flag_only_rejects_nonflags_without_lp_cap_or_conflict_learning() {
             limited: false
         }
     );
-    assert_eq!(regular.0.calls(), 2);
+    assert_eq!(regular.calls(), 2);
 }

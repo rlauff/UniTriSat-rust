@@ -66,9 +66,7 @@ triangulation survives in that orbit.
 The constraints may retain several members of an orbit; neither a complete
 group listing nor one representative per orbit is required for existence.
 
-Exact regularity conflict clauses still exclude only nonregular candidates.
-They cannot
-remove the surviving valid target. Caps, timeouts and interruptions continue to
+Caps, timeouts and interruptions continue to
 mean an incomplete search, never a proof of nonexistence.
 
 ## Counts, output and snapshots

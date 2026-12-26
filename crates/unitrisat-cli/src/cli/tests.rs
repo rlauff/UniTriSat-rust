@@ -31,7 +31,6 @@ fn direct_help_lists_flags_and_no_commands_or_dataset_paths() {
         "--solver",
         "--mode",
         "--regular",
-        "--regular-learn",
         "--flag",
         "--flag-sat",
         "--flag-carrier",
@@ -454,7 +453,6 @@ fn snapshot_inherits_settings_and_explicit_defaults_clear_saved_values() {
         input.to_str().unwrap(),
         "--all",
         "--regular",
-        "--regular-learn",
         "--flag",
         "--flag-sat",
         "--break-symmetries",
@@ -491,7 +489,6 @@ fn snapshot_inherits_settings_and_explicit_defaults_clear_saved_values() {
         checkpoint.to_str().unwrap(),
         "--find-all=false",
         "--regular=false",
-        "--regular-learn=false",
         "--flag-triangulation=false",
         "--flag-sat=false",
         "--break-symmetries=false",
@@ -693,83 +690,6 @@ fn resumed_flag_sat_override_preserves_completed_rows_and_warns() {
     let restored =
         Session::open_positional(&checkpoint, None, |s, r| disabled.resolve(s, r)).unwrap();
     assert!(!restored.settings().flag_sat);
-}
-
-#[test]
-fn regular_learning_requires_regular_and_reports_observed_counts() {
-    assert!(parse(&["input", "--regular-learn"]).is_err());
-    assert!(parse(&["input", "--regular-learn", "--regular=false"]).is_err());
-    assert!(parse(&["input", "--regular-learn", "--regular", "--solver=kissat"]).is_err());
-    assert!(parse(&["input", "--regular-learn=false"]).is_ok());
-    let tree = tempfile::tempdir().unwrap();
-    let input = tree.path().join("points");
-    fs::write(&input, TRIANGLE).unwrap();
-    for mode in ["--mode=split", "--mode=compact"] {
-        let (result, out, err) = run(
-            &input,
-            &[
-                "--regular",
-                "--regular-learn",
-                "--all",
-                mode,
-                "--terminal-output=none",
-                "--output-format=tsv",
-            ],
-        );
-        assert_eq!(result.unwrap().regular, 1);
-        let row = out.lines().find_map(Row::parse).unwrap();
-        assert_eq!((row.triangulations, row.regular), (1, 1));
-        assert!(err.contains("observed lower bounds"), "{err}");
-    }
-}
-
-#[test]
-fn resumed_learning_overrides_inherit_regular_and_preserve_completed_rows() {
-    let tree = tempfile::tempdir().unwrap();
-    let input = tree.path().join("points");
-    let checkpoint = tree.path().join("snapshot");
-    fs::write(&input, TRIANGLE.repeat(2)).unwrap();
-    let settings = Settings::default().with_regular(true);
-    let session = Session::open(Some(&input), None, Some(&checkpoint), Some(settings)).unwrap();
-    let old = Row {
-        index: 1,
-        status: crate::job::Status::Ok,
-        triangulations: 1,
-        regular: 1,
-        flag: 0,
-        quadratic: 0,
-        seconds: 0.125,
-    };
-    session.begin(1).unwrap();
-    session.finish(old).unwrap();
-    session.save().unwrap();
-    let changed = parse(&[checkpoint.to_str().unwrap(), "--regular-learn"]).unwrap();
-    let resumed =
-        Session::open_positional(&checkpoint, None, |s, r| changed.resolve(s, r)).unwrap();
-    assert!(resumed.settings().regular && resumed.settings().regular_learn);
-    assert_eq!(resumed.completed(1).unwrap(), Some(old));
-    assert!(
-        resumed
-            .warnings()
-            .iter()
-            .any(|w| w.contains("mixes different requests"))
-    );
-    resumed.save().unwrap();
-    let inherited = parse(&[checkpoint.to_str().unwrap()]).unwrap();
-    let restored =
-        Session::open_positional(&checkpoint, None, |s, r| inherited.resolve(s, r)).unwrap();
-    assert!(restored.settings().regular_learn);
-    let invalid = parse(&[checkpoint.to_str().unwrap(), "--regular=false"]).unwrap();
-    assert!(Session::open_positional(&checkpoint, None, |s, r| invalid.resolve(s, r)).is_err());
-    let disabled = parse(&[
-        checkpoint.to_str().unwrap(),
-        "--regular-learn=false",
-        "--regular=false",
-    ])
-    .unwrap();
-    let restored =
-        Session::open_positional(&checkpoint, None, |s, r| disabled.resolve(s, r)).unwrap();
-    assert!(!restored.settings().regular_learn && !restored.settings().regular);
 }
 
 #[test]
@@ -1692,6 +1612,10 @@ fn removed_options_say_what_replaces_them() {
         (
             &["--mode", "incremental"],
             ["--mode=incremental was removed\n  ", "--mode=split\n"],
+        ),
+        (
+            &["--regular-learn"],
+            ["--regular-learn was removed\n  ", "\n  hint: leave it out"],
         ),
     ] {
         let error = parse(&[&["polytopes.txt"], args].concat()).unwrap_err();

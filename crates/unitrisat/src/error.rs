@@ -134,14 +134,15 @@ impl Error {
     /// # Examples
     ///
     /// ```
-    /// use unitrisat::{Matrix, Search, Settings, SettingsError};
+    /// use unitrisat::{Goal, KissatConflict, Matrix, Search, Settings, SettingsError, Solver};
     /// let square = Matrix::new(2, vec![0, 0, 1, 0, 0, 1, 1, 1])?;
-    /// let settings = Settings::default().with_regular_learn(true);
+    /// let settings = Settings::default().with_goal(Goal::All).with_solver(Solver::Kissat);
     /// let error = Search::new(&square, &settings).run().unwrap_err();
-    /// assert_eq!(error.settings(), Some(&SettingsError::RegularLearnRequiresRegular));
+    /// let conflict = SettingsError::KissatUnsupported(KissatConflict::AllTargets);
+    /// assert_eq!(error.settings(), Some(&conflict));
     /// // Fix the conflict and retry.
-    /// let report = Search::new(&square, &settings.with_regular(true)).run()?;
-    /// assert_eq!(report.counts.regular, Some(1));
+    /// let report = Search::new(&square, &settings.with_solver(Solver::Cadical)).run()?;
+    /// assert_eq!(report.counts.triangulations, 2);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     #[must_use]
@@ -308,12 +309,9 @@ mod tests {
 
     #[test]
     fn kinds_messages_and_sources() {
-        let settings = Error::from(SettingsError::RegularLearnRequiresRegular);
+        let settings = Error::from(SettingsError::SimplicesMismatch);
         assert_eq!(settings.kind(), ErrorKind::Settings);
-        assert_eq!(
-            settings.settings(),
-            Some(&SettingsError::RegularLearnRequiresRegular)
-        );
+        assert_eq!(settings.settings(), Some(&SettingsError::SimplicesMismatch));
         assert!(settings.source().is_some());
         let point = Error::from(Inner::from(ProjectionError::Point));
         assert_eq!(point.kind(), ErrorKind::Input);

@@ -132,10 +132,6 @@
 //!   exact. [`Settings::max_regularity_tests`] caps those extra tests; if it
 //!   skipped one before any regular triangulation was seen,
 //!   [`Counts::regularity_limited`] is set.
-//! - [`Settings::regular_learn`] skips every candidate that contains a
-//!   learned nonregular configuration, so [`Counts::triangulations`] and
-//!   [`Counts::flag`] cover only the triangulations encountered. The regular
-//!   count is unaffected.
 //! - [`Settings::flag_sat`] restricts the SAT search to flag
 //!   triangulations, and [`Settings::flag_carrier`] excludes many non-flag
 //!   ones: [`Counts::triangulations`] then counts only those that remain,
@@ -190,8 +186,8 @@
 //! ([arXiv 2606.11014](https://arxiv.org/abs/2606.11014)), which can also show
 //! that there is none.
 //! The background, measurements and trade-offs are documented on GitHub:
-//! [performance], [flag encoding], [carrier filtering], [symmetry breaking] and
-//! [regularity learning].
+//! [performance], [flag encoding], [carrier filtering] and
+//! [symmetry breaking].
 //!
 //! # Threads and progress
 //!
@@ -280,7 +276,6 @@
 //! [flag encoding]: https://github.com/rlauff/UniTriSat-rust/blob/main/docs/FLAG_SAT.md
 //! [carrier filtering]: https://github.com/rlauff/UniTriSat-rust/blob/main/docs/FLAG_CARRIER.md
 //! [symmetry breaking]: https://github.com/rlauff/UniTriSat-rust/blob/main/docs/SYMMETRY.md
-//! [regularity learning]: https://github.com/rlauff/UniTriSat-rust/blob/main/docs/REGULAR_LEARNING.md
 //! [rayon]: https://docs.rs/rayon
 //! [repository README]: https://github.com/rlauff/UniTriSat-rust#readme
 //! [`CITATION.cff`]: https://github.com/rlauff/UniTriSat-rust/blob/main/CITATION.cff

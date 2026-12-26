@@ -70,8 +70,8 @@ pub enum Mode {
     /// it splits the search as [`Mode::Split`] does if the current rayon pool
     /// has several threads, into so many groups that the formulas in the
     /// solvers stay below some gigabytes. It does not split with
-    /// [`Settings::regular_learn`] or [`Settings::max_regularity_tests`],
-    /// where counts would depend on the number of threads.
+    /// [`Settings::max_regularity_tests`], where counts would depend on the
+    /// number of threads.
     #[default]
     Auto,
     /// The formula of [`Mode::Compact`], split by which simplex contains a
@@ -161,11 +161,6 @@ pub struct Settings {
     /// flag check. Together with `regular`, the targets are the quadratic
     /// (regular and flag) triangulations. Default: `false`.
     pub flag: bool,
-    /// Learn exact nonregularity conflicts after failed regularity LPs and
-    /// skip every candidate containing them. Requires `regular`; the
-    /// triangulation and flag counts then cover only encountered candidates.
-    /// Not always faster. Default: `false`.
-    pub regular_learn: bool,
     /// Encode flagness in the SAT formula, so that only flag triangulations
     /// are encountered. Independent of `flag`, which still runs the exact
     /// check when requested (redundantly). Counts and caps then refer to the
@@ -285,9 +280,6 @@ pub enum SettingsError {
         "carrier filtering requires unimodular simplices; use flag or flag_sat for other simplices"
     )]
     CarrierRequiresUnimodular,
-    /// `regular_learn` requires `regular`.
-    #[error("regularity conflict learning requires the regularity filter")]
-    RegularLearnRequiresRegular,
     /// `short_first` requires [`Goal::First`]: enumerating every
     /// triangulation needs every simplex.
     #[error("searching short simplices first requires the first-target goal")]
@@ -382,8 +374,6 @@ impl Settings {
         with_regular(regular: bool);
         /// Sets [`Settings::flag`].
         with_flag(flag: bool);
-        /// Sets [`Settings::regular_learn`].
-        with_regular_learn(regular_learn: bool);
         /// Sets [`Settings::flag_sat`].
         with_flag_sat(flag_sat: bool);
         /// Sets [`Settings::flag_carrier`].
@@ -429,7 +419,6 @@ impl Settings {
     /// cap, where any triangulations may be the counted ones).
     pub(crate) const fn splits_by_itself(&self) -> bool {
         matches!((self.mode, self.goal), (Mode::Auto, Goal::All))
-            && !self.regular_learn
             && self.max_regularity_tests.is_none()
     }
 
@@ -484,23 +473,20 @@ impl Settings {
     /// # Errors
     ///
     /// The first incompatibility found, as a [`SettingsError`]:
-    /// `flag_carrier` without unimodular simplices, `regular_learn` without
-    /// `regular`, `short_first` with another goal or other simplices than it
+    /// `flag_carrier` without unimodular simplices, `short_first` with another goal or other simplices than it
     /// supports, or Kissat with an option it cannot serve or on Windows.
     ///
     /// # Examples
     ///
     /// ```
-    /// use unitrisat::{Settings, SettingsError};
-    /// let settings = Settings::default().with_regular_learn(true);
-    /// assert_eq!(settings.validate(), Err(SettingsError::RegularLearnRequiresRegular));
+    /// use unitrisat::{Goal, KissatConflict, Settings, SettingsError, Solver};
+    /// let settings = Settings::default().with_solver(Solver::Kissat).with_goal(Goal::All);
+    /// let conflict = SettingsError::KissatUnsupported(KissatConflict::AllTargets);
+    /// assert_eq!(settings.validate(), Err(conflict));
     /// ```
     pub fn validate(&self) -> Result<(), SettingsError> {
         if self.flag_carrier && self.simplices != Simplices::Unimodular {
             return Err(SettingsError::CarrierRequiresUnimodular);
-        }
-        if self.regular_learn && !self.regular {
-            return Err(SettingsError::RegularLearnRequiresRegular);
         }
         if self.short_first == Some(true) && self.goal != Goal::First {
             return Err(SettingsError::ShortFirstRequiresFirst);
@@ -597,7 +583,6 @@ mod tests {
             .with_simplices(Simplices::Nondegenerate)
             .with_regular(true)
             .with_flag(true)
-            .with_regular_learn(true)
             .with_flag_sat(true)
             .with_flag_carrier(true)
             .with_break_symmetries(true)
@@ -612,7 +597,6 @@ mod tests {
             simplices: Simplices::Nondegenerate,
             regular: true,
             flag: true,
-            regular_learn: true,
             flag_sat: true,
             flag_carrier: true,
             break_symmetries: true,
@@ -631,7 +615,6 @@ mod tests {
                 simplices: Simplices::Unimodular,
                 regular: false,
                 flag: false,
-                regular_learn: false,
                 flag_sat: false,
                 flag_carrier: false,
                 break_symmetries: false,
@@ -654,10 +637,6 @@ mod tests {
                     .with_flag_carrier(true)
                     .with_simplices(Simplices::Nondegenerate),
                 Err(SettingsError::CarrierRequiresUnimodular),
-            ),
-            (
-                Settings::default().with_regular_learn(true),
-                Err(SettingsError::RegularLearnRequiresRegular),
             ),
             (
                 Settings::default()

@@ -253,10 +253,6 @@ impl Reporter {
             ),
             ("Looking for regular triangulations:", s.regular.to_string()),
             (
-                "Learning regularity conflicts:",
-                s.regular_learn.to_string(),
-            ),
-            (
                 "Looking for flag triangulations:",
                 (s.checks_flag() || s.restricts_to_flag()).to_string(),
             ),

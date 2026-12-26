@@ -435,81 +435,7 @@ fn regularity_test_cap_in_the_quadratic_search() {
 }
 
 #[test]
-fn regular_learn_exact_certificate_validation_rejects_bad_witnesses() {
-    let rows = vec![vec![(0, Integer::from(1))], vec![(0, Integer::from(-1))]];
-    let valid = vec![Rational::from((1, 2)), Rational::from((1, 2))];
-    verify_conflict(&rows, 1, &valid).unwrap();
-    for invalid in [
-        vec![],
-        vec![Rational::from(1), Rational::from(0)],
-        vec![Rational::from(-1), Rational::from(2)],
-        vec![Rational::from(1), Rational::from(1)],
-    ] {
-        assert_eq!(
-            verify_conflict(&rows, 1, &invalid),
-            Err(RegularError::ConflictCertificate)
-        );
-    }
-    let conflict = nonregular_conflict(&rows, 1, &[[2, 3], [3, 7]], MAX_CERTIFICATE_CELLS)
-        .unwrap()
-        .unwrap();
-    assert_eq!(conflict, vec![2, 3, 7]);
-    assert_eq!(
-        nonregular_conflict(&rows, 1, &[[2, 3], [3, 7]], 0).unwrap(),
-        None
-    );
-    assert_eq!(
-        nonregular_conflict(&rows, u32::MAX, &[[2, 3], [3, 7]], MAX_CERTIFICATE_CELLS).unwrap(),
-        None
-    );
-}
-
-#[test]
-fn regular_learn_conflicts_are_strict_certified_subsets_and_prune_multiple_models() {
-    let setup = Setup::of_vertices(
-        &matrix(3, &[0, 0, 0, 2, 0, 0, 0, 2, 0, 2, 2, 4]),
-        Restriction::Unimodular,
-    );
-    let ordinary = setup.check();
-    let learning = ordinary.with_learning(true);
-    let all = setup.all();
-    let regular: Vec<bool> = all
-        .iter()
-        .map(|t| ordinary.is_regular(t).unwrap())
-        .collect();
-    assert_eq!(all.len(), 256);
-    assert_eq!(regular.iter().filter(|&&r| r).count(), 158);
-    let mut strict = false;
-    let mut multiple = false;
-    for (triangulation, &is_regular) in all.iter().zip(&regular) {
-        let answer = learning.classify(triangulation).unwrap();
-        assert_eq!(answer.target, is_regular);
-        if is_regular {
-            assert!(answer.conflict.is_none());
-            continue;
-        }
-        let conflict = answer.conflict.unwrap();
-        assert!(!conflict.is_empty());
-        assert!(conflict.iter().all(|s| triangulation.contains(s)));
-        strict |= conflict.len() < triangulation.len();
-        let mut excluded = 0;
-        for (other, &regular) in all.iter().zip(&regular) {
-            if conflict.iter().all(|s| other.contains(s)) {
-                excluded += 1;
-                assert!(!regular, "learned clause excluded a regular triangulation");
-            }
-        }
-        multiple |= excluded > 1;
-    }
-    assert!(strict, "certificate must improve on full-model blocking");
-    assert!(
-        multiple,
-        "at least one conflict must prune several nonregular completions"
-    );
-}
-
-#[test]
-fn regular_learn_all_modes_preserve_regular_and_quadratic_target_sets() {
+fn all_modes_give_the_same_regular_and_quadratic_target_sets() {
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(2)
         .build()
@@ -523,7 +449,6 @@ fn regular_learn_all_modes_preserve_regular_and_quadratic_target_sets() {
             ),
         ] {
             let baseline = setup.check();
-            let learning = baseline.with_learning(true);
             for flag_sat in [false, true] {
                 let encode = |cnf| {
                     if flag_sat {
@@ -554,7 +479,7 @@ fn regular_learn_all_modes_preserve_regular_and_quadratic_target_sets() {
                     let expected_regular = serial(&full, &opts, &baseline).unwrap();
                     let expected_quadratic = serial(&full, &opts, &baseline_quadratic).unwrap();
                     for mode in 0..2 {
-                        let quadratic = Quadratic::new(flag, &learning, None);
+                        let quadratic = Quadratic::new(flag, &baseline, None);
                         macro_rules! run {
                             ($classifier:expr) => {
                                 match mode {
@@ -571,7 +496,7 @@ fn regular_learn_all_modes_preserve_regular_and_quadratic_target_sets() {
                             };
                         }
                         for (actual, expected) in [
-                            (run!(&learning), &expected_regular),
+                            (run!(&baseline), &expected_regular),
                             (run!(&quadratic), &expected_quadratic),
                         ] {
                             assert_eq!(actual.outcome, Outcome::Complete);
@@ -580,7 +505,7 @@ fn regular_learn_all_modes_preserve_regular_and_quadratic_target_sets() {
                                 actual.triangulations, expected.triangulations,
                                 "{backend:?}, mode={mode}, flag_sat={flag_sat}"
                             );
-                            assert!(actual.found <= expected.found);
+                            assert_eq!(actual.found, expected.found);
                         }
                     }
                 }

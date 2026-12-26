@@ -157,7 +157,6 @@ impl Cli {
         override_field!("solver", solver);
         override_field!("all", goal);
         override_field!("regular", regular);
-        override_field!("regular_learn", regular_learn);
         override_field!("flag", flag);
         override_field!("flag_sat", flag_sat);
         override_field!("flag_carrier", flag_carrier);
@@ -252,10 +251,6 @@ pub struct SearchArgs {
     /// Test the triangulations for regularity (exact LP).
     #[arg(long, action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true", default_value_t = false, require_equals = true)]
     pub regular: bool,
-    /// Learn exact LP conflicts to skip nonregular candidates (requires --regular);
-    /// triangulation and flag counts then describe only encountered candidates.
-    #[arg(long, action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true", default_value_t = false, require_equals = true)]
-    pub regular_learn: bool,
     /// Test the triangulations for flagness; with --regular the requested
     /// type is quadratic (regular and flag).
     #[arg(long, visible_alias = "flag-triangulation", action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true", default_value_t = false, require_equals = true)]
@@ -320,7 +315,6 @@ impl SearchArgs {
             })
             .with_goal(if self.all { Goal::All } else { Goal::First })
             .with_regular(self.regular)
-            .with_regular_learn(self.regular_learn)
             .with_flag(self.flag)
             .with_flag_sat(self.flag_sat)
             .with_flag_carrier(self.flag_carrier)
@@ -340,7 +334,6 @@ pub(crate) const REGULARITY_TESTS_MESSAGE: &str =
 pub(crate) fn settings_message(error: &SettingsError) -> String {
     match error {
         SettingsError::CarrierRequiresUnimodular => "--flag-carrier requires --simplices=unimodular\nhint: use --flag or --flag-sat with other simplices".into(),
-        SettingsError::RegularLearnRequiresRegular => "--regular-learn requires --regular".into(),
         SettingsError::ShortFirstRequiresFirst => {
             "--short-first cannot be combined with --all\nit searches for one triangulation only".into()
         }
@@ -402,6 +395,9 @@ fn removed(option: &str, value: &str) -> Option<&'static str> {
         }
         ("--backend" | "--intersection-backend", _) => {
             "--backend was removed, and with it the GPU support\nit chose where the intersecting pairs of simplices were computed; the compact formula needs none\nhint: leave out --backend"
+        }
+        ("--regular-learn", _) => {
+            "--regular-learn was removed\nit skipped some nonregular triangulations and was hardly ever faster\nhint: leave it out; --regular gives the same regular triangulations"
         }
         _ => return None,
     })

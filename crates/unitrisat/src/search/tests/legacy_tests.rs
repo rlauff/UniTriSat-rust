@@ -186,7 +186,6 @@ fn settings() -> Settings {
         solver: Solver::PicoSat,
         goal: Goal::All,
         regular: false,
-        regular_learn: false,
         flag: false,
         flag_sat: false,
         flag_carrier: false,
@@ -1145,102 +1144,12 @@ fn flag_sat_allows_kissat_without_enabling_the_checker() {
 }
 
 #[test]
-fn regular_learn_requires_regularity_and_keeps_kissat_restriction() {
-    assert!(!Settings::default().regular_learn);
-    assert_eq!(
-        Settings {
-            regular_learn: true,
-            ..Settings::default()
-        }
-        .validate(),
-        Err(SettingsError::RegularLearnRequiresRegular)
-    );
-    assert!(matches!(
-        Settings {
-            regular_learn: true,
-            regular: true,
-            solver: Solver::Kissat,
-            ..Settings::default()
-        }
-        .validate(),
-        Err(SettingsError::KissatUnsupported(_))
-    ));
-}
-
-#[test]
-fn regular_learn_job_modes_and_progress_preserve_targets() {
-    let vertices = Matrix::new(3, vec![0, 0, 0, 2, 0, 0, 0, 2, 0, 2, 2, 4]).unwrap();
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(2)
-        .build()
-        .unwrap();
-    pool.install(|| {
-        for (flag, flag_sat) in [(false, false), (true, false), (false, true), (true, true)] {
-            let baseline = Settings {
-                regular: true,
-                flag,
-                flag_sat,
-                ..settings()
-            };
-            let expected = run_detailed(1, &vertices, &baseline, Keep::All).unwrap();
-            for mode in [Mode::Split, Mode::Compact] {
-                let options = Settings {
-                    mode,
-                    regular_learn: true,
-                    ..baseline
-                };
-                let actual = run_detailed(1, &vertices, &options, Keep::All).unwrap();
-                assert_eq!(
-                    actual.triangulations, expected.triangulations,
-                    "{options:?}"
-                );
-                assert_eq!(actual.outcome, Outcome::Complete);
-                assert!(actual.row.triangulations <= expected.row.triangulations);
-                let mut last = None;
-                let observed = run_with_progress(1, &vertices, &options, &mut |event| {
-                    if let Progress::Classification {
-                        triangulations,
-                        regular,
-                        non_regular,
-                        flag,
-                        non_flag,
-                        quadratic,
-                    } = event
-                    {
-                        last = Some((
-                            triangulations,
-                            regular,
-                            non_regular,
-                            flag,
-                            non_flag,
-                            quadratic,
-                        ));
-                    }
-                })
-                .unwrap();
-                let (seen, regular, non_regular, checked_flag, non_flag, quadratic) = last.unwrap();
-                assert_eq!(seen, observed.triangulations);
-                if !flag {
-                    assert_eq!(regular, observed.regular);
-                    assert_eq!(regular + non_regular, seen);
-                } else {
-                    assert_eq!(checked_flag + non_flag, seen);
-                    assert_eq!(checked_flag, observed.flag);
-                    assert_eq!(quadratic, observed.quadratic);
-                }
-            }
-        }
-    });
-}
-
-#[test]
-fn regular_learn_caps_timeouts_and_observer_cancellation() {
+fn regular_caps_timeouts_and_observer_cancellation() {
     let vertices = Matrix::new(3, vec![0, 0, 0, 2, 0, 0, 0, 2, 0, 2, 2, 4]).unwrap();
     for mode in [Mode::Split, Mode::Compact] {
         let options = Settings {
             mode,
             regular: true,
-            regular_learn: true,
             max_solutions: NonZeroU64::new(1),
             ..settings()
         };
@@ -1264,7 +1173,7 @@ fn regular_learn_caps_timeouts_and_observer_cancellation() {
         };
         let canceled = run_with_progress(1, &vertices, &options, &mut |event| {
             if matches!(event, Progress::Classification { .. }) {
-                panic!("cancel learning search")
+                panic!("cancel regular search")
             }
         });
         assert!(panicked_any(&canceled));
@@ -1440,7 +1349,6 @@ fn symmetry_breaking_preserves_requested_existence_across_modes() {
                             mode,
                             goal: Goal::First,
                             break_symmetries: true,
-                            regular_learn: regular,
                             ..base
                         };
                         let actual = run_detailed(1, &vertices, &options, Keep::All).unwrap();
@@ -1671,7 +1579,6 @@ fn flag_carrier_rejects_higher_missing_cliques_and_skips_their_regularity_tests(
                             solver: backend,
                             goal,
                             regular,
-                            regular_learn: regular,
                             flag_carrier: true,
                             max_regularity_tests: NonZeroU64::new(1),
                             ..settings()
@@ -1708,7 +1615,7 @@ fn flag_carrier_rejects_higher_missing_cliques_and_skips_their_regularity_tests(
 }
 
 #[test]
-fn flag_carrier_regular_learning_and_symmetry_preserve_targets() {
+fn flag_carrier_and_symmetry_preserve_targets() {
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(2)
         .build()
@@ -1724,7 +1631,6 @@ fn flag_carrier_regular_learning_and_symmetry_preserve_targets() {
                         flag_sat,
                         flag_carrier: true,
                         regular: true,
-                        regular_learn: true,
                         break_symmetries: true,
                         ..settings()
                     };
@@ -1759,7 +1665,6 @@ fn flag_carrier_caps_timeout_and_cancellation_preserve_rejection_counts() {
                 goal,
                 flag_carrier: true,
                 regular: true,
-                regular_learn: true,
                 max_solutions: NonZeroU64::new(1),
                 ..settings()
             };

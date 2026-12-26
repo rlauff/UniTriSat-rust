@@ -575,62 +575,6 @@ fn flag_sat_kissat_first_static_search_projects_auxiliary_variables() {
     }
 }
 
-#[test]
-fn regular_learn_rejects_invalid_classifier_conflicts() {
-    struct Bad(Classification);
-    impl Classify for Bad {
-        type Error = Infallible;
-        fn is_target(&self, _: &[u32]) -> Result<bool, Infallible> {
-            Ok(self.0.target)
-        }
-        fn classify(&self, _: &[u32]) -> Result<Classification, Infallible> {
-            Ok(self.0.clone())
-        }
-    }
-    let cnf = Cnf::test_clauses(3, &[vec![1], vec![-2], vec![-3]]);
-    for answer in [
-        Classification {
-            target: false,
-            conflict: Some(vec![]),
-            regular: None,
-            flag: None,
-        },
-        Classification {
-            target: false,
-            conflict: Some(vec![1]),
-            regular: None,
-            flag: None,
-        },
-        Classification {
-            target: false,
-            conflict: Some(vec![3]),
-            regular: None,
-            flag: None,
-        },
-        Classification {
-            target: true,
-            conflict: Some(vec![0]),
-            regular: None,
-            flag: None,
-        },
-    ] {
-        for backend in BACKENDS {
-            for actual in [
-                serial(&cnf, &all(backend), &Bad(answer.clone())),
-                split(
-                    rayon::current_num_threads(),
-                    &cnf,
-                    &[0],
-                    &all(backend),
-                    &Bad(answer.clone()),
-                ),
-            ] {
-                assert!(matches!(actual, Err(EnumerateError::InvalidConflict)));
-            }
-        }
-    }
-}
-
 /// Cancels its handle at the `at`-th triangulation.
 struct CancelsAt {
     cancel: Arc<Cancel>,
@@ -807,8 +751,8 @@ fn only_a_cap_lets_a_running_classification_finish() {
     let record = |end: &dyn Fn(&Search<'_, crate::regular::Regularity<'_>>)| {
         let search = Search::new(&options, &regular);
         end(&search);
-        let (mut simplices, mut kept, mut conflict) = (Vec::new(), Vec::new(), Vec::new());
-        let on = search.record(&model, &mut simplices, &mut kept, &mut conflict);
+        let (mut simplices, mut kept) = (Vec::new(), Vec::new());
+        let on = search.record(&model, &mut simplices, &mut kept);
         (on.unwrap(), search.targets.load(Ordering::SeqCst))
     };
     assert_eq!(record(&|_| {}), (true, 1));

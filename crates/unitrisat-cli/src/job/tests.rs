@@ -111,6 +111,11 @@ fn jobs_report_rows_streams_and_retained_geometry() {
     assert_eq!(detailed.points.columns(), 2, "projected coordinates");
     assert_eq!(detailed.simplices.len(), 4 * 3);
     assert_eq!(detailed.triangulations.len(), 2);
-    let conflict = run(1, &square, &settings.with_regular_learn(true)).unwrap_err();
-    assert_eq!(conflict.to_string(), "--regular-learn requires --regular");
+    let conflict = settings.with_solver(unitrisat::Solver::Kissat);
+    let conflict = run(1, &square, &conflict).unwrap_err();
+    assert!(
+        conflict
+            .to_string()
+            .starts_with("--solver=kissat cannot be combined with ")
+    );
 }

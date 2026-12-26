@@ -12,10 +12,8 @@ their intersection tests were exact.
 
 ## Results, caps and ordering
 
-Complete enumeration preserves exact requested target counts. With regularity
-learning, visited-triangulation and flag totals can remain lower bounds even
-after completion; the combined checker also retains its documented lower-bound
-regular count. First solutions and
+Complete enumeration preserves exact requested target counts. The combined
+regular and flag checker retains its documented lower-bound regular count. First solutions and
 capped/timed-out subsets can differ with solver order or scheduling. A truncated
 count is a lower bound; zero in an incomplete search does not prove absence.
 Solution caps are global across split workers; the former Julia split runner

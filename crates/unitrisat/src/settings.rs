@@ -43,8 +43,15 @@ vocabulary!(Simplices, "simplices", [Unimodular => "unimodular", Nondegenerate =
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Solver {
-    /// PicoSAT 965. Supports every option.
+    /// PicoSAT, except in searches for the first unimodular triangulation in
+    /// [`Mode::Auto`] without flag options: these solve large formulas with
+    /// Kissat where that is available, and with `regular` formulas of up to
+    /// 30 million clauses (10 million on 32-bit targets) with CaDiCaL, which
+    /// needs more memory. The other solvers are used for every formula if
+    /// they are named.
     #[default]
+    Auto,
+    /// PicoSAT 965. Supports every option.
     PicoSat,
     /// CaDiCaL 2.2.1. Supports every option.
     Cadical,
@@ -55,7 +62,7 @@ pub enum Solver {
     /// ([`SettingsError::KissatUnavailable`]).
     Kissat,
 }
-vocabulary!(Solver, "solver", [PicoSat => "picosat", Cadical => "cadical", Kissat => "kissat"]);
+vocabulary!(Solver, "solver", [Auto => "auto", PicoSat => "picosat", Cadical => "cadical", Kissat => "kissat"]);
 
 /// How the SAT formula is solved and the triangulations enumerated.
 ///
@@ -147,7 +154,7 @@ vocabulary!(Mode, "mode", [Auto => "auto", Split => "split", Compact => "compact
 /// use unitrisat::Solver;
 /// assert_eq!("cadical".parse::<Solver>(), Ok(Solver::Cadical));
 /// let error = "minisat".parse::<Solver>().unwrap_err();
-/// assert!(error.to_string().contains("picosat, cadical, kissat"));
+/// assert!(error.to_string().contains("auto, picosat, cadical, kissat"));
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("unknown {what} {value:?}; expected one of {}", expected.join(", "))]
@@ -230,7 +237,7 @@ pub struct Settings {
     /// How the formula is solved. Default: [`Mode::Auto`], which depends on
     /// the goal.
     pub mode: Mode,
-    /// The SAT solver. Default: [`Solver::PicoSat`].
+    /// The SAT solver. Default: [`Solver::Auto`].
     pub solver: Solver,
 }
 
@@ -436,10 +443,11 @@ impl Settings {
         }
     }
 
-    /// The core SAT backend.
+    /// The core SAT backend; PicoSAT for [`Solver::Auto`], whose choice
+    /// depends on the formula.
     pub(crate) const fn core_solver(&self) -> Backend {
         match self.solver {
-            Solver::PicoSat => Backend::PicoSat,
+            Solver::Auto | Solver::PicoSat => Backend::PicoSat,
             Solver::Cadical => Backend::Cadical,
             Solver::Kissat => Backend::Kissat,
         }
@@ -478,7 +486,7 @@ mod tests {
     fn spellings_are_the_checkpoint_vocabulary() {
         round_trips(Goal::ALL, &["first", "all"]);
         round_trips(Simplices::ALL, &["unimodular", "nondegenerate"]);
-        round_trips(Solver::ALL, &["picosat", "cadical", "kissat"]);
+        round_trips(Solver::ALL, &["auto", "picosat", "cadical", "kissat"]);
         round_trips(Mode::ALL, &["auto", "split", "compact"]);
         round_trips(
             crate::Outcome::ALL,
@@ -523,7 +531,7 @@ mod tests {
                 max_solutions: None,
                 timeout: None,
                 mode: Mode::Auto,
-                solver: Solver::PicoSat,
+                solver: Solver::Auto,
             }
         );
     }

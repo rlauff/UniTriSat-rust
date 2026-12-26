@@ -105,7 +105,7 @@ impl Cli {
             .as_deref()
             .is_some_and(|p| crate::resume::is_checkpoint(p).unwrap_or(false));
         if !snapshot {
-            let settings = cli.search.settings(ModeArg::Auto, Solver::Picosat);
+            let settings = cli.search.settings(ModeArg::Auto, Solver::Auto);
             settings.validate().map_err(|error| {
                 clap::Error::raw(
                     clap::error::ErrorKind::ArgumentConflict,
@@ -130,11 +130,11 @@ impl Cli {
         saved: Option<Settings>,
         mut runtime: RuntimeOptions,
     ) -> Result<(Settings, RuntimeOptions), ResumeError> {
-        let values = self.search.settings(ModeArg::Auto, Solver::Picosat);
+        let values = self.search.settings(ModeArg::Auto, Solver::Auto);
         let baseline = self
             .parsed_search
             .as_ref()
-            .map(|s| s.settings(ModeArg::Auto, Solver::Picosat))
+            .map(|s| s.settings(ModeArg::Auto, Solver::Auto))
             .unwrap_or_default();
         let mut settings = saved.unwrap_or(values);
         macro_rules! override_field {
@@ -211,6 +211,8 @@ impl From<ModeArg> for Mode {
 /// The SAT solver.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum Solver {
+    /// PicoSAT; Kissat or CaDiCaL for some first searches.
+    Auto,
     /// PicoSAT.
     Picosat,
     /// CaDiCaL.
@@ -251,7 +253,7 @@ pub struct SearchArgs {
     /// lists all simplices; compact and split list all of them at once.
     #[arg(long, value_enum)]
     pub mode: Option<ModeArg>,
-    /// SAT solver [default: picosat].
+    /// SAT solver [default: auto].
     #[arg(long, value_enum)]
     pub solver: Option<Solver>,
     /// Which simplices a triangulation may use.
@@ -278,6 +280,7 @@ impl SearchArgs {
             })
             .with_mode(self.mode.unwrap_or(mode).into())
             .with_solver(match self.solver.unwrap_or(solver) {
+                Solver::Auto => SatSolver::Auto,
                 Solver::Picosat => SatSolver::PicoSat,
                 Solver::Cadical => SatSolver::Cadical,
                 Solver::Kissat => SatSolver::Kissat,

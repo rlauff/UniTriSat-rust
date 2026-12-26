@@ -821,6 +821,53 @@ fn a_search_stops_between_and_in_candidate_sets() {
     }
 }
 
+#[test]
+fn large_formulas_of_default_searches_choose_their_solver() {
+    use unitrisat_core::solve::Backend;
+    let plain = Settings::default();
+    let regular = plain.with_regular(true);
+    let kissat = plain.with_solver(Solver::Kissat).validate().is_ok();
+    assert_eq!(kissat, !cfg!(any(windows, target_os = "emscripten")));
+    let large = LARGE_FORMULA;
+    assert!(matches!(backend(&plain, large), Backend::Kissat) == kissat);
+    assert!(matches!(backend(&plain, large), Backend::PicoSat) != kissat);
+    assert!(matches!(backend(&regular, large), Backend::Cadical));
+    assert!(matches!(backend(&regular, CADICAL_MOST), Backend::Cadical));
+    // CaDiCaL needs more memory, Kissat does not.
+    let huge = CADICAL_MOST + 1;
+    assert!(matches!(backend(&regular, huge), Backend::PicoSat));
+    assert!(matches!(backend(&plain, huge), Backend::Kissat) == kissat);
+    // The triangulations that CaDiCaL finds matter at every size.
+    assert!(matches!(backend(&regular, 0), Backend::Cadical));
+    assert!(matches!(backend(&plain, large - 1), Backend::PicoSat));
+    // Named solvers and all other searches keep the setting.
+    for settings in [plain, regular] {
+        for others in [
+            settings.with_mode(Mode::Compact),
+            settings.with_goal(Goal::All),
+            settings.with_simplices(Simplices::Nondegenerate),
+            settings.with_flag(true),
+            settings.with_flag_sat(true),
+        ] {
+            assert!(matches!(backend(&others, large), Backend::PicoSat));
+        }
+        let cadical = settings.with_solver(Solver::Cadical);
+        assert!(matches!(backend(&cadical, large), Backend::Cadical));
+    }
+    let named = [
+        (Solver::PicoSat, Backend::PicoSat),
+        (Solver::Cadical, Backend::Cadical),
+        (Solver::Kissat, Backend::Kissat),
+    ];
+    for (solver, expected) in named {
+        for clauses in [0, large, huge] {
+            assert_eq!(backend(&plain.with_solver(solver), clauses), expected);
+        }
+    }
+    let picosat = regular.with_solver(Solver::PicoSat);
+    assert_eq!(backend(&picosat, large), Backend::PicoSat);
+}
+
 /// Inputs for searches with the default settings: with and without
 /// unimodular triangulation, with and without unimodular corner, and a
 /// lower-dimensional one.

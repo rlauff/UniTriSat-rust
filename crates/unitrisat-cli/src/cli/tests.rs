@@ -487,7 +487,7 @@ fn snapshot_inherits_settings_and_explicit_defaults_clear_saved_values() {
         "--regular=false",
         "--flag-triangulation=false",
         "--flag-sat=false",
-        "--solver=picosat",
+        "--solver=auto",
         "--mode=auto",
         "--simplices=unimodular",
         "--max-solutions=0",

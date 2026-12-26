@@ -58,7 +58,7 @@ are supported, as are independent parallel jobs.
 The static `--flag-sat` encoding is compatible with Kissat first-solution searches.
 Full enumeration, regularity filtering and `--flag` postfiltering
 are rejected before computation. Saved settings and direct Rust library calls
-use the same compatibility checks. No solver is silently substituted.
+use the same compatibility checks. A solver that is named is never replaced by another.
 
 The low-level adapter also rejects assumptions, repeated solves and clause
 additions after a solve, including after interruption. This prevents unsupported
@@ -111,7 +111,7 @@ part of the completed exact migration.
 | `regular=false`, `flag_triangulation=false` | Existing Rust classification hooks. Preserve the documented lower-bound meaning of regular counts with both filters enabled. |
 | `find_all=false` | `Goal::First`; true is `Goal::All`. First/capped subsets can differ by solver order. |
 | `return_triangulations="first"` | `Retain::First`, or `All`/`None`; retained indices resolve to simplex coordinate matrices. `none` also empties the final per-polytope result vector but preserves aggregate counters. |
-| `solver="picosat"` | PicoSAT/CaDiCaL selection, plus Kissat for compatible first-solution searches. Kissat rejects incompatible options. |
+| `solver="picosat"` | Now `"auto"` by default: PicoSAT, but Kissat or CaDiCaL for some first-solution searches. PicoSAT/CaDiCaL selection, plus Kissat for compatible first-solution searches. Kissat rejects incompatible options. |
 | `parallel_split_solving=true` | Now `nothing` by default: the Rust library chooses. `true` splits, `false` uses one solver. |
 | `incremental_solving=false` | Removed mode: `true` warns and has no effect. |
 | `intersection_backend="cpu"` | The GPU backend is removed: `"gpu"` warns and has no effect. |

@@ -326,7 +326,10 @@ fn unusable_checkpoints_say_why() {
             good.replace(version, "\"version\": 3, \"extra\": 1"),
             "unknown field `extra`",
         ),
-        (good.replace("picosat", "foosat"), "unknown search options"),
+        (
+            good.replace("\"solver\": \"auto\"", "\"solver\": \"foosat\""),
+            "unknown search options",
+        ),
         (
             good.replace("\"total\": 1", "\"total\": 2"),
             "it counts 2 polytopes",

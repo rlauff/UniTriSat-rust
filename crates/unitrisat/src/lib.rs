@@ -147,12 +147,13 @@
 //!
 //! # Solvers and modes
 //!
-//! [`Settings::solver`] picks the SAT solver; all three are compiled from
-//! vendored sources:
+//! [`Settings::solver`] picks the SAT solver; PicoSAT, CaDiCaL and Kissat are
+//! compiled from vendored sources:
 //!
 //! | [`Solver`] | Notes |
 //! |---|---|
-//! | [`Solver::PicoSat`] (default) | Supports every option. |
+//! | [`Solver::Auto`] (default) | PicoSAT, but Kissat or CaDiCaL for some searches for the first unimodular triangulation. |
+//! | [`Solver::PicoSat`] | Supports every option. |
 //! | [`Solver::Cadical`] | Supports every option. |
 //! | [`Solver::Kissat`] | First-target searches without `regular` or `flag`: it cannot take clauses after its first solve. Not available on Windows. |
 //!

@@ -3,7 +3,7 @@
 use crate::{
     error::{Error, Inner},
     geometry::{Geometry, Heights, Triangulation},
-    settings::{Goal, Mode, Settings, SettingsError},
+    settings::{Goal, Mode, Settings, SettingsError, Solver},
 };
 use std::{
     borrow::Cow,
@@ -1317,7 +1317,7 @@ impl Job<'_, '_> {
             (None, None) => None,
         };
         let options = Options {
-            backend: settings.core_solver(),
+            backend: backend(settings, formula.size().1),
             goal: settings.core_goal(),
             keep: match self.retain {
                 Retain::None => Keep::None,
@@ -1445,6 +1445,47 @@ impl Job<'_, '_> {
             counts,
             triangulations: found.triangulations,
         })
+    }
+}
+
+/// Formulas with at least this many clauses are solved by Kissat
+/// ([`backend`]). Smaller ones take milliseconds with any solver; the number
+/// is not tuned.
+const LARGE_FORMULA: usize = 100_000;
+
+/// CaDiCaL is chosen for at most this many clauses: it needed 2.4 to 2.7 times
+/// the memory of PicoSAT, about 4 GB at 30 million. A 32-bit program has no
+/// more than that for everything.
+const CADICAL_MOST: usize = if cfg!(target_pointer_width = "32") {
+    10_000_000
+} else {
+    30_000_000
+};
+
+/// The SAT solver for a formula with this many clauses.
+///
+/// With [`Solver::Auto`], a search for the first unimodular triangulation in
+/// [`Mode::Auto`] takes Kissat for a large formula, where it is available:
+/// PicoSAT needed several times as long for the formulas of the Hall
+/// simplices. With `regular` it takes CaDiCaL up to [`CADICAL_MOST`], whatever
+/// the size: PicoSAT met many more triangulations that are not regular before
+/// a regular one, each with a test that can take longer than solving.
+fn backend(settings: &Settings, clauses: usize) -> unitrisat_core::solve::Backend {
+    use unitrisat_core::solve::Backend;
+    let free = settings.solver == Solver::Auto
+        && settings.small_sets_first()
+        && !settings.flag
+        && !settings.flag_sat;
+    if free && settings.regular && clauses <= CADICAL_MOST {
+        Backend::Cadical
+    } else if free
+        && !settings.regular
+        && clauses >= LARGE_FORMULA
+        && settings.with_solver(Solver::Kissat).validate().is_ok()
+    {
+        Backend::Kissat
+    } else {
+        settings.core_solver()
     }
 }
 

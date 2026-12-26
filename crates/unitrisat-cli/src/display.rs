@@ -215,6 +215,7 @@ impl Reporter {
         }
         let s = self.settings;
         let solver = match s.solver {
+            Solver::Auto => "auto",
             Solver::PicoSat => "picosat",
             Solver::Cadical => "cadical",
             Solver::Kissat => "kissat",

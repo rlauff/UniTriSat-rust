@@ -100,6 +100,7 @@ enum Retention {
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Solver {
+    Auto,
     Picosat,
     Cadical,
     Kissat,
@@ -200,6 +201,7 @@ impl RequestSettings {
                     SearchMode::Compact => Mode::Compact,
                 })
                 .with_solver(match self.solver {
+                    Solver::Auto => unitrisat::Solver::Auto,
                     Solver::Picosat => unitrisat::Solver::PicoSat,
                     Solver::Cadical => unitrisat::Solver::Cadical,
                     Solver::Kissat => unitrisat::Solver::Kissat,

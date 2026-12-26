@@ -40,6 +40,11 @@ git; binary `unitrisat`). This is a Rust port of the Julia package
   lists all simplices at once. With `Search::keep_last_geometry` or
   `Search::retain` alone, the geometry of such a report has only the simplices
   of the last candidate set (`Geometry::has_all_simplices`).
+- `--solver=auto` (`Solver::Auto`), the default: PicoSAT, except in searches
+  without `--mode` for the first unimodular triangulation without flag options.
+  These solve large formulas with Kissat (not on Windows), and with `--regular`
+  formulas of up to 30 million clauses with CaDiCaL, which needs about 2.5 times
+  the memory. A solver that is named is used for every formula.
 - The direct construction uses the threads of the current rayon pool and gives
   the same triangulation for every number of threads. A regular unimodular
   triangulation that its exact certificate accepts is returned without formula

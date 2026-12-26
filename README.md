@@ -72,7 +72,7 @@ Lines starting with `#` are comments. Prepare subsets or chunks as separate file
 The default searches for the first unimodular triangulation of each polytope.
 For all but small polytopes it first tries to build a regular one directly,
 without a SAT solver's search, and verifies it exactly; otherwise it uses
-PicoSAT and a compact formula on growing sets of simplices, at last on all of
+a SAT solver and a compact formula on growing sets of simplices, at last on all of
 them. Live output shows worker progress, counts, elapsed time and an estimated
 time remaining.
 
@@ -85,7 +85,7 @@ time remaining.
 | `--flag` | Check each candidate and reject non-flag triangulations (alias `--flag-triangulation`). |
 | `--flag-sat` | Encode flagness directly in SAT. With `--regular`, search for quadratic (regular and flag) triangulations. |
 | `--mode=auto\|split\|compact` | Default `auto`. For the first unimodular triangulation it tries to build a regular triangulation directly, then searches growing sets of simplices with short edges, before it lists all simplices; with a flag option, two searches over heights and edges that list no simplices come first ([flag and quadratic triangulations](docs/PERFORMANCE.md#first-flag-and-quadratic-triangulations-2026-12-25)). Answers stay exact, but proving that there is none can take about twice as long as with `compact`. With `--all` it splits the search over the threads. `compact` solves a formula linear in the number of simplices with one solver, `split` shares one polytope's search among all threads. |
-| `--solver=picosat\|cadical\|kissat` | Choose the SAT solver. |
+| `--solver=auto\|picosat\|cadical\|kissat` | Choose the SAT solver. Default `auto`: PicoSAT, but Kissat for large formulas of plain searches for the first unimodular triangulation (not on Windows), and CaDiCaL for those with `--regular`. |
 | `--parallel[=N]` | Process multiple polytopes concurrently; bare flag uses four workers. |
 | `--simplices=nondegenerate` | Allow any full-dimensional simplex instead of only unimodular ones. |
 | `--max-solutions N`, `--timeout SECONDS` | Limit work per polytope; incomplete counts are lower bounds. |

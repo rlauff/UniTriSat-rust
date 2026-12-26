@@ -51,12 +51,12 @@ function _triangulate(input;
     regular::Bool=false, flag_triangulation::Bool=false, flag_SAT::Bool=false,
     find_all::Bool=false, log_file::String="", terminal_output::String="final",
     validate::Bool=false, plot::Bool=false, use_normaliz::Bool=false,
-    return_triangulations::String="first", solver::String="picosat",
+    return_triangulations::String="first", solver::String="auto",
     incremental_solving::Bool=false, check_full_dimensionality::Bool=false,
     parallel_split_solving::Union{Nothing,Bool}=nothing)
 
     intersection_backend in ("cpu", "gpu") || throw(ArgumentError("intersection_backend must be cpu or gpu"))
-    solver in ("picosat", "cadical", "kissat") || throw(ArgumentError("solver must be picosat, cadical, or kissat"))
+    solver in ("auto", "picosat", "cadical", "kissat") || throw(ArgumentError("solver must be auto, picosat, cadical, or kissat"))
     if solver == "kissat"
         option = regular ? "regular" :
                  flag_triangulation ? "flag_triangulation" : find_all ? "find_all" : nothing

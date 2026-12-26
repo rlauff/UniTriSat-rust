@@ -1,6 +1,6 @@
 # Planned work
 
-PicoSAT is the default solver, CaDiCaL and Kissat are options. See
+The default is PicoSAT, with Kissat or CaDiCaL for some first-solution searches. See
 [the measurements](PERFORMANCE.md#kissat-comparison-2026-10-21). Change the
 default only after repeatable gains of the whole program on representative
 workloads, without material regressions hidden by an average. Every code change

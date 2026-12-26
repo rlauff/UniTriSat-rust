@@ -939,7 +939,7 @@ fn kissat_first_search_settings_allow_split_and_limits() {
         .validate()
         .unwrap();
     }
-    assert_eq!(Settings::default().solver, Solver::PicoSat);
+    assert_eq!(Settings::default().solver, Solver::Auto);
 }
 
 #[test]

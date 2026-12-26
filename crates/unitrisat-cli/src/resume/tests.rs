@@ -1020,6 +1020,7 @@ fn snapshots_with_removed_options_off_load() {
         // incremental mode resumes in compact mode.
         Settings::default()
             .with_mode(Mode::Compact)
+            .with_solver(unitrisat::Solver::PicoSat)
             .with_regular(true)
     );
 }

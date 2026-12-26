@@ -24,7 +24,7 @@ rejected):
     "flag": false,
     "find_all": false,
     "keep": "first",
-    "solver": "picosat",
+    "solver": "auto",
     "mode": "split",
     "max_solutions": null
   }
@@ -40,7 +40,7 @@ with no results; individual matrices must be nonempty and rectangular.
 encoding of `--flag-sat` and requires `"flag": true`. Adapters send it only when
 true, so requests without `flag_sat` stay valid for older bridge executables.
 Older adapters also send `backend`, which is ignored, and
-`max_regularity_tests`, which must be null. `solver` is `picosat|cadical|kissat` (Kissat only for
+`max_regularity_tests`, which must be null. `solver` is `auto|picosat|cadical|kissat` (Kissat only for
 first-target searches without `regular` or `flag`), `mode` is
 `auto|split|compact` (`serial` and `incremental`, from older adapters, mean
 `compact`), and `keep` is `none|first|all`. `keep` retains target

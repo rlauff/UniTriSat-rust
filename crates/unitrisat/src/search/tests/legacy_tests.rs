@@ -778,14 +778,11 @@ fn progress_classification_cube_counts_are_exact_in_every_mode() {
                     panic!("missing final classification snapshot");
                 };
                 assert_eq!(triangulations, 72);
-                assert_eq!(
-                    (positives, flags, quadratic),
-                    (row.regular, row.flag, row.quadratic)
-                );
+                assert_eq!((flags, quadratic), (row.flag, row.quadratic));
                 assert_eq!(non_regular, 0);
                 assert_eq!(non_flag, if flag { 8 } else { 0 });
                 if regular && !flag {
-                    assert_eq!(positives, 72);
+                    assert_eq!((positives, row.regular), (72, 72));
                 }
                 if flag {
                     assert_eq!(flags, 64);
@@ -1398,8 +1395,8 @@ fn regular_learn_job_modes_devices_and_progress_preserve_targets() {
                     let (seen, regular, non_regular, checked_flag, non_flag, quadratic) =
                         last.unwrap();
                     assert_eq!(seen, observed.triangulations);
-                    assert_eq!(regular, observed.regular);
                     if !flag {
+                        assert_eq!(regular, observed.regular);
                         assert_eq!(regular + non_regular, seen);
                     } else {
                         assert_eq!(checked_flag + non_flag, seen);

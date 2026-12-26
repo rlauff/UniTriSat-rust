@@ -1190,7 +1190,17 @@ fn printed_triangulations_match_the_counts_in_every_driver() {
             if filters.contains(&"--all") {
                 let mut sets: Vec<String> = lines
                     .iter()
-                    .map(|l| l["triangulations"].to_string())
+                    .map(|l| {
+                        // The order within a line depends on the threads.
+                        let mut all: Vec<String> = l["triangulations"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect();
+                        all.sort();
+                        all.join(" ")
+                    })
                     .collect();
                 sets.sort();
                 if let Some(previous) = &previous {
@@ -1639,7 +1649,7 @@ fn the_default_mode_depends_on_the_goal_and_an_explicit_one_wins() {
     let path = input.to_str().unwrap();
     for (flags, expected) in [
         (vec![], Mode::Compact),
-        (vec!["--all"], Mode::Serial),
+        (vec!["--all"], Mode::Compact),
         (vec!["--mode=serial"], Mode::Serial),
         (vec!["--all", "--mode=compact"], Mode::Compact),
     ] {

@@ -65,25 +65,29 @@ vocabulary!(Solver, "solver", [PicoSat => "picosat", Cadical => "cadical", Kissa
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Mode {
-    /// [`Mode::Compact`] with [`Goal::First`] and [`Mode::Serial`] with
-    /// [`Goal::All`], usually the faster one of the two; see
-    /// [`Settings::effective_mode`]. For the first unimodular target it also
-    /// turns on [`Settings::short_first`], unless that is set.
+    /// [`Mode::Compact`], and more: for the first unimodular target it turns
+    /// on [`Settings::short_first`], unless that is set. With [`Goal::All`]
+    /// it splits the search as [`Mode::Split`] does if the current rayon pool
+    /// has several threads, into so many groups that the formulas in the
+    /// solvers stay below some gigabytes. It does not split with
+    /// [`Settings::regular_learn`] or [`Settings::max_regularity_tests`],
+    /// where counts would depend on the number of threads.
     #[default]
     Auto,
     /// One solver on the full formula.
     Serial,
-    /// The full formula, split by which simplex contains a fixed generic
-    /// interior point (the central simplices): one solver per group of
-    /// central simplices, on the threads of the current rayon pool.
+    /// The formula of [`Mode::Compact`], split by which simplex contains a
+    /// fixed generic interior point (the central simplices): one solver per
+    /// group of central simplices, on the threads of the current rayon pool.
+    /// Each solver holds the whole formula.
     Split,
     /// One solver on a reduced formula; intersection clauses are computed
     /// on the other threads and added while it solves.
     Incremental,
     /// One solver on a formula linear in the number of simplices, with
-    /// auxiliary variables; no intersections are computed. For finding a
-    /// triangulation of a large polytope, where [`Solver::Kissat`] is
-    /// usually the fastest solver.
+    /// auxiliary variables; no intersections are computed.
+    /// [`Solver::Kissat`] is usually the fastest solver for the first
+    /// triangulation of a large polytope.
     Compact,
 }
 vocabulary!(Mode, "mode", [Auto => "auto", Serial => "serial", Split => "split", Incremental => "incremental", Compact => "compact"]);
@@ -429,8 +433,8 @@ impl Settings {
         with_intersection_backend(intersection_backend: IntersectionBackend);
     }
 
-    /// The mode the search runs in: [`Self::mode`], with [`Mode::Auto`]
-    /// resolved by [`Self::goal`].
+    /// The mode the search runs in: [`Self::mode`], or [`Mode::Compact`] for
+    /// [`Mode::Auto`], which may also split the search.
     ///
     /// # Examples
     ///
@@ -438,16 +442,24 @@ impl Settings {
     /// use unitrisat::{Goal, Mode, Settings};
     /// let first = Settings::default();
     /// assert_eq!(first.effective_mode(), Mode::Compact);
-    /// assert_eq!(first.with_goal(Goal::All).effective_mode(), Mode::Serial);
+    /// assert_eq!(first.with_goal(Goal::All).effective_mode(), Mode::Compact);
     /// assert_eq!(first.with_mode(Mode::Split).effective_mode(), Mode::Split);
     /// ```
     #[must_use]
     pub const fn effective_mode(&self) -> Mode {
-        match (self.mode, self.goal) {
-            (Mode::Auto, Goal::First) => Mode::Compact,
-            (Mode::Auto, Goal::All) => Mode::Serial,
-            (mode, _) => mode,
+        match self.mode {
+            Mode::Auto => Mode::Compact,
+            mode => mode,
         }
+    }
+
+    /// Whether [`Mode::Auto`] splits the search over several threads: only
+    /// where the report does not depend on their number (except under a
+    /// cap, where any triangulations may be the counted ones).
+    pub(crate) const fn splits_by_itself(&self) -> bool {
+        matches!((self.mode, self.goal), (Mode::Auto, Goal::All))
+            && !self.regular_learn
+            && self.max_regularity_tests.is_none()
     }
 
     /// Whether a search from vertices looks in small candidate sets first:

@@ -167,6 +167,11 @@ impl<'a> Compact<'a> {
     pub fn clauses(&self) -> usize {
         self.clauses
     }
+
+    /// The central simplices: every triangulation uses exactly one of them.
+    pub fn central(&self) -> &[u32] {
+        self.central.simplices()
+    }
 }
 
 impl Clauses for Compact<'_> {
@@ -176,6 +181,10 @@ impl Clauses for Compact<'_> {
 
     fn simplex_variables(&self) -> u32 {
         self.simplices
+    }
+
+    fn literals(&self) -> usize {
+        self.literals
     }
 
     fn try_for_each<E: From<CnfError>>(

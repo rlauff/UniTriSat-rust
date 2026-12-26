@@ -88,7 +88,7 @@ time remaining.
 | `--break-symmetries` | Prune symmetric candidates in first-target searches (ignored with `--all`); existence results are preserved, other counts become lower bounds. See [symmetry breaking](docs/SYMMETRY.md). |
 | `--short-first[=false]` | Before listing all simplices, try to build a regular triangulation directly, then search growing sets of simplices with short edges. With a flag option, first run two searches over heights and edges that list no simplices ([flag and quadratic triangulations](docs/PERFORMANCE.md#first-flag-and-quadratic-triangulations-2026-12-25)). Answers stay exact, but proving that there is none can take about twice as long. On by default for the first unimodular triangulation, unless `--mode` is given; `--short-first=false` turns it off. Not with `--all` or `--simplices=nondegenerate`. |
 | `--regular-learn` | With `--regular`, learn clauses from nonregular candidates; optional and not always faster. |
-| `--mode=auto\|serial\|split\|incremental\|compact` | Default `auto`: `compact` with small candidate sets first (`--short-first`) for the first triangulation, `serial` with `--all`. Solve the full formula, split one polytope's search, add intersection clauses while solving, or solve a compact formula (fastest for large polytopes, usually with `--solver=kissat`). |
+| `--mode=auto\|serial\|split\|incremental\|compact` | Default `auto`: `compact`, with small candidate sets first (`--short-first`) for the first triangulation, and split over the threads with `--all`. `compact` solves a formula linear in the number of simplices with one solver, `split` shares one polytope's search among all threads; `serial` and `incremental` use the older formula with all intersecting pairs. |
 | `--solver=picosat\|cadical\|kissat` | Choose the SAT solver. |
 | `--parallel[=N]` | Process multiple polytopes concurrently; bare flag uses four workers. |
 | `--backend=cpu\|gpu` | Choose intersection computation; GPU requires the CUDA build below (alias `--intersection-backend`). |
@@ -119,7 +119,8 @@ completion order:
 
 `index` is the input position, `points` the lattice points in the input
 coordinates (also for lower-dimensional input), and each triangulation a list
-of simplices of indices into `points`. If `--timeout` ends a search while the
+of simplices of indices into `points`. The order of the triangulations is not
+specified. If `--timeout` ends a search while the
 lattice points are listed, `points` has only the given vertices. Lines are
 written only when a polytope completes; failed polytopes get none. Both options are saved in resume
 snapshots: a resumed run appends to the same `--out` file (dropping a line

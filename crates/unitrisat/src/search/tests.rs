@@ -448,7 +448,7 @@ fn progress_events_arrive_in_stage_order_on_the_caller() {
         [
             Progress::Points { count: 4 },
             Progress::Simplices { count: 4 },
-            Progress::Formula { variables: 4, .. },
+            Progress::Formula { .. },
             Progress::Solving,
             Progress::Finished { .. },
         ]

@@ -22,9 +22,13 @@ git; binary `unitrisat`). This is a Rust port of the Julia package
   enumerates all triangulations of the requested type.
 - `--mode=compact`: a formula linear in the number of simplices, without
   intersection computation, for finding triangulations of large polytopes.
-  Without `--mode` (`Mode::Auto`), first-solution searches use it and `--all`
-  searches use serial mode, so the first triangulation returned can differ from
-  that of earlier versions. It also takes polytopes of dimension 1. Runs resumed from a snapshot keep their saved mode.
+  Without `--mode` (`Mode::Auto`), all searches use it, so the first
+  triangulation returned can differ from that of earlier versions. It also takes polytopes of dimension 1. Runs resumed from a snapshot keep their saved mode.
+- `--mode=split` splits the compact formula over the threads of the current
+  rayon pool. Without `--mode`, `--all` searches do so by themselves when there
+  are several threads, into so many parts that the solvers stay below some
+  gigabytes. The set of triangulations and its count do not depend on the number
+  of threads; with `--max-solutions`, which ones are counted does.
 - `--short-first` (`Settings::short_first`): first-solution searches that do
   not list all simplices unless smaller candidate sets have no solution. They
   first try to build a regular unimodular triangulation directly from random

@@ -171,11 +171,11 @@
 //!
 //! | [`Mode`] | How |
 //! |---|---|
-//! | [`Mode::Auto`] (default) | [`Mode::Compact`] for [`Goal::First`], with [`Settings::short_first`] if the simplices are unimodular; [`Mode::Serial`] for [`Goal::All`]. |
+//! | [`Mode::Auto`] (default) | [`Mode::Compact`], with [`Settings::short_first`] for the first unimodular target; with [`Goal::All`] on several threads mostly [`Mode::Split`]. |
 //! | [`Mode::Serial`] | One solver on the full formula. |
-//! | [`Mode::Split`] | The full formula, split by which simplex contains a fixed generic interior point: one solver per group of these simplices, on the rayon threads. |
+//! | [`Mode::Split`] | The formula of [`Mode::Compact`], split by which simplex contains a fixed generic interior point: one solver per group of these simplices, on the rayon threads. |
 //! | [`Mode::Incremental`] | One solver on a reduced formula; intersection clauses are computed on the other threads and added while it solves. |
-//! | [`Mode::Compact`] | One solver on a formula linear in the number of simplices, with auxiliary variables and no intersection computation: much faster for finding a triangulation of a large polytope, usually fastest with [`Solver::Kissat`]. |
+//! | [`Mode::Compact`] | One solver on a formula linear in the number of simplices, with auxiliary variables and no intersection computation. [`Solver::Kissat`] is usually the fastest solver for the first triangulation of a large polytope. |
 //!
 //! [`Settings::flag_sat`] encodes flagness in the formula,
 //! [`Settings::flag_carrier`] adds carrier constraints and an exact flag

@@ -1,5 +1,5 @@
 use super::*;
-use crate::cnf::{compact, formula, reduced};
+use crate::cnf::{Cnf, compact, formula, reduced};
 use crate::families::{cross_polytope, hypercube, scaled_simplex};
 use crate::hull::facets;
 use crate::intersect::intersecting_pairs;
@@ -702,6 +702,10 @@ impl crate::cnf::Clauses for Long<'_> {
 
     fn simplex_variables(&self) -> u32 {
         1
+    }
+
+    fn literals(&self) -> usize {
+        10 * LOAD_INTERVAL
     }
 
     fn try_for_each<E: From<crate::cnf::CnfError>>(

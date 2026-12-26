@@ -199,6 +199,10 @@ pub trait Clauses: Sync {
     /// [`Cnf::simplex_variables`].
     fn simplex_variables(&self) -> u32;
 
+    /// Number of literals of all clauses together, or slightly more: the
+    /// size of the formula in a solver.
+    fn literals(&self) -> usize;
+
     /// Calls `clause` with each clause in order, until it fails.
     fn try_for_each<E: From<CnfError>>(
         &self,
@@ -213,6 +217,10 @@ impl Clauses for Cnf {
 
     fn simplex_variables(&self) -> u32 {
         self.simplex_variables
+    }
+
+    fn literals(&self) -> usize {
+        self.literals.len()
     }
 
     fn try_for_each<E: From<CnfError>>(

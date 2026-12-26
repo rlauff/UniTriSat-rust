@@ -204,15 +204,15 @@ pub enum OutputFormat {
 /// help texts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, ValueEnum)]
 pub enum ModeArg {
-    /// Compact for the first triangulation, serial with --all.
+    /// Compact; with --all, split if there are several threads and enough memory.
     Auto,
     /// One solver on the full formula.
     Serial,
-    /// The full formula split by the central simplices over the threads.
+    /// The compact formula split by the central simplices over the threads.
     Split,
     /// One solver on a reduced formula; intersection clauses arrive while it solves.
     Incremental,
-    /// One solver on a formula linear in the simplices; fast for large polytopes.
+    /// One solver on a formula linear in the number of simplices.
     Compact,
 }
 

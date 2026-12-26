@@ -8,6 +8,7 @@ use crate::{
 use std::{
     borrow::Cow,
     fmt,
+    num::NonZeroUsize,
     ops::ControlFlow,
     panic::{self, AssertUnwindSafe},
     sync::{
@@ -23,7 +24,7 @@ use unitrisat_core::{
         Keep, Options, unlimited,
     },
     intersect::{self, IntersectError},
-    lattice::{self, Central},
+    lattice,
     matrix::Matrix,
     quadratic::Quadratic,
     symmetry,
@@ -708,7 +709,9 @@ pub struct Counts {
     /// [`Settings::flag`] as well, only a lower bound even for a complete
     /// search: non-flag triangulations are no longer tested once a regular
     /// one is seen, and usually not at all if only the first quadratic one is
-    /// sought in [`Mode::Auto`]. `None` with [`Settings::flag_sat`] or
+    /// sought in [`Mode::Auto`]. A complete search then reports the number of
+    /// quadratic ones, or 1 if there are regular ones but no quadratic one.
+    /// `None` with [`Settings::flag_sat`] or
     /// [`Settings::flag_carrier`], which test only flag triangulations: their
     /// regular ones are counted in [`quadratic`](Counts::quadratic).
     pub regular: Option<u64>,
@@ -721,8 +724,9 @@ pub struct Counts {
     pub quadratic: Option<u64>,
     /// Regularity tests of the search, with [`Settings::regular`]: one LP
     /// each, except that a triangulation built directly from heights
-    /// ([`Report::heights`]) needs none. Lazy checks called from visitors are
-    /// not counted.
+    /// ([`Report::heights`]) needs none. With [`Settings::flag`] it depends
+    /// on the order in which the threads find the triangulations. Lazy checks
+    /// called from visitors are not counted.
     pub regularity_tests: Option<u64>,
     /// The regularity-test cap ([`Settings::max_regularity_tests`]) skipped
     /// a test before any regular triangulation was seen: whether a regular
@@ -1422,9 +1426,16 @@ impl Job<'_, '_> {
                     observer,
                 )?;
                 let counts = quadratic.counts();
+                // How many non-flag triangulations are tested before a regular
+                // one is seen depends on the order of the candidates.
+                let regular = match (found.outcome, counts.quadratic) {
+                    (enumerate::Outcome::Complete, 0) => counts.regular.min(1),
+                    (enumerate::Outcome::Complete, quadratic) => quadratic,
+                    _ => counts.regular,
+                };
                 let counts = Counts {
                     triangulations: found.found,
-                    regular: Some(counts.regular),
+                    regular: Some(regular),
                     flag: Some(counts.flag),
                     quadratic: Some(counts.quadratic),
                     regularity_tests: Some(counts.tests),
@@ -1489,13 +1500,42 @@ impl<C: Classify> Classify for MaybeCertified<C> {
     }
 }
 
+/// Most literals that the solvers of a search which was not asked to split
+/// may hold together. A formula with 15 million clauses (a million candidate
+/// simplices) takes 0.7 GB in each PicoSAT solver and 1 GB in each CaDiCaL
+/// solver, and at that size more solvers were not faster.
+const SPLIT_LITERALS: usize = 1 << 27;
+
+/// How a stored formula is split: the central simplices and the number of
+/// groups they are dealt into.
+pub(crate) struct Split {
+    central: Vec<u32>,
+    groups: NonZeroUsize,
+}
+
+/// The number of groups of a search that is split over the threads of the
+/// current rayon pool, or `None` for one solver.
+fn split_groups(settings: &Settings, literals: usize) -> Option<NonZeroUsize> {
+    let threads = rayon::current_num_threads();
+    let groups = if settings.mode == Mode::Split {
+        threads
+    } else if settings.splits_by_itself() {
+        let memory = SPLIT_LITERALS.checked_div(literals).unwrap_or(threads);
+        threads.min(memory)
+    } else {
+        1
+    };
+    NonZeroUsize::new(groups).filter(|groups| groups.get() > 1)
+}
+
 /// The formula of a [`Mode`].
 pub(crate) enum Formula<'g> {
     Serial(Cnf),
     /// [`Mode::Compact`] without further constraints: generated while the
     /// solver loads it, never stored.
-    Compact(Compact<'g>),
-    Split(Cnf, Central),
+    Compact(Compact<'g>, Option<NonZeroUsize>),
+    /// The compact formula with further constraints.
+    Stored(Cnf, Option<Split>),
     Incremental(Cnf, IntersectionBackend),
 }
 
@@ -1571,30 +1611,28 @@ impl<'g> Formula<'g> {
             Mode::Auto | Mode::Serial => full()?.map(Self::Serial),
             // Enumerated like the serial formula: blocking clauses name the
             // simplex prefix only.
-            Mode::Compact => {
+            Mode::Compact | Mode::Split => {
                 let Some(central) = central()? else {
                     return Ok(None);
                 };
                 if settings.restricts_to_flag() || symmetries.is_some() {
                     let cnf = cnf::compact(count, geometry.faces(), &central)?;
-                    drop(central);
+                    let central = central.simplices().to_vec();
                     if interrupted() {
                         return Ok(None);
                     }
-                    constrain(cnf)?.map(Self::Serial)
+                    constrain(cnf)?.map(|cnf| {
+                        let split = split_groups(settings, cnf.literals())
+                            .map(|groups| Split { central, groups });
+                        Self::Stored(cnf, split)
+                    })
                 } else {
                     let central = Cow::Owned(central);
-                    Some(Self::Compact(Compact::new(
-                        count,
-                        geometry.faces(),
-                        central,
-                    )?))
+                    let formula = Compact::new(count, geometry.faces(), central)?;
+                    let groups = split_groups(settings, formula.literals());
+                    Some(Self::Compact(formula, groups))
                 }
             }
-            Mode::Split => match full()? {
-                Some(cnf) => central()?.map(|central| Self::Split(cnf, central)),
-                None => None,
-            },
             Mode::Incremental => {
                 let Some(central) = central()? else {
                     return Ok(None);
@@ -1613,10 +1651,10 @@ impl<'g> Formula<'g> {
     /// Numbers of variables and clauses.
     fn size(&self) -> (u32, usize) {
         match self {
-            Self::Serial(cnf) | Self::Split(cnf, _) | Self::Incremental(cnf, _) => {
+            Self::Serial(cnf) | Self::Stored(cnf, _) | Self::Incremental(cnf, _) => {
                 (cnf.variables(), cnf.len())
             }
-            Self::Compact(formula) => (formula.variables(), formula.clauses()),
+            Self::Compact(formula, _) => (formula.variables(), formula.clauses()),
         }
     }
 
@@ -1638,9 +1676,14 @@ impl<'g> Formula<'g> {
         };
         match self {
             Self::Serial(full) => enumerate::serial(full, options, classify),
-            Self::Compact(formula) => enumerate::serial(formula, options, classify),
-            Self::Split(full, central) => {
-                enumerate::parallel_split(full, central.simplices(), options, classify)
+            Self::Compact(formula, None) => enumerate::serial(formula, options, classify),
+            Self::Compact(formula, Some(groups)) => {
+                let central = formula.central();
+                enumerate::split_into(groups.get(), formula, central, options, classify)
+            }
+            Self::Stored(cnf, None) => enumerate::serial(cnf, options, classify),
+            Self::Stored(cnf, Some(Split { central, groups })) => {
+                enumerate::split_into(groups.get(), cnf, central, options, classify)
             }
             Self::Incremental(reduced, IntersectionBackend::Gpu) if PROGRESS => {
                 enumerate::incremental_with_pairs_and_progress(

@@ -42,7 +42,7 @@
 //! triangulation is found first may differ between modes and runs, as in
 //! Julia.
 
-use crate::cnf::{Clauses, Cnf, CnfError};
+use crate::cnf::{Clauses, CnfError};
 use crate::intersect::IntersectError;
 use crate::solve::{Backend, Control, SolveError, Solver, Status};
 use rayon::prelude::*;
@@ -367,21 +367,39 @@ pub fn serial<C: Classify>(
     search.finish(vec![kept])
 }
 
-/// All triangulations of `cnf` (the formula of [`crate::cnf::formula`]),
-/// split by the `central` simplices ([`crate::lattice::Central::simplices`]
-/// of the same simplices) over the threads of the current rayon pool.
+/// All triangulations of `cnf` (a formula as for [`serial`]), split by the `central` simplices ([`crate::lattice::Central::simplices`]
+/// of the same simplices) into one group per thread of the current rayon pool;
+/// see [`split_into`].
+pub fn parallel_split<C: Classify>(
+    cnf: &impl Clauses,
+    central: &[u32],
+    options: &Options,
+    classify: &C,
+) -> EnumResult<Enumeration, C> {
+    split_into(
+        rayon::current_num_threads(),
+        cnf,
+        central,
+        options,
+        classify,
+    )
+}
+
+/// [`parallel_split`] into at most `groups` groups.
 ///
 /// With `G` groups, group `g` gets the central simplices `g, g + G, ...` and
-/// one solver. `G` is the smaller of the thread count and the number of
-/// central simplices. With no central simplex this is [`serial`].
-pub fn parallel_split<C: Classify>(
-    cnf: &Cnf,
+/// one solver, which holds the whole formula. `G` is the smaller of `groups`
+/// and the number of central simplices. With no central simplex this is
+/// [`serial`].
+pub fn split_into<C: Classify>(
+    groups: usize,
+    cnf: &impl Clauses,
     central: &[u32],
     options: &Options,
     classify: &C,
 ) -> EnumResult<Enumeration, C> {
     validate_backend(options, classify)?;
-    let count = central.len().min(rayon::current_num_threads()).max(1);
+    let count = central.len().min(groups).max(1);
     let mut groups = vec![Vec::new(); count];
     for (group, &simplex) in (0..count).cycle().zip(central) {
         let literal = i32::try_from(simplex)

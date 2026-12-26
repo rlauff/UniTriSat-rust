@@ -475,9 +475,14 @@ mod tests {
         // walks of this generator fail.
         let unit = families::hypercube(5).unwrap();
         let vertices = Matrix::new(5, unit.values().iter().map(|x| 3 * x).collect()).unwrap();
-        let geometry =
-            Geometry::without_candidates::<false>(&vertices, Simplices::Unimodular, &mut |_| {})
-                .unwrap();
+        let geometry = Geometry::without_candidates::<false>(
+            &vertices,
+            Simplices::Unimodular,
+            &|| false,
+            &mut |_| {},
+        )
+        .unwrap()
+        .unwrap();
         let found = Ladder::new(&geometry).climb(&geometry, &|| false);
         let found = found.unwrap().unwrap();
         assert!(found.heights.is_some());

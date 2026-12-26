@@ -27,7 +27,7 @@ mod simplices;
 pub use central::{Central, CentralError, central, central_until};
 pub use faces::{Face, Faces, FacesError, faces, faces_until};
 pub use near::{Near, NearError, NearSimplices};
-pub use points::{PointsError, lattice_points};
+pub use points::{PointsError, lattice_points, lattice_points_until};
 pub use simplices::{Restriction, SimplicesError, simplices, simplices_until};
 
 /// Failure of the projection.

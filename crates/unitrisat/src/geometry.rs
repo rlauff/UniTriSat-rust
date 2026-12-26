@@ -108,36 +108,47 @@ impl Geometry {
             Self::build::<false>(vertices, simplices, &|| false, &mut |_| {})
         }))
         .map_err(|payload| Error::panic(payload.as_ref()))?
+        // Never interrupted, so there is a geometry.
+        .and_then(|geometry| geometry.ok_or(Inner::Points(lattice::PointsError::Empty)))
         .map_err(Error::from)
     }
 
     /// [`Self::new`], reporting the point and simplex counts as they are
-    /// known when `PROGRESS` is set. Without any simplex, and so not
-    /// [`Self::has_all_simplices`], if `interrupted` returned `true`.
+    /// known when `PROGRESS` is set. If `interrupted` returned `true`: `None`
+    /// while the lattice points were listed, and later a geometry without any
+    /// simplex, which is not [`Self::has_all_simplices`].
     pub(crate) fn build<const PROGRESS: bool>(
         vertices: &Matrix,
         kind: Simplices,
         interrupted: &(dyn Fn() -> bool + Sync),
         observer: &mut impl FnMut(Progress),
-    ) -> Result<Self, Inner> {
-        let mut geometry = Self::without_candidates::<PROGRESS>(vertices, kind, observer)?;
+    ) -> Result<Option<Self>, Inner> {
+        let Some(mut geometry) =
+            Self::without_candidates::<PROGRESS>(vertices, kind, interrupted, observer)?
+        else {
+            return Ok(None);
+        };
         let labels = lattice::simplices_until(&geometry.projected, kind.to_core(), interrupted)?;
         if let Some(labels) = labels {
             geometry.set_candidates::<PROGRESS>(labels, true, interrupted, observer)?;
         }
-        Ok(geometry)
+        Ok(Some(geometry))
     }
 
-    /// The polytope and its lattice points, with no candidate simplex yet.
+    /// The polytope and its lattice points, with no candidate simplex yet;
+    /// `None` if `interrupted` returned `true` while the points were listed.
     pub(crate) fn without_candidates<const PROGRESS: bool>(
         vertices: &Matrix,
         kind: Simplices,
+        interrupted: &(dyn Fn() -> bool + Sync),
         observer: &mut impl FnMut(Progress),
-    ) -> Result<Self, Inner> {
+    ) -> Result<Option<Self>, Inner> {
         let projected = lattice::project_to_full_dimension(vertices)?;
         let full = projected.as_ref().unwrap_or(vertices);
         let facets = hull::facets(full)?;
-        let points = lattice::lattice_points(full, &facets)?;
+        let Some(points) = lattice::lattice_points_until(full, &facets, interrupted)? else {
+            return Ok(None);
+        };
         if PROGRESS {
             observer(Progress::Points {
                 count: points.rows(),
@@ -150,7 +161,7 @@ impl Geometry {
             Some(projected) => Some(Embedding::new(vertices, projected)?.apply(&points)?),
             None => None,
         };
-        Ok(Self {
+        Ok(Some(Self {
             projected: points,
             input,
             facets,
@@ -159,7 +170,7 @@ impl Geometry {
             count: 0,
             kind,
             complete: false,
-        })
+        }))
     }
 
     /// Replaces the candidate simplices by the ones with these point labels;

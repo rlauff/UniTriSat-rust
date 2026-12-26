@@ -955,12 +955,18 @@ impl Job<'_, '_> {
             return self.climb::<PROGRESS>(vertices, observer);
         }
         let geometry: &Geometry = match input {
-            Input::Vertices(vertices) => owned.insert(Geometry::build::<PROGRESS>(
-                vertices,
-                self.settings.simplices,
-                &|| self.interruption().is_some(),
-                observer,
-            )?),
+            Input::Vertices(vertices) => {
+                let built = Geometry::build::<PROGRESS>(
+                    vertices,
+                    self.settings.simplices,
+                    &|| self.interruption().is_some(),
+                    observer,
+                )?;
+                let Some(built) = built else {
+                    return Ok(self.interrupted_in_points::<PROGRESS>(clock, observer));
+                };
+                owned.insert(built)
+            }
             Input::Geometry(geometry) => {
                 if PROGRESS {
                     observer(Progress::Points {
@@ -978,6 +984,21 @@ impl Job<'_, '_> {
         }
         let found = self.search::<PROGRESS>(geometry, false, None, &mut timings, observer)?;
         Ok(self.report::<PROGRESS>(found, None, timings, owned, observer))
+    }
+
+    /// The report of a search that a limit ended while the lattice points
+    /// were listed, since `clock`: it has no geometry.
+    fn interrupted_in_points<const PROGRESS: bool>(
+        &self,
+        clock: Instant,
+        observer: &mut impl FnMut(Progress),
+    ) -> Report {
+        let timings = StageTimes {
+            lattice: clock.elapsed(),
+            ..StageTimes::default()
+        };
+        let found = self.unsolved(self.interruption().unwrap_or(Outcome::Stopped));
+        self.report::<PROGRESS>(found, None, timings, None, observer)
     }
 
     /// Whether a search from vertices starts with small candidate sets
@@ -999,10 +1020,17 @@ impl Job<'_, '_> {
     ) -> Result<Report, Inner> {
         let mut timings = StageTimes::default();
         let mut clock = Instant::now();
-        let mut geometry =
-            Geometry::without_candidates::<PROGRESS>(vertices, self.settings.simplices, observer)?;
-        let mut ladder = Ladder::new(&geometry);
         let interrupted = || self.interruption().is_some();
+        let Some(mut geometry) = Geometry::without_candidates::<PROGRESS>(
+            vertices,
+            self.settings.simplices,
+            &interrupted,
+            observer,
+        )?
+        else {
+            return Ok(self.interrupted_in_points::<PROGRESS>(clock, observer));
+        };
+        let mut ladder = Ladder::new(&geometry);
         let mut heights = None;
         // The direct searches need the geometry while its candidates change.
         // A visitor of all candidates would miss those of a refutation.

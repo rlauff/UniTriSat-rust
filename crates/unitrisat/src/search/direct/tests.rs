@@ -182,8 +182,14 @@ fn a_stop_or_timeout_is_no_answer() {
 
 #[test]
 fn a_stop_interrupts_the_solvers() {
-    let geometry =
-        Geometry::without_candidates::<false>(&fano(), Simplices::Unimodular, &mut |_| {}).unwrap();
+    let geometry = Geometry::without_candidates::<false>(
+        &fano(),
+        Simplices::Unimodular,
+        &|| false,
+        &mut |_| {},
+    )
+    .unwrap()
+    .unwrap();
     let cancel = Cancel::new();
     let start = Instant::now();
     std::thread::scope(|scope| {
@@ -220,8 +226,14 @@ fn the_fano_polytope_has_flag_but_no_quadratic_triangulations() {
 
 #[test]
 fn turns_go_on_where_the_last_one_ended() {
-    let geometry =
-        Geometry::without_candidates::<false>(&fano(), Simplices::Unimodular, &mut |_| {}).unwrap();
+    let geometry = Geometry::without_candidates::<false>(
+        &fano(),
+        Simplices::Unimodular,
+        &|| false,
+        &mut |_| {},
+    )
+    .unwrap()
+    .unwrap();
     let mut direct = Direct::new(&geometry, true);
     assert_eq!(direct.ladder_time(), Some(LADDER_TIMES[0]));
     direct.ladder = Duration::from_millis(40);

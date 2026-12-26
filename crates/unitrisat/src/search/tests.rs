@@ -1085,3 +1085,22 @@ fn compact_mode_takes_segments() {
         assert_eq!(report.triangulations[0].len(), 5);
     }
 }
+
+#[test]
+fn a_timeout_ends_the_listing_of_lattice_points() {
+    // A thin tetrahedron: 3 * 10^10 lines of its bounding box hold 10 lattice
+    // points, so listing them would take minutes.
+    let thin = Matrix::new(3, vec![0, 0, 0, 2, 30_037_000_500, 0, 0, 2, 0, 0, 0, 2]).unwrap();
+    for settings in [Settings::default(), all()] {
+        let settings = settings.with_timeout(Some(Duration::from_millis(50)));
+        let report = Search::new(&thin, &settings).run().unwrap();
+        assert_eq!(report.outcome, Outcome::TimedOut);
+        assert_eq!(report.counts.triangulations, 0);
+        assert!(report.geometry.is_none());
+        assert!(
+            report.elapsed < Duration::from_secs(20),
+            "{:?}",
+            report.elapsed
+        );
+    }
+}

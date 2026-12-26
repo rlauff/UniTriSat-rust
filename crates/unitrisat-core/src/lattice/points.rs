@@ -53,6 +53,18 @@ struct Coefficients {
 /// Julia's order: the box from the smallest to the largest vertex
 /// coordinates, the first coordinate varying fastest.
 pub fn lattice_points(vertices: &Matrix, facets: &[Facet]) -> Result<Matrix, PointsError> {
+    // Without an interruption there is always an answer.
+    lattice_points_until(vertices, facets, &|| false)?.ok_or(PointsError::Empty)
+}
+
+/// [`lattice_points`], or `None` if `interrupted` returned `true`. It is asked
+/// after every 4096 lines of the box: a thin polytope with huge coordinates has
+/// few lattice points on billions of lines.
+pub fn lattice_points_until(
+    vertices: &Matrix,
+    facets: &[Facet],
+    interrupted: &dyn Fn() -> bool,
+) -> Result<Option<Matrix>, PointsError> {
     let dimension = vertices.columns();
     if let Some(facet) = facets.iter().find(|f| f.normal.len() != dimension) {
         return Err(PointsError::Dimension {
@@ -84,7 +96,12 @@ pub fn lattice_points(vertices: &Matrix, facets: &[Facet]) -> Result<Matrix, Poi
         .collect::<Result<_, _>>()?;
     let mut outer = outer_low.to_vec();
     let mut values = Vec::new();
+    let mut lines: u32 = 0;
     loop {
+        lines = lines.wrapping_add(1) % POLL;
+        if lines == 0 && interrupted() {
+            return Ok(None);
+        }
         push_line(&coefficients, (first_low, first_high), &outer, &mut values)?;
         // Next outer coordinates in Julia's order: increment the first one
         // below its maximum, and reset the ones before it to their minimum.
@@ -106,8 +123,13 @@ pub fn lattice_points(vertices: &Matrix, facets: &[Facet]) -> Result<Matrix, Poi
             *r = r.checked_sub(a).ok_or(PointsError::Overflow)?;
         }
     }
-    Matrix::new(dimension, values).map_err(|_| PointsError::Empty)
+    Matrix::new(dimension, values)
+        .map(Some)
+        .map_err(|_| PointsError::Empty)
 }
+
+/// Lines of the box between two questions to `interrupted`.
+const POLL: u32 = 1 << 12;
 
 /// Smallest and largest vertex coordinate in each column.
 fn bounding_box(vertices: &Matrix) -> (Vec<i64>, Vec<i64>) {

@@ -60,7 +60,8 @@ git; binary `unitrisat`). This is a Rust port of the Julia package
   lower bound.
 - `Report::heights`: integer heights that induce a triangulation built
   directly, which prove that it is regular.
-- Timeouts and stop requests also end the listing of simplices, the construction
+- Timeouts and stop requests also end the listing of lattice points (thin
+  polytopes with huge coordinates) and of simplices, the construction
   of the central simplices and of the `--flag-sat` clauses, and exact linear
   programs of the regularity test (`unitrisat_cdd::limited`), each of which
   could run on for minutes.

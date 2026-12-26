@@ -1094,36 +1094,28 @@ impl Session {
             if !*running {
                 return;
             }
-            // Held through process exit as well: a job that finished after the
-            // snapshot would still write its result, and a resumed run would
-            // write it again.
-            let state = state.lock();
-            let result = match &state {
-                Ok(state) => save(state, &destination),
-                Err(_) => Err(ResumeError::Invalid(
-                    "checkpoint state lock was poisoned".into(),
-                )),
-            };
-            let code = match result {
-                Ok(()) => {
-                    let _ = writeln!(
-                        io::stderr(),
-                        "\nInterrupted. Preliminary results saved to {}. Resume with: unitrisat {:?}",
-                        destination.display(),
-                        destination
-                    );
-                    130
-                }
-                Err(error) => {
-                    let _ = writeln!(
-                        io::stderr(),
-                        "\nInterrupted; checkpoint could not be saved: {error}"
-                    );
-                    1
-                }
-            };
-            let _ = fs::remove_file(&snapshot);
-            std::process::exit(code);
+            save_last(&state, &destination, |result| {
+                let code = match result {
+                    Ok(()) => {
+                        let _ = writeln!(
+                            io::stderr(),
+                            "\nInterrupted. Preliminary results saved to {}. Resume with: unitrisat {:?}",
+                            destination.display(),
+                            destination
+                        );
+                        130
+                    }
+                    Err(error) => {
+                        let _ = writeln!(
+                            io::stderr(),
+                            "\nInterrupted; checkpoint could not be saved: {error}"
+                        );
+                        1
+                    }
+                };
+                let _ = fs::remove_file(&snapshot);
+                std::process::exit(code);
+            });
         })?;
         Ok(())
     }
@@ -1139,6 +1131,20 @@ impl Drop for Session {
             .unwrap_or_else(|error| error.into_inner());
         *running = false;
     }
+}
+
+/// Saves the last snapshot and calls `exit`, which ends the process, with the
+/// state still locked: a job that finished after the snapshot would still
+/// write its result, and a resumed run would write it again.
+fn save_last(state: &Mutex<State>, destination: &Path, exit: impl FnOnce(Result<(), ResumeError>)) {
+    let state = state.lock();
+    let result = match &state {
+        Ok(state) => save(state, destination),
+        Err(_) => Err(ResumeError::Invalid(
+            "checkpoint state lock was poisoned".into(),
+        )),
+    };
+    exit(result);
 }
 
 fn absolute_destination(path: &Path) -> Result<PathBuf, ResumeError> {

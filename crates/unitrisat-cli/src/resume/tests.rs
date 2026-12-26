@@ -556,6 +556,44 @@ fn concurrent_workers_publish_checkpoint_results_before_result_notifications() {
     });
 }
 
+/// Otherwise `--out` has the result twice after a resumed run.
+#[test]
+fn nothing_is_written_after_the_last_snapshot() {
+    let (_dir, input, checkpoint) = fixture();
+    let session = Session::open(
+        Some(&input),
+        None,
+        Some(&checkpoint),
+        Some(Settings::default()),
+    )
+    .unwrap();
+    session.begin(1).unwrap();
+    let (send, receive) = std::sync::mpsc::channel();
+    let session = &session;
+    std::thread::scope(|scope| {
+        save_last(&session.state, &checkpoint, |result| {
+            result.unwrap();
+            scope.spawn(move || {
+                let emit = |_: &Row| {
+                    send.send(()).unwrap();
+                    Ok::<_, ResumeError>(())
+                };
+                session
+                    .finish_timed_then(row(1, Status::Ok), None, emit)
+                    .unwrap();
+            });
+            // The snapshot lacks the result, so it must not be written before
+            // the process has ended.
+            let early = receive.recv_timeout(Duration::from_millis(200));
+            assert!(early.is_err());
+        });
+    });
+    assert!(receive.try_recv().is_ok());
+    let value: serde_json::Value = serde_json::from_slice(&fs::read(&checkpoint).unwrap()).unwrap();
+    assert_eq!(value["active"], serde_json::json!([1]));
+    assert_eq!(value["attempts"], serde_json::json!([]));
+}
+
 #[test]
 fn invalid_worker_transitions_leave_active_state_and_rows_unchanged() {
     let (_dir, input, checkpoint) = fixture();

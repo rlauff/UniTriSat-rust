@@ -4,6 +4,7 @@ use crate::{
     cli::{Cli, CliError, OutputFormat, Tally},
     display::{ParallelReporter, WorkerSnapshot},
     job::{self, Progress, Row, StageTimes},
+    message::{Diagnostics, Level},
     resume::Session,
     triangulations::{Collected, Collector, Printer},
 };
@@ -40,7 +41,7 @@ fn pools(workers: usize) -> Result<Vec<rayon::ThreadPool>, CliError> {
                 .num_threads(1)
                 .thread_name(move |_| format!("polytope-{worker}"))
                 .build()
-                .map_err(|error| CliError::Worker(error.to_string()))?,
+                .map_err(|error| CliError::Threads(error.to_string()))?,
         );
     }
     Ok(pools)
@@ -172,6 +173,8 @@ fn schedule<J: Send, R: Send>(
 
 struct Completion {
     index: u64,
+    /// Line of the input file where the polytope starts.
+    line: u64,
     result: Result<Row, job::JobError>,
     timings: Option<StageTimes>,
     /// With --print-triangulations: the points and triangulations of a
@@ -190,7 +193,7 @@ pub(crate) fn execute<O: Write, E: Write>(
     terminal: bool,
     mut printer: Option<Printer>,
     out: &mut O,
-    err: &mut E,
+    err: &mut Diagnostics<'_, E>,
 ) -> Result<Tally, CliError> {
     // More workers than records cannot help. Create their native resources
     // before allocating the queues or telemetry, so extreme requested counts
@@ -344,6 +347,7 @@ pub(crate) fn execute<O: Write, E: Write>(
             lock(slot).complete();
             Ok(Completion {
                 index,
+                line: record.line,
                 result,
                 timings,
                 printed,
@@ -386,7 +390,9 @@ pub(crate) fn execute<O: Write, E: Write>(
                         Err(error) => {
                             tally.failed = tally.failed.saturating_add(1);
                             reporter.diagnostic();
-                            writeln!(err, "error: polytope {}: {error}", completion.index)?;
+                            let text =
+                                crate::message::failure(completion.index, completion.line, &error);
+                            err.message(Level::Error, &text)?;
                         }
                     }
                 }

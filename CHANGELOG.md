@@ -81,6 +81,12 @@ git; binary `unitrisat`). This is a Rust port of the Julia package
 - Ctrl+C checkpoints to `.resume.json` snapshots; resuming keeps completed
   polytopes, writes each of them to `--out` once, and lets flags override the
   saved settings.
+- Error messages that name the file or option at fault, with the place, the
+  expected format or a next step on indented lines, and warnings for a file
+  without polytopes, a checkpoint that could not be written or would replace a
+  file, options without effect (`--backend=gpu` without GPU support,
+  `--max-regularity-tests` with `--flag-carrier`), and, after the run, the list
+  of polytopes that failed or timed out. `NO_COLOR` is respected.
 - Rust library `unitrisat` with a stable search API:
   - `Search` runs one search, from vertices (`Search::new`) or on a
     precomputed `Geometry` (`Search::on`), and returns a `Report` with an

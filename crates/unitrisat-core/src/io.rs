@@ -38,11 +38,12 @@ pub enum LineError {
     },
     /// The line is not valid UTF-8.
     #[non_exhaustive]
-    #[error("line {line}: invalid UTF-8 at byte {column} of the line")]
+    #[error("line {line}, byte {}: not UTF-8 text", column.saturating_add(1))]
     InvalidUtf8 {
         /// One-based line number.
         line: u64,
         /// Zero-based byte position of the first invalid byte in the line.
+        /// The message shows it one-based, like the positions of the other errors.
         column: usize,
     },
     /// The reader failed.

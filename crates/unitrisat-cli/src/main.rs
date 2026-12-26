@@ -2,7 +2,7 @@
 //! ([`unitrisat_cli::cli`]).
 //!
 //! Exit status: 0 on success, 1 if a polytope failed or the run could not
-//! go on, 2 for a usage error.
+//! go on, 2 for a usage error, 130 if Ctrl+C stopped the run.
 
 #![forbid(unsafe_code)]
 #![deny(
@@ -23,26 +23,41 @@ use std::{
     io::{self, IsTerminal as _, Write as _},
     process::ExitCode,
 };
-use unitrisat_cli::cli::{Cli, execute_interactive};
+use unitrisat_cli::{
+    cli::{Cli, execute_interactive},
+    message::{self, Level},
+};
 
 fn main() -> ExitCode {
-    let cli = match Cli::try_parse_input_from(std::env::args_os()) {
-        Ok(cli) => cli,
-        Err(error) => {
-            // Help and version requests are not errors (exit code 0).
-            let _ = error.print();
-            return ExitCode::from(u8::try_from(error.exit_code()).unwrap_or(2));
-        }
-    };
+    message::install_panic_hook();
+    // The hook has reported the panic.
+    std::panic::catch_unwind(run).unwrap_or(ExitCode::FAILURE)
+}
+
+fn run() -> ExitCode {
     let mut out = io::stdout();
     let mut err = io::stderr();
     let out_terminal = out.is_terminal();
     let err_terminal = err.is_terminal();
+    let colour = message::colour(err_terminal);
+    let cli = match Cli::try_parse_input_from(std::env::args_os()) {
+        Ok(cli) => cli,
+        Err(error) => {
+            // Help and version requests are not errors (exit code 0).
+            let _ = if error.use_stderr() {
+                err.write_all(message::render_usage(&error, colour).as_bytes())
+            } else {
+                error.print()
+            };
+            return ExitCode::from(u8::try_from(error.exit_code()).unwrap_or(2));
+        }
+    };
     match execute_interactive(&cli, &mut out, &mut err, out_terminal, err_terminal) {
         Ok(tally) if tally.failed == 0 => ExitCode::SUCCESS,
         Ok(_) => ExitCode::FAILURE,
         Err(error) => {
-            let _ = writeln!(err, "error: {error}");
+            let text = message::render(Level::Error, &error.to_string(), colour);
+            let _ = err.write_all(text.as_bytes());
             ExitCode::FAILURE
         }
     }

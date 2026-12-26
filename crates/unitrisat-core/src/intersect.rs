@@ -34,7 +34,7 @@ const PARALLEL_THRESHOLD: usize = 128;
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum IntersectError {
     /// The dimension is outside `MIN_DIMENSION..=MAX_DIMENSION`.
-    #[error("dimension {0} is not supported (supported: 2..=10)")]
+    #[error("dimension {0} is not supported in this mode (only 2 to 10); compact mode takes any")]
     UnsupportedDimension(usize),
     /// The point matrix length is not a multiple of the dimension.
     #[error("point matrix has {len} values, which is not a multiple of dimension {dimension}")]

@@ -571,7 +571,7 @@ fn nothing_is_written_after_the_last_snapshot() {
     let (send, receive) = std::sync::mpsc::channel();
     let session = &session;
     std::thread::scope(|scope| {
-        save_last(&session.state, &checkpoint, |result| {
+        save_last(&session.state, &checkpoint, |result, _| {
             result.unwrap();
             scope.spawn(move || {
                 let emit = |_: &Row| {

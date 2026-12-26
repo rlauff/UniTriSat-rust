@@ -204,7 +204,7 @@ pub enum JobError {
 /// example `hull: ...`; settings conflicts in terms of the flags.
 fn message(error: &unitrisat::Error) -> String {
     if let Some(settings) = error.settings() {
-        return crate::cli::settings_message(settings);
+        return crate::cli::settings_message(settings).replace('\n', "; ");
     }
     let mut message = error.to_string();
     let mut cause = std::error::Error::source(error);

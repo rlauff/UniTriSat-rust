@@ -29,7 +29,7 @@ pub enum PointsError {
     #[error("a facet value on the bounding box does not fit a 128-bit integer")]
     Overflow,
     /// The polytope has more lattice points than a [`Matrix`] holds.
-    #[error("more than {MAX_VALUES} lattice point coordinates")]
+    #[error("too many lattice points: they have more than {MAX_VALUES} coordinates")]
     TooManyPoints,
     /// No point of the bounding box satisfies every facet, so the facets do
     /// not belong to these vertices.

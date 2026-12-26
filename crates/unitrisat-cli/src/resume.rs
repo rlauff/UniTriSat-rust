@@ -7,6 +7,7 @@
 //! for the record count. Computation reads that same snapshot.
 
 use crate::job::{Row, Settings, Status};
+use crate::message::{self, Level, io_text, shell_word, shown};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::{
@@ -18,7 +19,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant, SystemTime},
 };
-use unitrisat::{Goal, input};
+use unitrisat::{Goal, Mode, input};
 
 /// A checkpoint could not be created, validated, or written.
 #[derive(Debug, thiserror::Error)]
@@ -27,16 +28,16 @@ pub enum ResumeError {
     #[error("{}", crate::cli::settings_message(.0))]
     Settings(#[from] crate::job::SettingsError),
     /// A filesystem operation failed.
-    #[error("checkpoint I/O: {0}")]
+    #[error("cannot access the checkpoint: {}", io_text(.0))]
     Io(#[from] io::Error),
     /// The serialized checkpoint is malformed.
-    #[error("invalid checkpoint JSON: {0}")]
+    #[error("the checkpoint is not valid\n{0}")]
     Json(#[from] serde_json::Error),
     /// Input parsing failed before the run started.
     #[error("{0}")]
     Input(#[from] input::InputError),
     /// The input or snapshot file could not be read.
-    #[error("{}: {source}", path.display())]
+    #[error("cannot read {}: {}", shown(path), io_text(source))]
     Read {
         /// The file.
         path: PathBuf,
@@ -44,12 +45,22 @@ pub enum ResumeError {
         source: io::Error,
     },
     /// The input file is malformed.
-    #[error("{}: {source}", path.display())]
+    #[error("{}", message::input_text(path, source))]
     Parse {
         /// The input file.
         path: PathBuf,
         /// What is wrong, and where.
         source: input::InputError,
+    },
+    /// A file or directory could not be used.
+    #[error("cannot {action} {}: {}", shown(path), io_text(source))]
+    Access {
+        /// What was tried, for example `write the checkpoint`.
+        action: &'static str,
+        /// The file or directory.
+        path: PathBuf,
+        /// The I/O error.
+        source: io::Error,
     },
     /// The checkpoint is inconsistent with its input, settings, or schema.
     #[error("{0}")]
@@ -108,7 +119,7 @@ impl From<Settings> for SavedSettings {
 
 impl SavedSettings {
     fn decode(&self) -> Result<Settings, ResumeError> {
-        let invalid = || ResumeError::Invalid("checkpoint has unknown computation settings".into());
+        let invalid = || ResumeError::Invalid("it has unknown search options".into());
         let settings = Settings::default()
             .with_intersection_backend(self.backend.parse().map_err(|_| invalid())?)
             .with_simplices(self.simplices.parse().map_err(|_| invalid())?)
@@ -238,11 +249,8 @@ struct LegacyCheckpoint {
 
 impl LegacyCheckpoint {
     fn validate(&self) -> Result<Settings, ResumeError> {
-        let invalid = || {
-            ResumeError::Invalid(
-                "checkpoint schema, indices, or result rows are inconsistent".into(),
-            )
-        };
+        let invalid =
+            || ResumeError::Invalid("its contents are inconsistent (damaged or edited)".into());
         if self.version != 1
             || !self.input.is_absolute()
             || self.input_sha256.len() != 64
@@ -386,9 +394,9 @@ impl Checkpoint {
         let sparse = match self {
             Self::Current(saved) => {
                 if saved.version != 3 {
-                    return Err(ResumeError::Invalid(
-                        "unsupported checkpoint version".into(),
-                    ));
+                    return Err(ResumeError::Invalid(unsupported_version(u64::from(
+                        saved.version,
+                    ))));
                 }
                 let sparse = SparseCheckpoint {
                     version: 2,
@@ -419,11 +427,8 @@ impl Checkpoint {
             }
             Self::Sparse(sparse) => sparse,
         };
-        let invalid = || {
-            ResumeError::Invalid(
-                "checkpoint schema, indices, or result rows are inconsistent".into(),
-            )
-        };
+        let invalid =
+            || ResumeError::Invalid("its contents are inconsistent (damaged or edited)".into());
         if sparse.version != 2
             || !sparse.input.is_absolute()
             || sparse.input_sha256.len() != 64
@@ -556,12 +561,9 @@ impl Checkpoint {
 /// Object JSON is reserved for snapshots; malformed snapshots must fail strict
 /// checkpoint decoding instead of falling back to the point-input parser.
 pub(crate) fn is_checkpoint(path: &Path) -> Result<bool, ResumeError> {
-    let read = |source| ResumeError::Read {
-        path: path.to_owned(),
-        source,
-    };
+    let read = read_error(path);
     if !fs::metadata(path).map_err(read)?.is_file() {
-        return Err(ResumeError::Invalid("input must be a regular file".into()));
+        return Err(not_a_file(path));
     }
     let mut reader = BufReader::new(File::open(path).map_err(read)?);
     let mut byte = [0u8; 1];
@@ -575,6 +577,108 @@ pub(crate) fn is_checkpoint(path: &Path) -> Result<bool, ResumeError> {
             return Ok(value == b'{');
         }
     }
+}
+
+fn read_error(path: &Path) -> impl Fn(io::Error) -> ResumeError + Copy + '_ {
+    |source| ResumeError::Read {
+        path: path.to_owned(),
+        source,
+    }
+}
+
+fn access_error<'a>(
+    action: &'static str,
+    path: &'a Path,
+) -> impl Fn(io::Error) -> ResumeError + Copy + 'a {
+    move |source| ResumeError::Access {
+        action,
+        path: path.to_owned(),
+        source,
+    }
+}
+
+fn not_a_file(path: &Path) -> ResumeError {
+    let name = shown(path);
+    ResumeError::Invalid(if path.is_dir() {
+        format!("{name} is a directory, not a polytope file\nhint: give one file in it")
+    } else {
+        format!(
+            "{name} is not a regular file\nhint: save the polytopes to a file first; pipes cannot be read"
+        )
+    })
+}
+
+fn unsupported_version(version: u64) -> String {
+    if version > 3 {
+        format!(
+            "it was written by a newer version of unitrisat (checkpoint format {version}, supported: 1 to 3)"
+        )
+    } else {
+        format!("it has the unknown checkpoint format {version}")
+    }
+}
+
+/// Reads and validates the checkpoint at `path`.
+fn load(path: &Path) -> Result<State, ResumeError> {
+    let file = File::open(path).map_err(read_error(path))?;
+    serde_json::from_reader::<_, Checkpoint>(BufReader::new(file))
+        .map_err(|error| undecodable(path, error))?
+        .into_state()
+        .map_err(|error| match error {
+            ResumeError::Invalid(reason) => cannot_resume(path, &reason),
+            other => other,
+        })
+}
+
+fn cannot_resume(path: &Path, reason: &str) -> ResumeError {
+    ResumeError::Invalid(format!(
+        "cannot resume from the checkpoint {}\n{reason}\nhint: start a new run from the input file",
+        shown(path)
+    ))
+}
+
+/// Why the JSON text at `path` is no checkpoint. It is read again: the first
+/// decoding only knows that no format matched.
+fn undecodable(path: &Path, error: serde_json::Error) -> ResumeError {
+    if error.is_io() {
+        return read_error(path)(error.into());
+    }
+    if error.is_eof() {
+        return cannot_resume(path, "the file is incomplete: it ends too early");
+    }
+    let value = fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
+    let Some(value) = value else {
+        return ResumeError::Invalid(message::not_a_checkpoint(
+            path,
+            &format!("invalid JSON: {error}\n"),
+        ));
+    };
+    let Some(version) = value.get("version").and_then(serde_json::Value::as_u64) else {
+        return ResumeError::Invalid(message::not_a_checkpoint(path, ""));
+    };
+    let decoded = match version {
+        1 => serde_json::from_value::<LegacyCheckpoint>(value).map(drop),
+        2 => serde_json::from_value::<SparseCheckpoint>(value).map(drop),
+        3 => serde_json::from_value::<CurrentCheckpoint>(value).map(drop),
+        _ => return cannot_resume(path, &unsupported_version(version)),
+    };
+    let reason = match decoded {
+        Err(error) => {
+            // Without the list of every field.
+            let text = error.to_string();
+            text.split(", expected one of")
+                .next()
+                .unwrap_or_default()
+                .to_owned()
+        }
+        Ok(()) => "its contents are inconsistent".into(),
+    };
+    cannot_resume(
+        path,
+        &format!("the file is damaged or was edited: {reason}"),
+    )
 }
 
 fn offset(index: u64) -> Result<usize, ResumeError> {
@@ -662,13 +766,7 @@ impl Session {
             RuntimeOptions,
         ) -> Result<(Settings, RuntimeOptions), ResumeError>,
     ) -> Result<Self, ResumeError> {
-        let saved = resume_path
-            .map(|path| -> Result<Checkpoint, ResumeError> {
-                Ok(serde_json::from_reader(BufReader::new(File::open(path)?))?)
-            })
-            .transpose()?
-            .map(Checkpoint::into_state)
-            .transpose()?;
+        let saved = resume_path.map(load).transpose()?;
         let saved_settings = saved.as_ref().map(|s| s.settings.decode()).transpose()?;
         let (settings, runtime) = resolve(
             saved_settings,
@@ -676,29 +774,40 @@ impl Session {
                 .as_ref()
                 .map_or_else(RuntimeOptions::default, |s| s.runtime.clone()),
         )?;
-        settings.validate()?;
+        if let Err(error) = settings.validate() {
+            if saved.is_none() {
+                return Err(error.into());
+            }
+            return Err(ResumeError::Invalid(format!(
+                "{}\nhint: options saved in the checkpoint stay on unless switched off, for example with --all=false",
+                crate::cli::settings_message(&error)
+            )));
+        }
         if settings.max_regularity_tests.is_some() && !(settings.regular && settings.checks_flag())
         {
-            return Err(ResumeError::Invalid("--max-regularity-tests requires --regular and either --flag or --flag-carrier in the resolved settings".into()));
+            return Err(ResumeError::Invalid(
+                crate::cli::REGULARITY_TESTS_MESSAGE.into(),
+            ));
         }
         let mut warnings = Vec::new();
         if settings.break_symmetries {
             if settings.goal == Goal::All {
                 warnings.push(
-                    "--break-symmetries is ignored with --all: full enumeration is preserved"
+                    "--break-symmetries is ignored with --all\na complete list needs every triangulation"
                         .into(),
                 );
             } else {
-                warnings.push("--break-symmetries preserves requested existence conclusions; candidate and non-target classification counts are observed lower bounds, not exact orbit counts".into());
+                warnings.push("with --break-symmetries, the counts are observed lower bounds\nwhether a triangulation of the requested type exists is still decided exactly".into());
             }
         }
         if settings.regular_learn {
-            warnings.push("--regular-learn skips nonregular triangulations: triangulation and flag counts are observed lower bounds; only requested regular/quadratic target counts remain exact after a complete search".into());
+            warnings.push("with --regular-learn, the triangulation and flag counts are observed lower bounds\nit skips nonregular triangulations; the regular and quadratic counts of a complete search stay exact".into());
         }
         if settings.flag_sat && settings.flag {
-            warnings.push("--flag-sat already enforces flagness in SAT; --flag is redundant and will still independently check every triangulation".into());
+            warnings.push("--flag is redundant with --flag-sat\n--flag-sat already finds only flag triangulations; --flag independently checks each of them again".into());
         }
         if let Some(previous) = saved_settings {
+            let mut enabled = Vec::new();
             for (name, old, new) in [
                 ("--regular", previous.regular, settings.regular),
                 ("--flag", previous.flag, settings.flag),
@@ -710,8 +819,14 @@ impl Session {
                 ),
             ] {
                 if !old && new {
-                    warnings.push(format!("enabling {name} on a resumed run is almost never what you want: completed results are kept and were not checked under this new request"));
+                    enabled.push(name);
                 }
+            }
+            if !enabled.is_empty() {
+                warnings.push(format!(
+                    "enabling {} on a resumed run is almost never what you want\nthe completed results are kept and were not checked for it\nhint: start a new run from the input file instead",
+                    enabled.join(", ")
+                ));
             }
         }
         if let Some(saved) = &saved {
@@ -722,24 +837,42 @@ impl Session {
                     .and_then(|s| s.decode().ok())
                     .is_some_and(|s| !same_query(s, settings))
             }) {
-                warnings.push("this run mixes different requests: completed results from earlier settings are kept unchanged; combined counts do not describe one uniform request".into());
+                warnings.push("this run mixes different requests\nresults completed with other options are kept, but left out of the counts".into());
             }
             if saved.legacy_timing {
-                warnings.push("legacy snapshot timing is an estimate from completed job seconds (not exact parallel wall time); earlier interrupted work and stage timings were not recorded".into());
+                warnings.push("the elapsed time is only an estimate\nthe checkpoint was written by an older version, which did not save it".into());
             }
             if !saved.attempt_elapsed.is_empty() {
-                warnings.push("unfinished jobs restart from the beginning; previous attempt time is retained, but partial solver counters are not restored".into());
+                warnings.push("unfinished polytopes start again from the beginning\nthe time already spent on them is added to their seconds".into());
             }
+        }
+        if settings.intersection_backend == crate::job::IntersectionBackend::Gpu {
+            if !cfg!(feature = "cuda") {
+                warnings.push("--backend=gpu has no effect: this unitrisat was built without GPU support\nthe intersections are computed on the CPU, with the same results\nhint: build it with --features cuda".into());
+            } else if settings.effective_mode() == Mode::Compact {
+                warnings.push(
+                    "--backend=gpu has no effect in compact mode, which computes no intersections"
+                        .into(),
+                );
+            }
+        }
+        if settings.flag_carrier && settings.max_regularity_tests.is_some() {
+            warnings.push("--max-regularity-tests has no effect with --flag-carrier\nit limits the tests of non-flag triangulations, and --flag-carrier makes none".into());
         }
         let input_path = input_path
             .or_else(|| saved.as_ref().map(|s| s.input.as_path()))
-            .ok_or_else(|| ResumeError::Invalid("an input or snapshot file is required".into()))?;
-        let original_input = fs::canonicalize(input_path).map_err(|source| ResumeError::Read {
-            path: input_path.to_owned(),
-            source,
+            .ok_or_else(|| ResumeError::Invalid("no input file was given".into()))?;
+        let original_input = fs::canonicalize(input_path).map_err(|source| match resume_path {
+            Some(checkpoint) => ResumeError::Invalid(format!(
+                "cannot read {}: {}\nit is the input file of the checkpoint {}\nhint: put the input file back at this path",
+                shown(input_path),
+                io_text(&source),
+                shown(checkpoint)
+            )),
+            None => read_error(input_path)(source),
         })?;
         if !original_input.is_file() {
-            return Err(ResumeError::Invalid("input must be a regular file".into()));
+            return Err(not_a_file(&original_input));
         }
         if let Some(resume_path) = resume_path {
             reject_alias(&original_input, resume_path)?;
@@ -755,28 +888,34 @@ impl Session {
                 .unwrap_or(&default_checkpoint),
         )?;
         reject_alias(&original_input, &checkpoint)?;
-        let mut source = File::open(&original_input)?;
-        let mut snapshot = tempfile::NamedTempFile::new()?;
+        let mut source = File::open(&original_input).map_err(read_error(&original_input))?;
+        // The computation reads a private copy, unaffected by later edits.
+        let temporary = std::env::temp_dir();
+        let copy_error = access_error("copy the input to the temporary directory", &temporary);
+        let mut snapshot = tempfile::NamedTempFile::new().map_err(copy_error)?;
         let mut hasher = Sha256::new();
         let mut bytes = [0_u8; 64 * 1024];
         loop {
-            let n = source.read(&mut bytes)?;
+            let n = source
+                .read(&mut bytes)
+                .map_err(read_error(&original_input))?;
             if n == 0 {
                 break;
             }
             let block = bytes
                 .get(..n)
                 .ok_or_else(|| ResumeError::Invalid("input read size is invalid".into()))?;
-            snapshot.write_all(block)?;
+            snapshot.write_all(block).map_err(copy_error)?;
             hasher.update(block);
         }
-        snapshot.flush()?;
+        snapshot.flush().map_err(copy_error)?;
         let hash = format!("{:x}", hasher.finalize());
         if saved.as_ref().is_some_and(|s| s.input_sha256 != hash) {
-            return Err(ResumeError::Invalid(
-                "input content differs from the resume file; completed results cannot be reused"
-                    .into(),
-            ));
+            return Err(ResumeError::Invalid(format!(
+                "cannot resume: the input file {} has changed since the checkpoint was written\nthe completed results may belong to other polytopes\nhint: restore the old file, or start a new run with: unitrisat {}",
+                shown(&original_input),
+                shell_word(&original_input)
+            )));
         }
         let mut eta_ids = runtime.terminal_output.running.then(Vec::new);
         let mut total = 0_u64;
@@ -795,9 +934,11 @@ impl Session {
         let resumed = saved.is_some();
         let state = if let Some(mut saved) = saved {
             if saved.total != total {
-                return Err(ResumeError::Invalid(
-                    "checkpoint record count differs from input".into(),
-                ));
+                let reason = format!(
+                    "it counts {} polytopes, but the input file has {total}",
+                    saved.total
+                );
+                return Err(cannot_resume(resume_path.unwrap_or(&checkpoint), &reason));
             }
             saved.input = original_input.clone();
             saved.settings = settings.into();
@@ -893,6 +1034,60 @@ impl Session {
     pub fn warnings(&self) -> &[String] {
         &self.warnings
     }
+    /// What would keep Ctrl+C from saving the run, or what it would replace.
+    pub(crate) fn checkpoint_warnings(&self) -> Vec<String> {
+        let mut warnings = Vec::new();
+        let name = shown(&self.checkpoint);
+        if !self.resumed && self.checkpoint.exists() {
+            let hint = if is_checkpoint(&self.checkpoint).unwrap_or(false) {
+                format!(
+                    "to continue the earlier run instead: unitrisat {}",
+                    shell_word(&self.checkpoint)
+                )
+            } else {
+                "choose another file with --checkpoint".into()
+            };
+            warnings.push(format!(
+                "{name} exists and will be replaced if this run is interrupted\nhint: {hint}"
+            ));
+        }
+        if let Some(parent) = self.checkpoint.parent()
+            && let Err(error) = tempfile::NamedTempFile::new_in(parent)
+        {
+            warnings.push(format!(
+                "the results cannot be saved if this run is interrupted\ncannot write in {}: {}\nhint: choose another place with --checkpoint FILE",
+                shown(parent),
+                io_text(&error)
+            ));
+        }
+        warnings
+    }
+
+    /// The failed polytopes, and those whose search for the current request
+    /// was cut short.
+    pub(crate) fn unfinished(&self) -> Result<(Vec<u64>, Vec<u64>), ResumeError> {
+        let mut failed = Vec::new();
+        let mut capped = Vec::new();
+        for (&index, attempt) in &self.state()?.attempts {
+            match attempt {
+                Attempt::Failed { .. } => failed.push(index),
+                Attempt::Completed { row } => {
+                    if Row::parse(row).is_some_and(|row| row.status == Status::Capped) {
+                        capped.push(index);
+                    }
+                }
+            }
+        }
+        // Not under the lock, which this takes again.
+        let mut current = Vec::new();
+        for index in capped {
+            if self.result_matches_request(index)? {
+                current.push(index);
+            }
+        }
+        Ok((failed, current))
+    }
+
     /// Active-session wall time, including previous sessions but excluding offline gaps.
     pub fn elapsed(&self) -> Result<Duration, ResumeError> {
         let state = self.state()?;
@@ -1094,25 +1289,34 @@ impl Session {
             if !*running {
                 return;
             }
-            save_last(&state, &destination, |result| {
-                let code = match result {
-                    Ok(()) => {
-                        let _ = writeln!(
-                            io::stderr(),
-                            "\nInterrupted. Preliminary results saved to {}. Resume with: unitrisat {:?}",
-                            destination.display(),
-                            destination
+            save_last(&state, &destination, |result, state| {
+                let (code, level, text) = match (result, state) {
+                    (Ok(()), Some(state)) => {
+                        let completed = state
+                            .attempts
+                            .values()
+                            .filter(|attempt| matches!(attempt, Attempt::Completed { .. }))
+                            .count();
+                        let text = format!(
+                            "interrupted after {completed} of {} polytopes\nthe results so far are saved in {}\nhint: resume with: unitrisat {}",
+                            state.total,
+                            shown(&destination),
+                            shell_word(&destination)
                         );
-                        130
+                        (130, Level::Warning, text)
                     }
-                    Err(error) => {
-                        let _ = writeln!(
-                            io::stderr(),
-                            "\nInterrupted; checkpoint could not be saved: {error}"
-                        );
-                        1
+                    (Err(error), _) => {
+                        let text =
+                            format!("interrupted, and the results could not be saved\n{error}");
+                        (1, Level::Error, text)
                     }
+                    (Ok(()), None) => (1, Level::Error, "interrupted".into()),
                 };
+                let mut err = io::stderr();
+                let colour = message::colour(io::IsTerminal::is_terminal(&err));
+                // The terminal has echoed ^C on the current line.
+                let text = format!("\n{}", message::render(level, &text, colour));
+                let _ = err.write_all(text.as_bytes());
                 let _ = fs::remove_file(&snapshot);
                 std::process::exit(code);
             });
@@ -1135,8 +1339,13 @@ impl Drop for Session {
 
 /// Saves the last snapshot and calls `exit`, which ends the process, with the
 /// state still locked: a job that finished after the snapshot would still
-/// write its result, and a resumed run would write it again.
-fn save_last(state: &Mutex<State>, destination: &Path, exit: impl FnOnce(Result<(), ResumeError>)) {
+/// write its result, and a resumed run would write it again. `exit` also gets
+/// the saved state, unless its lock was poisoned.
+fn save_last(
+    state: &Mutex<State>,
+    destination: &Path,
+    exit: impl FnOnce(Result<(), ResumeError>, Option<&State>),
+) {
     let state = state.lock();
     let result = match &state {
         Ok(state) => save(state, destination),
@@ -1144,7 +1353,7 @@ fn save_last(state: &Mutex<State>, destination: &Path, exit: impl FnOnce(Result<
             "checkpoint state lock was poisoned".into(),
         )),
     };
-    exit(result);
+    exit(result, state.as_deref().ok());
 }
 
 fn absolute_destination(path: &Path) -> Result<PathBuf, ResumeError> {
@@ -1153,38 +1362,61 @@ fn absolute_destination(path: &Path) -> Result<PathBuf, ResumeError> {
     } else {
         std::env::current_dir()?.join(path)
     };
-    let parent = absolute
-        .parent()
-        .ok_or_else(|| ResumeError::Invalid("checkpoint needs a filename".into()))?;
-    let name = absolute
-        .file_name()
-        .ok_or_else(|| ResumeError::Invalid("checkpoint needs a filename".into()))?;
-    Ok(fs::canonicalize(parent)?.join(name))
+    let no_name = || {
+        ResumeError::Invalid(format!(
+            "the checkpoint must be a file, but {} is a directory",
+            shown(path)
+        ))
+    };
+    let parent = absolute.parent().ok_or_else(no_name)?;
+    let name = absolute.file_name().ok_or_else(no_name)?;
+    let directory =
+        fs::canonicalize(parent).map_err(access_error("open the checkpoint directory", parent))?;
+    Ok(directory.join(name))
 }
 
 fn reject_alias(input: &Path, destination: &Path) -> Result<(), ResumeError> {
     match fs::symlink_metadata(destination) {
         Ok(metadata) => {
             if metadata.file_type().is_symlink() {
-                return Err(ResumeError::Invalid(
-                    "checkpoint/resume path must not be a symbolic link".into(),
-                ));
+                return Err(ResumeError::Invalid(format!(
+                    "the checkpoint {} is a symbolic link\nhint: give the file itself",
+                    shown(destination)
+                )));
             }
-            if !metadata.is_file() || same_file::is_same_file(input, destination)? {
-                return Err(ResumeError::Invalid(
-                    "checkpoint/resume path must be a separate regular file, never the input"
-                        .into(),
-                ));
+            if !metadata.is_file() {
+                return Err(ResumeError::Invalid(format!(
+                    "the checkpoint must be a file, but {} is {}\nhint: choose another file with --checkpoint",
+                    shown(destination),
+                    if metadata.is_dir() {
+                        "a directory"
+                    } else {
+                        "a device or pipe"
+                    }
+                )));
+            }
+            if same_file::is_same_file(input, destination).map_err(read_error(destination))? {
+                return Err(ResumeError::Invalid(format!(
+                    "the checkpoint must not be the input file {}\nhint: choose another file with --checkpoint",
+                    shown(input)
+                )));
             }
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
+        Err(error) => return Err(read_error(destination)(error)),
     }
     Ok(())
 }
 
 fn save(state: &State, destination: &Path) -> Result<(), ResumeError> {
     reject_alias(&state.input, destination)?;
+    write_checkpoint(state, destination).map_err(|error| match error {
+        ResumeError::Io(source) => access_error("write the checkpoint", destination)(source),
+        other => other,
+    })
+}
+
+fn write_checkpoint(state: &State, destination: &Path) -> Result<(), ResumeError> {
     let parent = destination
         .parent()
         .ok_or_else(|| ResumeError::Invalid("checkpoint needs a parent directory".into()))?;

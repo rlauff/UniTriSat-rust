@@ -2,6 +2,7 @@
 
 use crate::display::{Reporter, TerminalOutput};
 use crate::job::{self, IntersectionBackend, Mode, Row, Settings, Status, TSV_HEADER, Target};
+use crate::message::{self, Diagnostics, Level};
 use crate::resume::{ResumeError, RuntimeOptions, Session};
 use crate::triangulations::{Collector, Printer};
 use clap::{Args, CommandFactory, FromArgMatches, Parser, ValueEnum, parser::ValueSource};
@@ -18,11 +19,20 @@ use unitrisat::{
     input::{self, InputError},
 };
 
+const EXIT_STATUS: &str = "\
+Exit status: 0 on success (also if a search hit a limit), 1 if a polytope failed or the run
+could not go on, 2 for a usage error, 130 if Ctrl+C stopped the run.";
+
 /// Exact triangulation searches for every polytope in an input file.
 #[derive(Clone, Debug, Parser)]
-#[command(name = "unitrisat", version, about)]
+#[command(name = "unitrisat", version, about, after_long_help = EXIT_STATUS)]
 pub struct Cli {
-    /// Point-input file or saved run snapshot (detected automatically).
+    /// Polytope file, or the checkpoint of an interrupted run (detected automatically).
+    ///
+    /// A polytope file has one point per line, given by integer coordinates
+    /// separated by blanks, and a blank line between polytopes. Instead, a line can
+    /// hold one whole polytope as `[[0,0],[1,0],[0,1]]`; such a list cannot continue on
+    /// the next line. Lines that start with # are comments. A file that starts with { is read as a checkpoint.
     #[arg(value_name = "FILE", required = true)]
     pub input: Option<PathBuf>,
     /// Write interrupted-run state to this file (default: FILE.resume.json).
@@ -36,7 +46,7 @@ pub struct Cli {
     pub output_format: OutputFormat,
     /// Process N polytopes concurrently (bare flag: 4; 0 disables). Results are emitted in
     /// completion order with their original input indices.
-    #[arg(long, value_name = "N", num_args = 0..=1, default_missing_value = "4", require_equals = true)]
+    #[arg(long, value_name = "N", num_args = 0..=1, default_missing_value = "4", require_equals = true, value_parser = whole_number::<usize>)]
     pub parallel: Option<usize>,
     /// Print every target triangulation found (exactly those counted as the
     /// requested type) as one JSON line per completed polytope: its index,
@@ -68,7 +78,10 @@ impl Cli {
         I: IntoIterator<Item = T>,
         T: Into<OsString> + Clone,
     {
-        let matches = Self::command().try_get_matches_from(args)?;
+        let args: Vec<OsString> = args.into_iter().map(Into::into).collect();
+        let matches = Self::command()
+            .try_get_matches_from(&args)
+            .map_err(|error| explain_extra_argument(error, &args))?;
         let mut cli = Self::from_arg_matches(&matches)?;
         cli.explicit = matches
             .ids()
@@ -79,7 +92,7 @@ impl Cli {
             if cli.explicit.contains("print_triangulations") && !cli.print_triangulations {
                 return Err(clap::Error::raw(
                     clap::error::ErrorKind::ArgumentConflict,
-                    "--out implies --print-triangulations; it cannot be combined with --print-triangulations=false\n",
+                    "--out cannot be combined with --print-triangulations=false\n",
                 ));
             }
             cli.print_triangulations = true;
@@ -96,7 +109,7 @@ impl Cli {
             settings.validate().map_err(|error| {
                 clap::Error::raw(
                     clap::error::ErrorKind::ArgumentConflict,
-                    format!("{}\n", settings_message(&error)),
+                    format!("{}\n", message::indented(&settings_message(&error))),
                 )
             })?;
             if settings.max_regularity_tests.is_some()
@@ -104,7 +117,7 @@ impl Cli {
             {
                 return Err(clap::Error::raw(
                     clap::error::ErrorKind::ArgumentConflict,
-                    "--max-regularity-tests requires --regular and either --flag or --flag-carrier\n",
+                    format!("{REGULARITY_TESTS_MESSAGE}\n"),
                 ));
             }
         }
@@ -305,13 +318,13 @@ pub struct SearchArgs {
     pub simplices: Simplices,
     /// Stop a polytope's search after N triangulations, 0 for no limit; the
     /// row is then "capped" and its counts are lower bounds.
-    #[arg(long, value_name = "N", default_value_t = 0)]
+    #[arg(long, value_name = "N", default_value_t = 0, value_parser = whole_number::<u64>)]
     pub max_solutions: u64,
     /// With --regular --flag: stop testing regularity on non-flag
     /// triangulations after N tests in total, 0 for no limit; the row is then
     /// "reglimit" if no regular triangulation was seen. No effect with
     /// --flag-carrier, which never tests non-flag triangulations.
-    #[arg(long, value_name = "N", default_value_t = 0)]
+    #[arg(long, value_name = "N", default_value_t = 0, value_parser = whole_number::<u64>)]
     pub max_regularity_tests: u64,
     /// Interrupt a polytope's search after this many seconds; the row is
     /// then "capped" and its counts are lower bounds.
@@ -349,31 +362,35 @@ impl SearchArgs {
     }
 }
 
+/// `--max-regularity-tests` without anything to test.
+pub(crate) const REGULARITY_TESTS_MESSAGE: &str =
+    "--max-regularity-tests requires --regular and either --flag or --flag-carrier";
+
 /// The message of a settings conflict, in terms of the command-line flags.
 pub(crate) fn settings_message(error: &SettingsError) -> String {
     match error {
-        SettingsError::CarrierRequiresUnimodular => "--flag-carrier requires --simplices=unimodular; use --flag or --flag-sat for other restrictions".into(),
+        SettingsError::CarrierRequiresUnimodular => "--flag-carrier requires --simplices=unimodular\nhint: use --flag or --flag-sat with other simplices".into(),
         SettingsError::RegularLearnRequiresRegular => "--regular-learn requires --regular".into(),
         SettingsError::ShortFirstRequiresFirst => {
-            "--short-first finds one triangulation; it cannot be combined with --all".into()
+            "--short-first cannot be combined with --all\nit searches for one triangulation only".into()
         }
         SettingsError::ShortFirstRequiresUnimodular => {
             "--short-first requires --simplices=unimodular".into()
         }
         SettingsError::KissatUnavailable => {
-            "Kissat is unavailable on Windows; use PicoSAT or CaDiCaL".into()
+            "Kissat is not available on Windows\nhint: use --solver=picosat or --solver=cadical".into()
         }
         SettingsError::KissatUnsupported(option) => {
             let flag = match option {
-                KissatConflict::Incremental => " (--mode incremental)",
-                KissatConflict::Regular => " (--regular)",
-                KissatConflict::FlagCarrier => " (--flag-carrier)",
-                KissatConflict::Flag => " (--flag)",
-                KissatConflict::AllTargets => " (--all / --find-all)",
-                _ => "",
+                KissatConflict::Incremental => "--mode=incremental".into(),
+                KissatConflict::Regular => "--regular".into(),
+                KissatConflict::FlagCarrier => "--flag-carrier".into(),
+                KissatConflict::Flag => "--flag".into(),
+                KissatConflict::AllTargets => "--all".into(),
+                _ => option.to_string(),
             };
             format!(
-                "Kissat is incompatible with {option}{flag}: it cannot add clauses after solving; use PicoSAT or CaDiCaL"
+                "--solver=kissat cannot be combined with {flag}\nKissat cannot add clauses after solving\nhint: use --solver=picosat or --solver=cadical"
             )
         }
         _ => error.to_string(),
@@ -386,20 +403,79 @@ fn timeout(text: &str) -> Result<Duration, String> {
         .ok()
         .filter(|&seconds| seconds >= 0.0)
         .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
-        .ok_or_else(|| "expected a nonnegative number of seconds".to_owned())
+        .ok_or_else(|| "expected a number of seconds, 0 or larger (0: no limit)".to_owned())
+}
+
+/// A nonnegative integer option value.
+fn whole_number<T: std::str::FromStr<Err = std::num::ParseIntError>>(
+    text: &str,
+) -> Result<T, String> {
+    text.parse().map_err(|error: std::num::ParseIntError| {
+        if *error.kind() == std::num::IntErrorKind::PosOverflow {
+            "the number is too large"
+        } else {
+            "expected a whole number, 0 or larger"
+        }
+        .to_owned()
+    })
+}
+
+/// Says what to do about an argument that is neither an option nor the input
+/// file: a value given to an option that takes it only after `=`, or a second
+/// file.
+fn explain_extra_argument(error: clap::Error, args: &[OsString]) -> clap::Error {
+    use clap::error::{ContextKind, ContextValue, ErrorKind};
+    let Some(ContextValue::String(extra)) = error.get(ContextKind::InvalidArg) else {
+        return error;
+    };
+    if error.kind() != ErrorKind::UnknownArgument || extra.starts_with('-') {
+        return error;
+    }
+    let command = Cli::command();
+    let after_equals = |option: &str| {
+        option.strip_prefix("--").is_some_and(|name| {
+            command.get_arguments().any(|argument| {
+                argument.is_require_equals_set()
+                    && (argument.get_long() == Some(name)
+                        || argument
+                            .get_visible_aliases()
+                            .is_some_and(|aliases| aliases.contains(&name)))
+            })
+        })
+    };
+    let separate = args
+        .iter()
+        .zip(args.iter().skip(1))
+        .find_map(|(option, value)| {
+            let (option, value) = (option.to_str()?, value.to_str()?);
+            let is_value = value.parse::<u64>().is_ok() || matches!(value, "true" | "false");
+            (is_value && after_equals(option)).then(|| format!("{option}={value}"))
+        });
+    let text = match separate {
+        Some(option) => {
+            format!("unexpected argument '{extra}'\n  hint: write {option}, without a blank\n")
+        }
+        None => format!(
+            "unexpected argument '{extra}'\n  only one input file can be given\n  hint: run unitrisat once per file, or join the files with a blank line between them\n"
+        ),
+    };
+    clap::Error::raw(ErrorKind::UnknownArgument, text)
 }
 
 /// Failure that ends a run.
 #[derive(Debug, thiserror::Error)]
 pub enum CliError {
     /// Starting or communicating with a parallel worker failed.
-    #[error("parallel worker: {0}")]
+    #[error("a parallel worker failed: {0}")]
     Worker(String),
+    /// The threads of the parallel workers could not be started.
+    #[error("cannot start the parallel workers: {0}\nhint: use a smaller number in --parallel=N")]
+    Threads(String),
     /// Creating or restoring resumable run state failed.
     #[error(transparent)]
     Resume(#[from] ResumeError),
     /// The input file could not be read.
-    #[error("{path}: {source}")]
+    #[error("{}", message::input_text(path, source))]
     Input {
         /// Original input path.
         path: PathBuf,
@@ -407,8 +483,20 @@ pub enum CliError {
         source: InputError,
     },
     /// Writing output failed.
-    #[error("cannot write the output: {0}")]
+    #[error("cannot write the output: {}", message::io_text(.0))]
     Output(#[from] io::Error),
+    /// Writing the `--out` file failed.
+    #[error(
+        "cannot write the --out file {}: {}",
+        message::shown(path),
+        message::io_text(source)
+    )]
+    OutFile {
+        /// The file.
+        path: PathBuf,
+        /// The I/O error.
+        source: io::Error,
+    },
 }
 
 /// The counts of a run.
@@ -498,12 +586,26 @@ fn execute_run<O: Write, E: Write>(
     let input = cli
         .input
         .as_deref()
-        .ok_or_else(|| ResumeError::Invalid("an input or snapshot file is required".into()))?;
+        .ok_or_else(|| ResumeError::Invalid("no input file was given".into()))?;
+    let err = &mut Diagnostics::new(err, err_terminal);
     let session = Session::open_positional(input, cli.checkpoint.as_deref(), |saved, runtime| {
         cli.resolve(saved, runtime)
     })?;
     for warning in session.warnings() {
-        writeln!(err, "warning: {warning}")?;
+        err.message(Level::Warning, warning)?;
+    }
+    if session.total() == 0 {
+        let text = format!(
+            "{} contains no polytopes\nit is empty or has only blank lines and comments",
+            message::shown(session.input_path())
+        );
+        err.message(Level::Warning, &text)?;
+    }
+    if signals {
+        // Now rather than after hours of computation.
+        for warning in session.checkpoint_warnings() {
+            err.message(Level::Warning, &warning)?;
+        }
     }
     let mut resolved = cli.clone();
     let runtime = session.runtime()?;
@@ -547,7 +649,9 @@ fn execute_run<O: Write, E: Write>(
         err_terminal && !out_terminal
     };
     if let Some(workers) = cli.parallel {
-        return crate::parallel::execute(cli, &session, workers, terminal, printer, out, err);
+        let tally = crate::parallel::execute(cli, &session, workers, terminal, printer, out, err)?;
+        report_unfinished(&session, err)?;
+        return Ok(tally);
     }
     let mut report = Reporter::new(cli.terminal_output, terminal, total, settings);
     report.restore_clock(session.elapsed()?, session.started_unix()?);
@@ -688,7 +792,7 @@ fn execute_run<O: Write, E: Write>(
                 session.fail(index, error.to_string())?;
                 tally.failed = tally.failed.saturating_add(1);
                 report.diagnostic();
-                writeln!(err, "error: polytope {index}: {error}")?;
+                err.message(Level::Error, &message::failure(index, record.line, &error))?;
             }
         }
         let stream: &mut dyn Write = if cli.output_format == OutputFormat::Human {
@@ -704,7 +808,47 @@ fn execute_run<O: Write, E: Write>(
         err
     };
     report.finish(&tally, stream)?;
+    report_unfinished(&session, err)?;
     Ok(tally)
+}
+
+/// After a run: which polytopes failed or ran into the time limit, and what
+/// to do about them.
+fn report_unfinished<E: Write>(
+    session: &Session,
+    err: &mut Diagnostics<'_, E>,
+) -> Result<(), CliError> {
+    let (failed, capped) = session.unfinished()?;
+    let total = session.total();
+    if !failed.is_empty() && total > 1 {
+        let text = format!(
+            "{} of {total} polytopes failed: {}\nthe results of the others are not affected\nhint: to rerun them with other options, copy them to a new file",
+            failed.len(),
+            message::index_list(&failed)
+        );
+        err.message(Level::Error, &text)?;
+    }
+    let settings = session.settings();
+    // A solution cap alone is what the user asked for.
+    if let Some(timeout) = settings.timeout.filter(|_| !capped.is_empty()) {
+        let mut limit = format!("--timeout={}", timeout.as_secs_f64());
+        if let Some(cap) = settings.max_solutions {
+            limit.push_str(&format!(" or --max-solutions={cap}"));
+        }
+        let text = if total == 1 {
+            format!(
+                "the search stopped at {limit}; its counts are lower bounds\nhint: use a larger limit"
+            )
+        } else {
+            format!(
+                "{} of {total} polytopes stopped at {limit}: {}\ntheir counts are lower bounds\nhint: copy them to a new file and run it with a larger limit",
+                capped.len(),
+                message::index_list(&capped)
+            )
+        };
+        err.message(Level::Warning, &text)?;
+    }
+    Ok(())
 }
 
 /// CLI result projection; canonical library/checkpoint rows retain their schema.

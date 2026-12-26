@@ -141,6 +141,32 @@ flags override them; use e.g. `--regular=false` to disable a saved option.
 Changing the requested properties keeps previous results but warns about mixed
 requests; those earlier results are excluded from the new request's counts.
 
+A later run on the same input replaces that file if it is interrupted too; it
+warns about this at the start.
+
+## Messages and exit status
+
+Errors and warnings go to standard error, so TSV and JSON on standard output
+stay clean. The first line says what is wrong and names the file or option:
+
+```text
+error: polytopes.txt is not a valid polytope file
+  line 3, byte 1: "abc" is not an integer
+  expected: one point per line with integer coordinates and a blank line between polytopes,
+            or one polytope per line as [[0,0],[1,0],[0,1]] (see --help)
+```
+
+A polytope that fails does not stop the run. At the end, one line lists the
+polytopes that failed and one those that `--timeout` stopped; copy them to a new file
+to rerun them. Colour is used only on a terminal and not if `NO_COLOR` is set.
+
+| Exit status | Meaning |
+| --- | --- |
+| 0 | The run finished. Searches may have hit a limit (row status `capped` or `reglimit`). |
+| 1 | A polytope failed, or the run could not go on. |
+| 2 | Usage error: unknown, invalid or conflicting options. |
+| 130 | Ctrl+C stopped the run and the results were saved. |
+
 ## Optional GPU build
 
 ```sh

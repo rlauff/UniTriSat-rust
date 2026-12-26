@@ -70,7 +70,7 @@ impl TerminalOutput {
                 "running" => output.running = true,
                 "table" => output.table = true,
                 "final" => output.final_summary = true,
-                _ => return Err("expected initial,running,table,final, or all/none".into()),
+                _ => return Err("expected all, none, or a comma-separated list of initial, running, table and final".into()),
             }
         }
         Ok(output)
@@ -104,6 +104,7 @@ struct ClassificationCounts {
 pub(crate) struct Reporter {
     sections: TerminalOutput,
     terminal: bool,
+    colour: bool,
     total: u64,
     settings: Settings,
     started: Instant,
@@ -137,6 +138,7 @@ impl Reporter {
         Self {
             sections,
             terminal,
+            colour: terminal && !crate::message::no_color(),
             total,
             settings,
             started: Instant::now(),
@@ -416,7 +418,7 @@ impl Reporter {
     }
 
     fn number(&self, count: u64, positive: bool) -> String {
-        if self.terminal {
+        if self.colour {
             format!("\x1b[{}m{count}\x1b[0m", if positive { 32 } else { 31 })
         } else {
             count.to_string()

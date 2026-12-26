@@ -62,7 +62,7 @@ const MEMORY_LIMIT: usize = 1 << 20;
 /// The destination of the triangulation lines.
 pub(crate) struct Printer {
     /// The `--out` file; standard output if none.
-    file: Option<BufWriter<File>>,
+    file: Option<(BufWriter<File>, PathBuf)>,
 }
 
 impl Printer {
@@ -76,24 +76,41 @@ impl Printer {
     /// `protected` (input, snapshot and checkpoint).
     pub(crate) fn open(path: &Path, resume: bool, protected: &[&Path]) -> Result<Self, CliError> {
         let invalid =
-            |message: &str| CliError::Resume(crate::resume::ResumeError::Invalid(message.into()));
+            |message: String| CliError::Resume(crate::resume::ResumeError::Invalid(message));
+        let failed = |source| CliError::OutFile {
+            path: path.to_owned(),
+            source,
+        };
+        let shown = crate::message::shown(path);
         if path.is_dir() {
-            return Err(invalid("--out must name a file, not a directory"));
+            return Err(invalid(format!(
+                "--out must name a file, but {shown} is a directory"
+            )));
         }
-        let protected_message = "--out must not be the input, snapshot or checkpoint file";
+        let refused = |other: &Path| {
+            let what = if protected.first() == Some(&other) {
+                "input"
+            } else {
+                "input or checkpoint"
+            };
+            invalid(format!(
+                "--out must not be the {what} file {}",
+                crate::message::shown(other)
+            ))
+        };
         // By name first: the checkpoint, for one, exists only after an
         // interrupt, and would then replace the lines written so far.
         let name = comparable(path)?;
         for other in protected {
             if comparable(other)? == name {
-                return Err(invalid(protected_message));
+                return Err(refused(other));
             }
         }
         // Then links and other names of the same file.
         if path.exists() {
             for other in protected {
                 if other.exists() && same_file::is_same_file(path, other)? {
-                    return Err(invalid(protected_message));
+                    return Err(refused(other));
                 }
             }
         }
@@ -104,15 +121,16 @@ impl Printer {
                 .write(true)
                 .create(true)
                 .truncate(false)
-                .open(path)?;
-            drop_torn_line(&mut file)?;
-            file.seek(SeekFrom::End(0))?;
+                .open(path)
+                .map_err(failed)?;
+            drop_torn_line(&mut file).map_err(failed)?;
+            file.seek(SeekFrom::End(0)).map_err(failed)?;
             file
         } else {
-            File::create(path)?
+            File::create(path).map_err(failed)?
         };
         Ok(Self {
-            file: Some(BufWriter::new(file)),
+            file: Some((BufWriter::new(file), path.to_owned())),
         })
     }
 
@@ -130,30 +148,46 @@ impl Printer {
         status: Status,
         points: &Matrix,
         triangulations: Collected,
-    ) -> io::Result<()> {
-        let out: &mut dyn Write = match &mut self.file {
-            Some(file) => file,
-            None => stdout,
-        };
-        write!(
-            out,
-            "{{\"index\":{index},\"status\":\"{}\",\"points\":",
-            status.as_str()
-        )?;
-        // The nested-array line of the input files, without its LF.
-        let mut nested = Vec::new();
-        points.write_nested(&mut nested)?;
-        out.write_all(nested.trim_ascii_end())?;
-        out.write_all(b",\"triangulations\":[")?;
-        match triangulations {
-            Collected::Memory(bytes) => out.write_all(&bytes)?,
-            Collected::File(mut file) => {
-                io::copy(&mut file, out)?;
+    ) -> Result<(), CliError> {
+        match &mut self.file {
+            Some((file, path)) => {
+                write_line(file, index, status, points, triangulations).map_err(|source| {
+                    CliError::OutFile {
+                        path: path.clone(),
+                        source,
+                    }
+                })
             }
+            None => Ok(write_line(stdout, index, status, points, triangulations)?),
         }
-        out.write_all(b"]}\n")?;
-        out.flush()
     }
+}
+
+fn write_line(
+    out: &mut dyn Write,
+    index: u64,
+    status: Status,
+    points: &Matrix,
+    triangulations: Collected,
+) -> io::Result<()> {
+    write!(
+        out,
+        "{{\"index\":{index},\"status\":\"{}\",\"points\":",
+        status.as_str()
+    )?;
+    // The nested-array line of the input files, without its LF.
+    let mut nested = Vec::new();
+    points.write_nested(&mut nested)?;
+    out.write_all(nested.trim_ascii_end())?;
+    out.write_all(b",\"triangulations\":[")?;
+    match triangulations {
+        Collected::Memory(bytes) => out.write_all(&bytes)?,
+        Collected::File(mut file) => {
+            io::copy(&mut file, out)?;
+        }
+    }
+    out.write_all(b"]}\n")?;
+    out.flush()
 }
 
 /// Truncates `file` after its last LF: a line torn by an earlier failed write

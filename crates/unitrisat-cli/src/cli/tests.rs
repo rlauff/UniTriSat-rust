@@ -1318,12 +1318,8 @@ fn symmetry_breaking_parses_and_warns_even_with_quiet_output() {
     fs::write(&input, "[[0,0],[1,0],[1,1],[0,1]]\n").unwrap();
     let (first, _, warning) = run(&input, &["--break-symmetries", "--terminal-output=none"]);
     assert_eq!(first.unwrap().triangulatable, 1);
-    assert!(
-        warning.contains("preserves requested existence conclusions"),
-        "{warning}"
-    );
+    assert!(warning.contains("is still decided exactly"), "{warning}");
     assert!(warning.contains("observed lower bounds"), "{warning}");
-    assert!(warning.contains("not exact orbit counts"), "{warning}");
     let (all, out, warning) = run(
         &input,
         &[
@@ -1506,7 +1502,12 @@ fn flag_carrier_rejected_models_prove_only_no_flag_target() {
                 "--terminal-output=running,final",
             ],
         );
-        assert!(err.is_empty(), "{err}");
+        // The run's only message.
+        assert!(
+            err.starts_with("warning: --max-regularity-tests has no effect with --flag-carrier\n")
+                && err.matches("warning:").count() == 1,
+            "{err}"
+        );
         assert_eq!(
             summary_value(&out, "No unimodular flag triangulation:"),
             Some("1")

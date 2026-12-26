@@ -63,21 +63,45 @@
 //! sought, the learned clauses may still be used with all their images. This
 //! helps refutations and hurts finding.
 //!
+//! # Order variables and facets
+//!
+//! With [`Options::order`], a search for a regular triangulation has a
+//! variable for `w(P) < w(Q)` for every two multisets `P`, `Q` of a degree-2
+//! fibre, where `w(P)` is the sum of the heights of `P`. By 3, a chosen edge is
+//! below the rest of its fibre, a doubled point is below every pair, and the
+//! least pair is chosen. If heights induce `T`, so do all heights near them,
+//! so some heights that induce `T` decide every comparison strictly. For these,
+//! three signed comparison vectors `1_P - 1_Q` with sum zero are neither all
+//! negative nor all positive. These three-term relations are listed once, at
+//! the start. On small inputs they exclude nearly every model that the LP would
+//! reject, which speeds up refutations a lot, and finding where triangulations
+//! are rarely regular; elsewhere they can make finding much slower. The
+//! relations are closed under the symmetries, so the images of learned clauses
+//! stay valid.
+//!
+//! With [`Options::faces`], the facets are searched too. The restriction of a
+//! triangulation sought to a facet is one of the facet: its simplices are faces
+//! of unimodular simplices, so unimodular in the lattice of the affine hull; a
+//! clique of the restriction is a face of `T`; and restricted heights induce
+//! it. So a facet without one refutes. One facet per orbit suffices.
+//!
 //! # Size
 //!
 //! Degree-2 fibres take `O(n^2)` memory. Degree-3 conditions are added at once
 //! only for small inputs, and otherwise when a model violates them, which only
 //! needs the triangles of the model and the list of the sums.
 
-use std::collections::{HashMap, HashSet};
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, atomic::AtomicBool, atomic::Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use rug::Integer;
 use unitrisat_cadical::{Control, Literal, Solver, Status, Value};
 
 use crate::front::{FrontError, barycentric, is_triangulation, simplex_inverse};
-use crate::hull::Facet;
+use crate::hull::{self, Facet};
+use crate::lattice;
 use crate::matrix::Matrix;
 
 mod cone;
@@ -145,6 +169,12 @@ pub struct Options {
     /// exclude it, until none is left; the answer is then [`Answer::None`].
     /// With [`Break::None`] the count is exact (a test of the clauses).
     pub all: bool,
+    /// In a search for a regular triangulation, use order variables with all
+    /// three-term relations (see the module documentation), unless listing
+    /// these takes too long. Without effect if [`Options::regular`] is not set.
+    pub order: bool,
+    /// Search the facets too, in turns with the polytope.
+    pub faces: bool,
 }
 
 impl Default for Options {
@@ -158,6 +188,8 @@ impl Default for Options {
             prefer_short: true,
             seed: 0,
             all: false,
+            order: false,
+            faces: false,
         }
     }
 }
@@ -228,6 +260,14 @@ pub struct Stats {
     pub sat_seconds: f64,
     /// Seconds in the LPs.
     pub lp_seconds: f64,
+    /// Order variables.
+    pub orders: u64,
+    /// Three-term relations among them.
+    pub relations: u64,
+    /// Facets that turned out to have a triangulation of the kind sought.
+    pub faces: u64,
+    /// Whether the answer is due to a facet that has none.
+    pub refuted_by_facet: bool,
 }
 
 /// Splitmix64.
@@ -419,6 +459,24 @@ impl Fibres {
         out
     }
 
+    /// Pairs of comparisons within degree-2 fibres that share a point: what
+    /// listing the three-term relations takes.
+    fn meeting_comparisons(&self) -> u64 {
+        let mut at_point = vec![0u64; self.keys.len()];
+        for fibre in self.iter() {
+            // The members are disjoint, so each point is in one of them.
+            for &(_, a, b) in fibre {
+                for x in [Some(a), (a != b).then_some(b)].into_iter().flatten() {
+                    if let Some(count) = at_point.get_mut(x) {
+                        *count = count.saturating_add(fibre.len() as u64).saturating_sub(1);
+                    }
+                }
+            }
+        }
+        let squares = at_point.iter().map(|&m| m.saturating_mul(m) >> 1);
+        squares.fold(0, u64::saturating_add)
+    }
+
     /// The keys of all sums of three points, sorted.
     fn cubic_keys(&self) -> Vec<u128> {
         let mut out = Vec::new();
@@ -535,9 +593,48 @@ impl Formula {
     }
 }
 
+/// Most pairs of comparisons looked at for three-term relations: a few seconds.
+const MEETING_COMPARISONS: u64 = 50_000_000;
+
+/// Multisets `P < Q` of one degree-2 fibre.
+type Comparison = ([usize; 2], [usize; 2]);
+
+/// A comparison vector `1_P - 1_Q`: its nonzero entries by point.
+type Sparse = Vec<(usize, i32)>;
+
+/// `1_P - 1_Q`.
+fn vector((p, q): Comparison) -> Sparse {
+    let mut v: Sparse = Vec::with_capacity(4);
+    for (x, s) in [(p[0], 1), (p[1], 1), (q[0], -1), (q[1], -1)] {
+        match v.iter_mut().find(|e| e.0 == x) {
+            Some(e) => e.1 = e.1.saturating_add(s),
+            None => v.push((x, s)),
+        }
+    }
+    v.retain(|e| e.1 != 0);
+    v.sort_unstable();
+    v
+}
+
+/// The listing of the three-term relations, which can be interrupted.
+struct Relations {
+    /// The variable of `w(P) < w(Q)` for each comparison.
+    variables: Vec<i32>,
+    /// `1_P - 1_Q` for each comparison.
+    vectors: Vec<Sparse>,
+    /// The comparison with a given vector.
+    index: HashMap<Sparse, usize>,
+    /// The comparisons whose vectors are not zero at a point.
+    at_point: Vec<Vec<usize>>,
+    /// The last comparison that met each one.
+    stamp: Vec<usize>,
+    /// The first comparison whose relations with later ones are not listed.
+    next: usize,
+}
+
 struct Run<'a> {
-    points: &'a Matrix,
-    facets: &'a [Facet],
+    points: Cow<'a, Matrix>,
+    facets: Cow<'a, [Facet]>,
     options: Options,
     fibres: Fibres,
     symmetries: Vec<Vec<usize>>,
@@ -549,6 +646,23 @@ struct Run<'a> {
     sink: Box<dyn FnMut(Event<'_>) + 'a>,
     /// The keys of the degree-3 fibres.
     cubic: Vec<u128>,
+    /// How far the clauses of the start are added.
+    stage: Stage,
+    /// The relations not yet added.
+    relations: Option<Relations>,
+}
+
+/// What [`Run::start`] adds next.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    /// Degree-2 fibres and order variables.
+    Fibres,
+    /// The remaining three-term relations.
+    Relations,
+    /// The degree-3 fibres from this one on.
+    Cubic(usize),
+    /// Nothing.
+    Done,
 }
 
 /// Refuses points that do not span the space, and inequalities that are not
@@ -666,6 +780,7 @@ pub fn search_with(
     sink: &mut dyn FnMut(Event<'_>),
 ) -> Result<(Answer, Stats), FibreError> {
     let sink = Box::new(sink);
+    let (points, facets) = (Cow::Borrowed(points), Cow::Borrowed(facets));
     let mut session = Session::with_sink(points, facets, options, known, sink)?;
     let answer = session.advance(stop, deadline)?;
     Ok((answer, session.stats()))
@@ -675,8 +790,104 @@ pub fn search_with(
 /// where the last one was interrupted, with all clauses learned so far.
 pub struct Session<'a> {
     run: Run<'a>,
-    /// Whether all clauses of the start are in the solver.
-    ready: bool,
+    /// The time the search on the whole polytope took.
+    time: Duration,
+    faces: Faces,
+}
+
+/// The searches on the facets, one per orbit.
+#[derive(Default)]
+struct Faces {
+    /// The points of the facets not searched yet.
+    waiting: Vec<Vec<usize>>,
+    /// The interrupted searches.
+    open: VecDeque<Session<'static>>,
+    /// The time they took.
+    time: Duration,
+}
+
+impl Faces {
+    /// The points on one facet per orbit.
+    fn new(points: &Matrix, facets: &[Facet], symmetries: &[Vec<usize>]) -> Self {
+        let mut faces = Self::default();
+        // Lattice segments have a triangulation of every kind.
+        if points.columns() < 3 {
+            return faces;
+        }
+        let mut seen: HashSet<Vec<usize>> = HashSet::new();
+        for facet in facets {
+            let on: Vec<usize> = points
+                .iter_rows()
+                .enumerate()
+                .filter(|(_, p)| {
+                    let products = facet.normal.iter().zip(p.iter());
+                    products.fold(0i128, |sum, (&a, &x)| {
+                        sum.saturating_add(i128::from(a).saturating_mul(i128::from(x)))
+                    }) == i128::from(facet.bound)
+                })
+                .map(|(k, _)| k)
+                .collect();
+            let least = symmetries
+                .iter()
+                .map(|g| {
+                    let mut image: Vec<usize> =
+                        on.iter().filter_map(|&x| g.get(x).copied()).collect();
+                    image.sort_unstable();
+                    image
+                })
+                .min();
+            if seen.insert(least.unwrap_or_else(|| on.clone())) {
+                faces.waiting.push(on);
+            }
+        }
+        faces.waiting.reverse();
+        faces
+    }
+
+    fn is_empty(&self) -> bool {
+        self.waiting.is_empty() && self.open.is_empty()
+    }
+
+    /// Goes on with the next facet. Failures only mean that it says nothing.
+    fn advance(
+        &mut self,
+        points: &Matrix,
+        options: &Options,
+        stop: &Arc<AtomicBool>,
+        deadline: Option<Instant>,
+    ) -> Answer {
+        let session = match self.waiting.pop() {
+            Some(labels) => facet_session(points, &labels, options),
+            None => self.open.pop_front(),
+        };
+        let Some(mut session) = session else {
+            return Answer::Unknown;
+        };
+        let answer = session.advance(stop, deadline);
+        if matches!(answer, Ok(Answer::Unknown)) {
+            self.open.push_back(session);
+        }
+        answer.unwrap_or(Answer::Unknown)
+    }
+}
+
+/// The search on the facet with these points, in the lattice of its affine
+/// hull.
+fn facet_session(points: &Matrix, labels: &[usize], options: &Options) -> Option<Session<'static>> {
+    let mut values = Vec::with_capacity(labels.len().saturating_mul(points.columns()));
+    for &x in labels {
+        values.extend_from_slice(points.iter_rows().nth(x)?);
+    }
+    let points = Matrix::new(points.columns(), values).ok()?;
+    let points = lattice::project_to_full_dimension(&points).ok()??;
+    let facets = hull::facets(&points).ok()?;
+    let options = Options {
+        faces: false,
+        all: false,
+        ..*options
+    };
+    let (points, facets) = (Cow::Owned(points), Cow::Owned(facets));
+    Session::with_sink(points, facets, &options, &[], Box::new(|_| {})).ok()
 }
 
 impl<'a> Session<'a> {
@@ -687,12 +898,13 @@ impl<'a> Session<'a> {
         facets: &'a [Facet],
         options: &Options,
     ) -> Result<Self, FibreError> {
+        let (points, facets) = (Cow::Borrowed(points), Cow::Borrowed(facets));
         Self::with_sink(points, facets, options, &[], Box::new(|_| {}))
     }
 
     fn with_sink(
-        points: &'a Matrix,
-        facets: &'a [Facet],
+        points: Cow<'a, Matrix>,
+        facets: Cow<'a, [Facet]>,
         options: &Options,
         known: &[Vec<(usize, usize, bool)>],
         sink: Box<dyn FnMut(Event<'_>) + 'a>,
@@ -701,8 +913,8 @@ impl<'a> Session<'a> {
         if n > 20_000 {
             return Err(FibreError::Size);
         }
-        check_input(points, facets)?;
-        let fibres = Fibres::new(points)?;
+        check_input(&points, &facets)?;
+        let fibres = Fibres::new(&points)?;
         let mut rng = Rng(options.seed);
         let edges = fibres.possible.len();
         let mut names: Vec<i32> = Vec::with_capacity(edges);
@@ -718,12 +930,19 @@ impl<'a> Session<'a> {
             literals: names,
             clauses: 0,
         };
-        let symmetries = group::symmetries(points, options.symmetries.max(1));
+        let symmetries = group::symmetries(&points, options.symmetries.max(1));
+        let faces = if options.faces {
+            Faces::new(&points, &facets, &symmetries)
+        } else {
+            Faces::default()
+        };
         let cubic = fibres.cubic_keys();
+        let mut options = *options;
+        options.order &= options.regular && fibres.meeting_comparisons() <= MEETING_COMPARISONS;
         let mut run = Run {
             points,
             facets,
-            options: *options,
+            options,
             fibres,
             stats: Stats {
                 symmetries: symmetries.len(),
@@ -736,6 +955,8 @@ impl<'a> Session<'a> {
             certificate: Vec::new(),
             sink,
             cubic,
+            stage: Stage::Fibres,
+            relations: None,
         };
         for clause in known {
             if clause.iter().any(|&(a, b, _)| a == b || a >= n || b >= n) {
@@ -749,32 +970,69 @@ impl<'a> Session<'a> {
         for clause in known {
             run.learn(clause)?;
         }
-        Ok(Self { run, ready: false })
+        Ok(Self {
+            run,
+            time: Duration::ZERO,
+            faces,
+        })
     }
 
     /// Searches until there is an answer, `stop` is set or `deadline` passes.
     /// After [`Answer::Unknown`] the search can go on with another call; after
     /// any other answer or an error it is over.
     ///
-    /// The clauses of the start are added by the first call, which `stop`
-    /// interrupts but `deadline` does not.
+    /// The first calls add the clauses of the start, which both can interrupt
+    /// too, except for those of the degree-2 fibres and of the symmetries. The
+    /// facets take turns with the polytope: facets first, for three times as
+    /// long, as most have an answer soon.
     pub fn advance(
         &mut self,
         stop: &Arc<AtomicBool>,
         deadline: Option<Instant>,
     ) -> Result<Answer, FibreError> {
-        if !self.ready {
-            if !self.run.start(&|| stop.load(Ordering::Relaxed))? {
-                return Ok(Answer::Unknown);
-            }
-            self.ready = true;
-        }
-        let control = Control::new(Arc::clone(stop), deadline);
+        /// Least time of a turn while facets are left. The turns grow with
+        /// the time used, as the solver starts again after an interruption.
+        const TURN: Duration = Duration::from_millis(200);
         let ended =
             || stop.load(Ordering::Relaxed) || deadline.is_some_and(|d| Instant::now() >= d);
-        let answer = self.run.run(&control, &ended);
-        self.run.stats.clauses = self.run.formula.clauses;
-        answer
+        while !self.faces.is_empty() {
+            let start = Instant::now();
+            let used = self.time.saturating_add(self.faces.time);
+            let turn = TURN.max(used.checked_div(8).unwrap_or_default());
+            let turn = match (start.checked_add(turn), deadline) {
+                (Some(turn), Some(deadline)) => Some(turn.min(deadline)),
+                (turn, deadline) => turn.or(deadline),
+            };
+            if self.faces.time <= self.time.saturating_mul(3) {
+                let (points, options) = (&self.run.points, &self.run.options);
+                match self.faces.advance(points, options, stop, turn) {
+                    Answer::None => {
+                        self.run.stats.refuted_by_facet = true;
+                        return Ok(Answer::None);
+                    }
+                    Answer::Found(_) => {
+                        self.run.stats.faces = self.run.stats.faces.saturating_add(1);
+                    }
+                    Answer::Unknown => {}
+                }
+                self.faces.time = self.faces.time.saturating_add(start.elapsed());
+            } else {
+                let answer = self.run.advance(stop, turn)?;
+                self.time = self.time.saturating_add(start.elapsed());
+                if answer != Answer::Unknown {
+                    return Ok(answer);
+                }
+            }
+            if ended() {
+                return Ok(Answer::Unknown);
+            }
+        }
+        self.run.advance(stop, deadline)
+    }
+
+    /// Whether the search has order variables ([`Options::order`]).
+    pub fn has_order(&self) -> bool {
+        self.run.options.order
     }
 
     /// The counters so far.
@@ -784,28 +1042,65 @@ impl<'a> Session<'a> {
 }
 
 impl Run<'_> {
+    /// Goes on until there is an answer, `stop` is set or `deadline` passes.
+    fn advance(
+        &mut self,
+        stop: &Arc<AtomicBool>,
+        deadline: Option<Instant>,
+    ) -> Result<Answer, FibreError> {
+        let ended =
+            || stop.load(Ordering::Relaxed) || deadline.is_some_and(|d| Instant::now() >= d);
+        if !self.start(&ended)? {
+            return Ok(Answer::Unknown);
+        }
+        let control = Control::new(Arc::clone(stop), deadline);
+        let answer = self.run(&control, &ended);
+        self.stats.clauses = self.formula.clauses;
+        answer
+    }
+
     /// Adds the clauses that do not depend on models. False if `ended` said
-    /// so; the call can then be repeated, as repeated clauses do no harm.
+    /// so; the next call then goes on.
     fn start(&mut self, ended: &dyn Fn() -> bool) -> Result<bool, FibreError> {
-        self.quadratic_fibres()?;
-        let n = self.points.rows();
-        let multisets = n
-            .saturating_mul(n.saturating_add(1))
-            .saturating_mul(n.saturating_add(2))
-            .checked_div(6)
-            .unwrap_or(usize::MAX);
-        if multisets <= self.options.eager {
-            for key in self.cubic.clone() {
+        if self.stage == Stage::Fibres {
+            self.quadratic_fibres()?;
+            if self.options.order {
+                self.relations = Some(self.orders()?);
+            }
+            self.stage = Stage::Relations;
+        }
+        if self.stage == Stage::Relations {
+            if let Some(mut relations) = self.relations.take()
+                && !self.add_relations(&mut relations, ended)?
+            {
+                self.relations = Some(relations);
+                return Ok(false);
+            }
+            self.stage = Stage::Cubic(0);
+        }
+        if let Stage::Cubic(mut next) = self.stage {
+            let n = self.points.rows();
+            let multisets = n
+                .saturating_mul(n.saturating_add(1))
+                .saturating_mul(n.saturating_add(2))
+                .checked_div(6)
+                .unwrap_or(usize::MAX);
+            while multisets <= self.options.eager
+                && let Some(&key) = self.cubic.get(next)
+            {
+                self.cubic_fibre(key)?;
+                next = next.saturating_add(1);
+                self.stage = Stage::Cubic(next);
                 if ended() {
                     return Ok(false);
                 }
-                self.cubic_fibre(key)?;
             }
+            if let Break::Lex(length) = self.options.symmetry {
+                self.break_symmetries(length)?;
+            }
+            self.stats.base_clauses = self.formula.clauses;
+            self.stage = Stage::Done;
         }
-        if let Break::Lex(length) = self.options.symmetry {
-            self.break_symmetries(length)?;
-        }
-        self.stats.base_clauses = self.formula.clauses;
         Ok(true)
     }
 
@@ -873,7 +1168,7 @@ impl Run<'_> {
     /// `sum_F a_F(x)^2` over the facet normals `a_F`. This only renames.
     fn prefer_short(&mut self) -> Result<(), FibreError> {
         let rows: Vec<&[i64]> = self.points.iter_rows().collect();
-        let facets = self.facets;
+        let facets = &self.facets;
         let length = |a: usize, b: usize| -> f64 {
             let (Some(p), Some(q)) = (rows.get(a), rows.get(b)) else {
                 return 0.0;
@@ -914,6 +1209,152 @@ impl Run<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Adds the order variables with the clauses that tie them to the edges.
+    /// The result lists the relations among them.
+    fn orders(&mut self) -> Result<Relations, FibreError> {
+        let fibres: Vec<Vec<[usize; 2]>> = self
+            .fibres
+            .iter()
+            .filter(|f| f.len() > 1)
+            .map(|f| f.iter().map(|p| [p.1, p.2]).collect())
+            .collect();
+        let mut list: Vec<Comparison> = Vec::new();
+        for members in &fibres {
+            for (i, &q) in members.iter().enumerate() {
+                list.extend(members.iter().take(i).map(|&p| (p, q)));
+            }
+        }
+        let mut variables = Vec::with_capacity(list.len());
+        let mut names: HashMap<Comparison, i32> = HashMap::with_capacity(list.len());
+        for &c in &list {
+            let v = self.formula.fresh()?;
+            names.insert(c, v);
+            variables.push(v);
+        }
+        self.stats.orders = list.len() as u64;
+        // The literal of `w(p) < w(q)`; the members of a fibre are increasing.
+        let compare = |p: [usize; 2], q: [usize; 2]| {
+            let literal = if p < q {
+                names.get(&(p, q)).copied()
+            } else {
+                names.get(&(q, p)).map(|v| v.wrapping_neg())
+            };
+            literal.ok_or(FibreError::Internal)
+        };
+        for members in &fibres {
+            let doubled = members.iter().any(|p| p[0] == p[1]);
+            for &p in members {
+                let others = members.iter().filter(|&&q| q != p);
+                let below = others
+                    .map(|&q| compare(p, q))
+                    .collect::<Result<Vec<i32>, _>>()?;
+                if p[0] == p[1] {
+                    for &l in &below {
+                        self.formula.add(&[l])?;
+                    }
+                } else if !doubled {
+                    let x = self.formula.literal(edge(p[0], p[1]), true)?;
+                    for &l in &below {
+                        self.formula.add(&[x.wrapping_neg(), l])?;
+                    }
+                    let mut least: Vec<i32> = below.iter().map(|l| l.wrapping_neg()).collect();
+                    least.push(x);
+                    self.formula.add(&least)?;
+                }
+            }
+        }
+        let vectors: Vec<Sparse> = list.into_iter().map(vector).collect();
+        let index = vectors
+            .iter()
+            .enumerate()
+            .map(|(k, v)| (v.clone(), k))
+            .collect();
+        let mut at_point: Vec<Vec<usize>> = vec![Vec::new(); self.points.rows()];
+        for (k, v) in vectors.iter().enumerate() {
+            for &(x, _) in v {
+                at_point.get_mut(x).ok_or(FibreError::Internal)?.push(k);
+            }
+        }
+        Ok(Relations {
+            stamp: vec![usize::MAX; vectors.len()],
+            variables,
+            vectors,
+            index,
+            at_point,
+            next: 0,
+        })
+    }
+
+    /// Adds the three-term relations `v_i + s v_j = sigma v_k`, `i < j < k`,
+    /// `s`, `sigma` in `{1, -1}`, between comparison vectors: the comparisons
+    /// `v_i`, `s v_j` and `-sigma v_k` do not all hold, nor do their
+    /// opposites. False if `ended` said so before all are added.
+    ///
+    /// As `v_k` has at most four entries, `v_i` and `v_j` share a point unless
+    /// a doubled point is in one of them; such relations are left out.
+    fn add_relations(
+        &mut self,
+        relations: &mut Relations,
+        ended: &dyn Fn() -> bool,
+    ) -> Result<bool, FibreError> {
+        let mut sum: Sparse = Vec::new();
+        while let Some(first) = relations.vectors.get(relations.next) {
+            let i = relations.next;
+            relations.next = i.saturating_add(1);
+            for &(x, _) in first {
+                for &j in relations.at_point.get(x).ok_or(FibreError::Internal)? {
+                    let stamp = relations.stamp.get_mut(j).ok_or(FibreError::Internal)?;
+                    if j <= i || *stamp == i {
+                        continue;
+                    }
+                    *stamp = i;
+                    let second = relations.vectors.get(j).ok_or(FibreError::Internal)?;
+                    for s in [1i32, -1] {
+                        sum.clear();
+                        sum.extend_from_slice(first);
+                        for &(y, c) in second {
+                            let c = s.saturating_mul(c);
+                            match sum.iter_mut().find(|e| e.0 == y) {
+                                Some(e) => e.1 = e.1.saturating_add(c),
+                                None => sum.push((y, c)),
+                            }
+                        }
+                        sum.retain(|e| e.1 != 0);
+                        if sum.len() > 4 {
+                            continue;
+                        }
+                        sum.sort_unstable();
+                        let mut sigma = 1i32;
+                        let mut third = relations.index.get(&sum);
+                        if third.is_none() {
+                            for e in &mut sum {
+                                e.1 = e.1.saturating_neg();
+                            }
+                            sigma = -1;
+                            third = relations.index.get(&sum);
+                        }
+                        let Some(&k) = third.filter(|&&k| k > j) else {
+                            continue;
+                        };
+                        let variable = |c| at(&relations.variables, c);
+                        let relation = [
+                            variable(i)?.wrapping_neg(),
+                            s.saturating_mul(variable(j)?).wrapping_neg(),
+                            sigma.saturating_mul(variable(k)?),
+                        ];
+                        self.formula.add(&relation)?;
+                        self.formula.add(&relation.map(i32::wrapping_neg))?;
+                        self.stats.relations = self.stats.relations.saturating_add(1);
+                    }
+                }
+            }
+            if ended() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Exactly one pair of every degree-2 fibre.
@@ -1228,7 +1669,7 @@ impl Run<'_> {
         if clauses.is_empty() {
             simplices.sort_unstable();
             let flat: Vec<u32> = simplices.iter().flatten().map(|&x| x as u32).collect();
-            if is_triangulation(self.points, self.facets, &flat)? {
+            if is_triangulation(&self.points, &self.facets, &flat)? {
                 return Ok(Some(flat));
             }
             clauses.push(edges.iter().map(|&(a, b)| (a, b, false)).collect());
@@ -1256,7 +1697,7 @@ impl Run<'_> {
         let mut lambda = Vec::new();
         for simplex in simplices {
             let labels: Vec<u32> = simplex.iter().map(|&x| x as u32).collect();
-            let inverse = simplex_inverse(self.points, &labels)?.ok_or(FibreError::Internal)?;
+            let inverse = simplex_inverse(&self.points, &labels)?.ok_or(FibreError::Internal)?;
             let mut beyond: Vec<(Vec<usize>, bool)> = vec![(Vec::new(), false); simplex.len()];
             for (x, row) in rows.iter().enumerate() {
                 barycentric(&inverse, row, &mut lambda)?;

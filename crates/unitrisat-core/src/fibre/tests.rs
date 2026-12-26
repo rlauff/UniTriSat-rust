@@ -94,12 +94,130 @@ fn square_has_two() {
 #[test]
 fn refutes_without_unimodular_triangulation() {
     for symmetry in [Break::None, Break::Lex(10)] {
+        for order in [false, true] {
+            let options = Options {
+                symmetry,
+                order,
+                faces: order,
+                ..Options::default()
+            };
+            assert_eq!(run(&REEVE, 3, &options).0, Answer::None);
+        }
+    }
+}
+
+#[test]
+fn comparison_vectors() {
+    assert_eq!(
+        vector(([0, 3], [1, 2])),
+        [(0, 1), (1, -1), (2, -1), (3, 1)].to_vec()
+    );
+    assert_eq!(vector(([0, 2], [1, 1])), [(0, 1), (1, -2), (2, 1)].to_vec());
+}
+
+#[test]
+fn all_three_term_relations_are_listed() {
+    // A triangle of side 2, and a cube.
+    for (data, columns) in [(&[0, 0, 2, 0, 0, 2][..], 2), (&CUBE[..], 3)] {
+        let vertices = Matrix::new(columns, data.to_vec()).unwrap();
+        let facets = hull::facets(&vertices).unwrap();
+        let points = lattice::lattice_points(&vertices, &facets).unwrap();
         let options = Options {
-            symmetry,
+            order: true,
             ..Options::default()
         };
-        assert_eq!(run(&REEVE, 3, &options).0, Answer::None);
+        let mut session = Session::new(&points, &facets, &options).unwrap();
+        assert!(session.has_order());
+        let before = session.run.formula.variables;
+        session.run.quadratic_fibres().unwrap();
+        let mut relations = session.run.orders().unwrap();
+        let clauses = session.run.formula.clauses;
+        assert!(session.run.formula.variables > before);
+        assert!(
+            session
+                .run
+                .add_relations(&mut relations, &|| false)
+                .unwrap()
+        );
+        let count = session.stats().relations;
+        assert!(count > 0);
+        // Not all negative, not all positive.
+        assert_eq!(session.run.formula.clauses, clauses + 2 * count);
+        // Brute force over all triples of signed vectors with sum zero.
+        let mut expected = 0u64;
+        let vectors = &relations.vectors;
+        for (i, x) in vectors.iter().enumerate() {
+            for (j, y) in vectors.iter().enumerate().skip(i + 1) {
+                for z in vectors.iter().skip(j + 1) {
+                    for (s, t) in [(1, 1), (1, -1), (-1, 1), (-1, -1)] {
+                        let mut sum = vec![0; points.rows()];
+                        for (v, sign) in [(x, 1), (y, s), (z, t)] {
+                            for &(p, c) in v {
+                                sum[p] += sign * c;
+                            }
+                        }
+                        expected += u64::from(sum.iter().all(|&c| c == 0));
+                    }
+                }
+            }
+        }
+        assert_eq!(count, expected);
     }
+}
+
+#[test]
+fn order_variables_only_for_regular_goals() {
+    for regular in [false, true] {
+        let options = Options {
+            regular,
+            order: true,
+            faces: true,
+            all: true,
+            ..Options::default()
+        };
+        let (answer, stats, _) = run(&CUBE, 3, &options);
+        assert_eq!((answer, stats.found), (Answer::None, 64));
+        assert_eq!(stats.orders > 0, regular);
+        assert_eq!(stats.relations > 0, regular);
+        assert!(!stats.refuted_by_facet);
+    }
+}
+
+#[test]
+fn a_facet_without_triangulation_refutes() {
+    // The prism over a tetrahedron without one has two such facets, which a
+    // symmetry exchanges, and prisms over triangles.
+    let mut prism = Vec::new();
+    for h in [0, 1] {
+        for p in REEVE.chunks(3) {
+            prism.extend_from_slice(p);
+            prism.push(h);
+        }
+    }
+    let points = Matrix::new(4, prism).unwrap();
+    let facets = hull::facets(&points).unwrap();
+    let symmetries = group::symmetries(&points, 1000);
+    let mut faces = Faces::new(&points, &facets, &symmetries);
+    assert!(faces.waiting.len() < facets.len());
+    assert_eq!(faces.waiting.iter().filter(|f| f.len() == 4).count(), 1);
+    let stop = Arc::new(AtomicBool::new(false));
+    let options = Options::default();
+    let mut answers = [0; 2];
+    while !faces.is_empty() {
+        match faces.advance(&points, &options, &stop, None) {
+            Answer::Found(_) => answers[0] += 1,
+            Answer::None => answers[1] += 1,
+            Answer::Unknown => panic!("no answer without limits"),
+        }
+    }
+    assert!(answers[0] > 0);
+    assert_eq!(answers[1], 1);
+    let options = Options {
+        faces: true,
+        ..options
+    };
+    let (answer, _) = search(&points, &facets, &options, &stop, None).unwrap();
+    assert_eq!(answer, Answer::None);
 }
 
 #[test]
@@ -131,33 +249,44 @@ fn a_session_goes_on_after_interruptions() {
     let vertices = Matrix::new(3, CUBE.to_vec()).unwrap();
     let facets = hull::facets(&vertices).unwrap();
     let points = lattice::lattice_points(&vertices, &facets).unwrap();
-    let options = Options {
-        all: true,
-        ..Options::default()
-    };
-    let mut session = Session::new(&points, &facets, &options).unwrap();
-    // Stopped before and after the clauses of the start.
-    let stop = Arc::new(AtomicBool::new(true));
-    assert_eq!(session.advance(&stop, None).unwrap(), Answer::Unknown);
-    stop.store(false, Ordering::Relaxed);
-    let past = Some(Instant::now());
-    for _ in 0..3 {
-        assert_eq!(session.advance(&stop, past).unwrap(), Answer::Unknown);
-    }
-    // Interruptions at arbitrary places keep the count exact.
-    let mut slices = 0u64;
-    loop {
-        slices += 1;
-        let end = Instant::now() + std::time::Duration::from_micros(50 * slices);
-        match session.advance(&stop, Some(end)).unwrap() {
-            Answer::Unknown => {}
-            answer => {
-                assert_eq!(answer, Answer::None);
-                break;
+    for order in [false, true] {
+        let options = Options {
+            all: true,
+            order,
+            faces: order,
+            ..Options::default()
+        };
+        let (_, whole) = search(&points, &facets, &options, &Arc::default(), None).unwrap();
+        let mut session = Session::new(&points, &facets, &options).unwrap();
+        // Stopped before and between the clauses of the start: every call adds
+        // a few.
+        let stop = Arc::new(AtomicBool::new(true));
+        assert_eq!(session.advance(&stop, None).unwrap(), Answer::Unknown);
+        stop.store(false, Ordering::Relaxed);
+        let past = Some(Instant::now());
+        for _ in 0..3 {
+            assert_eq!(session.advance(&stop, past).unwrap(), Answer::Unknown);
+        }
+        assert!(session.run.stage != Stage::Done);
+        // Interruptions at arbitrary places keep the count exact.
+        let mut slices = 0u64;
+        loop {
+            slices += 1;
+            let end = Instant::now() + Duration::from_micros(50 * slices);
+            match session.advance(&stop, Some(end)).unwrap() {
+                Answer::Unknown => {}
+                answer => {
+                    assert_eq!(answer, Answer::None);
+                    break;
+                }
             }
         }
+        let stats = session.stats();
+        assert_eq!((stats.found, whole.found), (64, 64));
+        // No clause of the start is missing or doubled.
+        assert_eq!(stats.base_clauses, whole.base_clauses);
+        assert_eq!(stats.relations, whole.relations);
     }
-    assert_eq!(session.stats().found, 64);
 }
 
 #[test]
@@ -166,16 +295,19 @@ fn counts_exclude_flag_triangulations_that_are_not_regular() {
     // The counts of a serial enumeration with exact checks. Only height
     // conflicts tell the two apart.
     for (regular, count) in [(false, 6180), (true, 6178)] {
-        for symmetries in [1, 1000] {
+        for (symmetries, order) in [(1, false), (1000, false), (1, true), (1000, true)] {
             let options = Options {
                 regular,
                 symmetries,
                 all: true,
+                order,
+                faces: order,
                 ..Options::default()
             };
             let (answer, stats, _) = run(&[0, 0, 4, 0, 0, 4], 2, &options);
             assert_eq!((answer, stats.found), (Answer::None, count));
             assert_eq!(stats.conflicts > 0, regular);
+            assert_eq!(stats.relations > 0, regular && order);
         }
     }
 }

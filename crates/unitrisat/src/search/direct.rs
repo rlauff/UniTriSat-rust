@@ -9,9 +9,12 @@
 //!   milliseconds, but never shows that there is none. Two sessions with
 //!   different start heights alternate.
 //! - [`fibre`] is a SAT search over the edges, for small point sets. It is
-//!   complete: its [`fibre::Answer::None`] holds for all triangulations. One
-//!   solver without symmetry breaking, which is better at finding, alternates
-//!   with one that breaks the symmetries, which is better at refuting.
+//!   complete: its [`fibre::Answer::None`] holds for all triangulations.
+//!   Solvers with different clauses alternate: without symmetry breaking they
+//!   are better at finding, with it at refuting. If a quadratic triangulation
+//!   is asked for, the facets help to refute, and order variables help both on
+//!   most inputs that get this far, but on some they are far slower, so one
+//!   solver does without.
 //!
 //! All of them can be interrupted and go on, so no limit on their time is
 //! needed: after [`Direct::begin`] they alternate with the ladder in growing
@@ -44,8 +47,13 @@ const FIRST_RAYS: u64 = 2_000;
 /// points or more in dimension 5 or 6, as far as measured.
 const HEIGHTS_TIME: Duration = Duration::from_secs(1);
 
-/// Time of [`fibre`] before and after the longer attempt with [`heights`].
-const FIBRE_TIMES: [Duration; 2] = [Duration::from_millis(250), Duration::from_secs(30)];
+/// Time of [`fibre`] before and after the longer attempt with [`heights`]. All
+/// solvers have a turn before.
+const FIBRE_TIMES: [Duration; 2] = [Duration::from_millis(700), Duration::from_secs(30)];
+
+/// The same for a quadratic triangulation. The ladder, which needs far more
+/// memory, has not answered first on any measured input that gets this far.
+const QUADRATIC_TIMES: [Duration; 2] = [Duration::from_millis(700), Duration::from_secs(120)];
 
 /// The first turn of the ladder, with and without [`fibre`]. What [`fibre`]
 /// did not answer in its longer time is slow for all searches.
@@ -67,9 +75,23 @@ const FIBRE_POINTS: usize = 100;
 /// Edges on which [`fibre`] breaks symmetries.
 const BROKEN_EDGES: usize = 100;
 
-/// Turns of the solver without and with symmetry breaking. What [`heights`]
-/// did not find rarely exists, so most of the time is for the refutation.
-const TURNS: [Duration; 2] = [Duration::from_millis(50), Duration::from_millis(400)];
+/// Turns of the solvers for a flag triangulation: without and with symmetry
+/// breaking. What [`heights`] did not find rarely exists, so most
+/// of the time is for the refutation.
+const FLAG_TURNS: [Duration; 2] = [Duration::from_millis(50), Duration::from_millis(400)];
+
+/// Turns of the solvers for a quadratic triangulation: without order variables,
+/// with these, symmetry breaking and facets, and with order variables only.
+/// The first one is only for the rare inputs where these hurt a lot.
+const QUADRATIC_TURNS: [Duration; 3] = [
+    Duration::from_millis(50),
+    Duration::from_millis(200),
+    Duration::from_millis(200),
+];
+
+/// The turns grow with the time a solver has used, divided by this, as it
+/// starts again after an interruption.
+const TURN_SHARE: u32 = 4;
 
 /// What the searches of this module say about all targets.
 pub(super) enum Answer {
@@ -185,7 +207,11 @@ impl<'g> Direct<'g> {
             deadline: half,
             ..bounds
         };
-        let [first, second] = FIBRE_TIMES;
+        let [first, second] = if self.regular {
+            QUADRATIC_TIMES
+        } else {
+            FIBRE_TIMES
+        };
         self.heights(HEIGHTS_TIME, FIRST_RAYS, bounds)
             .or_else(|| self.fibre(first, bounds))
             .or_else(|| self.heights(HEIGHTS_TIME, u64::MAX, bounds))
@@ -259,11 +285,9 @@ impl<'g> Direct<'g> {
         let stop = Arc::new(AtomicBool::new(false));
         let _registration = bounds.cancel.map(|cancel| cancel.register(&stop));
         let (geometry, regular) = (self.geometry, self.regular);
-        let arms = self
-            .arms
-            .get_or_insert_with(|| Arms::new(geometry, regular));
+        let arms = self.arms.get_or_insert_with(|| Arms::new(regular));
         while !passed(limit) && !(bounds.interrupted)() {
-            match arms.turn(&stop, limit)? {
+            match arms.turn(geometry, &stop, limit)? {
                 fibre::Answer::Found(found) => {
                     let heights = found
                         .heights
@@ -303,60 +327,128 @@ fn certificate(
         .flatten()
 }
 
-/// The two solvers of [`fibre`].
+/// The solvers of [`fibre`].
 struct Arms<'g> {
-    /// Each with its time per turn; empty after errors.
-    sessions: Vec<(fibre::Session<'g>, Duration)>,
+    /// Those not dropped.
+    arms: Vec<Arm<'g>>,
+}
+
+struct Arm<'g> {
+    options: fibre::Options,
+    /// Time of the first turns.
+    time: Duration,
+    /// Time used.
+    used: Duration,
+    /// Made in the first turn.
+    session: Option<fibre::Session<'g>>,
 }
 
 impl<'g> Arms<'g> {
-    fn new(geometry: &'g Geometry, regular: bool) -> Self {
-        let symmetries = [fibre::Break::None, fibre::Break::Lex(BROKEN_EDGES)];
-        let mut sessions: Vec<(fibre::Session<'g>, Duration)> = Vec::new();
-        for (symmetry, time) in symmetries.into_iter().zip(TURNS) {
-            // Without symmetries both would be the same.
-            if sessions.iter().any(|(s, _)| s.stats().symmetries <= 1) {
-                break;
-            }
-            let options = fibre::Options {
-                regular,
-                symmetry,
-                ..fibre::Options::default()
-            };
-            let (points, facets) = (geometry.projected_points(), geometry.hull_facets());
-            if let Ok(session) = fibre::Session::new(points, facets, &options) {
-                sessions.push((session, time));
-            }
-        }
-        Self { sessions }
+    fn new(regular: bool) -> Self {
+        let plain = fibre::Options {
+            regular,
+            ..fibre::Options::default()
+        };
+        let ordered = fibre::Options {
+            order: true,
+            ..plain
+        };
+        let refuting = fibre::Options {
+            order: regular,
+            faces: regular,
+            symmetry: fibre::Break::Lex(BROKEN_EDGES),
+            ..plain
+        };
+        let arm = |(options, time)| Arm {
+            options,
+            time,
+            used: Duration::ZERO,
+            session: None,
+        };
+        let arms = if regular {
+            let options = [plain, refuting, ordered];
+            options.into_iter().zip(QUADRATIC_TURNS).map(arm).collect()
+        } else {
+            [plain, refuting]
+                .into_iter()
+                .zip(FLAG_TURNS)
+                .map(arm)
+                .collect()
+        };
+        Self { arms }
     }
 
     fn is_empty(&self) -> bool {
-        self.sessions.is_empty()
+        self.arms.is_empty()
     }
 
     /// One turn of every solver, not much beyond `limit`; `None` if none is
-    /// left. A solver that fails is dropped.
-    fn turn(&mut self, stop: &Arc<AtomicBool>, limit: Option<Instant>) -> Option<fibre::Answer> {
+    /// left. A solver that fails, or does the same as another, is dropped.
+    fn turn(
+        &mut self,
+        geometry: &'g Geometry,
+        stop: &Arc<AtomicBool>,
+        limit: Option<Instant>,
+    ) -> Option<fibre::Answer> {
         let mut answer = None;
-        self.sessions.retain_mut(|(session, time)| {
-            if matches!(answer, Some(fibre::Answer::Found(_) | fibre::Answer::None)) {
+        self.arms.retain_mut(|arm| {
+            if matches!(answer, Some(fibre::Answer::Found(_) | fibre::Answer::None))
+                || passed(limit)
+            {
+                answer.get_or_insert(fibre::Answer::Unknown);
                 return true;
             }
-            let end = Instant::now().checked_add(*time);
+            let start = Instant::now();
+            // All turns start with their shares and grow alike.
+            let turn = arm
+                .time
+                .max(arm.used.checked_div(TURN_SHARE).unwrap_or_default());
+            let end = start.checked_add(turn);
             let end = match (end, limit) {
                 (Some(end), Some(limit)) => Some(end.min(limit)),
                 (end, limit) => end.or(limit),
             };
-            match session.advance(stop, end) {
-                Ok(found) => {
+            let found = arm.advance(geometry, stop, end);
+            arm.used = arm.used.saturating_add(start.elapsed());
+            match found {
+                Some(found) => {
                     answer = Some(found);
                     true
                 }
-                Err(_) => false,
+                None => false,
             }
         });
         answer
+    }
+}
+
+impl<'g> Arm<'g> {
+    /// `None` if the solver is of no use.
+    fn advance(
+        &mut self,
+        geometry: &'g Geometry,
+        stop: &Arc<AtomicBool>,
+        end: Option<Instant>,
+    ) -> Option<fibre::Answer> {
+        if self.session.is_none() {
+            let (points, facets) = (geometry.projected_points(), geometry.hull_facets());
+            let session = fibre::Session::new(points, facets, &self.options).ok()?;
+            // The solver that breaks symmetries is always kept. If there are
+            // none, it does what the others do, except that for a quadratic
+            // triangulation the first one has no order variables. If these
+            // are too many, the one that only adds them equals the first one.
+            let same = session.stats().symmetries <= 1;
+            let useless = match (self.options.regular, self.options.order) {
+                (true, true) => same || !session.has_order(),
+                (true, false) => false,
+                (false, _) => same,
+            };
+            if useless && self.options.symmetry == fibre::Break::None {
+                return None;
+            }
+            self.session = Some(session);
+        }
+        self.session.as_mut()?.advance(stop, end).ok()
     }
 }
 

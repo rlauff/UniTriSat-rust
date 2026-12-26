@@ -79,29 +79,39 @@ fn applies_only_where_the_targets_are_the_same() {
 fn both_searches_agree_on_small_polytopes() {
     let triangle = Matrix::new(2, vec![0, 0, 2, 1, 1, 2]).unwrap();
     let reeve = Matrix::new(3, vec![0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 2]).unwrap();
+    let lopsided = Matrix::new(2, vec![0, 0, 3, 0, 1, 2, 0, 1]).unwrap();
     for (vertices, exists) in [
         (families::hypercube(3).unwrap(), true),
         (families::scaled_simplex(3, 2).unwrap(), true),
         (families::cross_polytope(3).unwrap(), true),
         (triangle, false),
         (reeve, false),
+        // Without symmetries.
+        (lopsided, true),
     ] {
         let geometry = geometry(&vertices);
         let stop = Arc::new(AtomicBool::new(false));
         for regular in [false, true] {
-            // Neither the first nor the second solver alone, nor both, err.
-            for skip in 0..3 {
-                let mut arms = Arms::new(&geometry, regular);
-                if skip < arms.sessions.len() && skip < 2 {
-                    arms.sessions.remove(skip);
+            // Neither one solver alone nor all together err.
+            for alone in [None, Some(0), Some(1), Some(2)] {
+                let mut arms = Arms::new(regular);
+                assert_eq!(arms.arms.len(), if regular { 3 } else { 2 });
+                if let Some(alone) = alone {
+                    arms.arms = arms.arms.into_iter().skip(alone).take(1).collect();
                 }
                 let answer = loop {
-                    match arms.turn(&stop, None).unwrap() {
-                        fibre::Answer::Unknown => {}
+                    match arms.turn(&geometry, &stop, None) {
+                        Some(fibre::Answer::Unknown) => {}
                         answer => break answer,
                     }
                 };
-                assert_eq!(matches!(answer, fibre::Answer::Found(_)), exists);
+                match answer {
+                    Some(answer) => {
+                        assert_eq!(matches!(answer, fibre::Answer::Found(_)), exists);
+                    }
+                    // It was dropped as useless, or there was none.
+                    None => assert!(alone.is_some_and(|alone| alone != 1)),
+                }
             }
             match Direct::new(&geometry, regular).begin(free(&|| false)) {
                 Answer::Found(found) => {
@@ -190,7 +200,7 @@ fn a_stop_interrupts_the_solvers() {
         // A fast machine may be done before.
         assert!(!matches!(answer, Answer::Found(_)));
     });
-    assert!(start.elapsed() < FIBRE_TIMES[1]);
+    assert!(start.elapsed() < QUADRATIC_TIMES[1]);
 }
 
 #[test]
@@ -235,9 +245,7 @@ fn turns_go_on_where_the_last_one_ended() {
     );
     assert!(direct.heights.iter().all(heights::Session::is_over));
     assert!(direct.ladder_time().is_some());
-    direct.arms = Some(Arms {
-        sessions: Vec::new(),
-    });
+    direct.arms = Some(Arms { arms: Vec::new() });
     assert_eq!(direct.ladder_time(), None);
 }
 

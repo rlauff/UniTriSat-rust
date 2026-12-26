@@ -383,12 +383,18 @@ without `--mode` starts with two searches that list no simplices:
   that there is none.
 - For up to 100 lattice points, a SAT search over the edges, with exactly one
   pair per sum of two points and one clique per sum of three, exact height
-  conflicts and symmetry breaking. The view through these sums is that of Corey
+  conflicts and symmetry breaking. For quadratic triangulations, further variables
+  say which of two pairs with equal sum has the smaller sum of heights, with a
+  clause for every three such comparisons that contradict each other. Several
+  solvers take turns: without symmetry breaking (better at finding), with it and
+  with the facets searched as well (better at showing that there is none), and
+  one without the comparisons, which make some inputs much harder. The view through these sums is that of Corey
   and Payne and of J. A. De Loera, L. Ferroni, A. H. Morales and J. Rambau
   (arXiv 2606.11014). Its "none" is complete for the requested type.
 
 They start with one second for the heights and, up to 100 points, 30 seconds for
-the SAT search, but at most half of `--timeout`. Then they alternate with the
+the SAT search (120 seconds for a quadratic triangulation), but at most half of
+`--timeout`. Then they alternate with the
 candidate sets of `--short-first`: these get turns of 2 seconds (30 seconds up to
 100 points), 4 times that, and so on; the heights get 4 times the last
 turn (up to 100 points, both searches together get the last turn once more). All
@@ -420,17 +426,38 @@ flagness). The largest loss of a median
 was 0.19 s in an earlier run of the same comparison.
 
 The Fano matroid polytope (28 points, dimension 6) has no quadratic
-triangulation (De Loera et al.): `--regular --flag` says so in 5.7–7.5 s over
+triangulation (De Loera et al.): `--regular --flag` says so in 3.4–5.5 s over
 three orders of vertices and coordinates; before, it had no answer after 300 s.
-A flag triangulation takes 0.1–1.7 s. Two 5-dimensional facets with 150 and 152
+A flag triangulation takes 0.1–2.2 s. Two 5-dimensional facets with 150 and 152
 points, each in three orders, have a quadratic triangulation after 0.3–9.6 s;
 with a fixed limit of one second for the heights, five of the six runs had no
 answer in 300 s. With `--flag-sat` the turns can also cost time there: 5.4
 instead of 0.7 s in the worst of four runs.
 
-Two 6-dimensional polytopes (`--flag`, `--flag-sat`, `--regular --flag`) and three
-matroid polytopes with 8 elements (`--regular --flag`; two of them run out of 14 GB)
+The table and the facets were measured before the comparison variables, the
+facets and the growing turns of the SAT solvers were added. The new build and the
+one before that change answer all 144 held-out runs each for `--regular --flag` and
+`--flag` (sums of medians 1.5 instead of 2.1 s, and 2.2 instead of 2.1 s; slowest
+run 1.9 s instead of 0.5 s for the former) and take the same time on the two
+facets. They differ on matroid polytopes with 8 or 9 elements, below in three
+orders each, with 6 GB of memory and a limit of 300 s:
+
+| `--regular --flag` | New | Without the change |
+| --- | --- | --- |
+| Four matroids that extend the Fano matroid by one or two elements: none | 5.5–10.2 s, 12 of 12 runs | 0 of 12 runs |
+| Six of rank 4 with 8 elements: found | 1.7–35.8 s, 18 of 18 runs | 4 of 18 runs, 0.8–77 s |
+| One more of these: found | 1.6, 7.7, 24.3 s | 1.7, 2.6, 81.2 s |
+| Another one: found | 27.6, 95.2 s, one run without answer | 0 of 3 runs |
+| AG(2,3) without a point: found | 31.6, 115.6 s, one run without answer | 0 of 3 runs |
+
+Runs without an answer ended when a candidate set needed more than the memory,
+after 41–160 s, so with more memory either build might answer more of them. For
+the first group a facet settles the question.
+
+Two 6-dimensional polytopes (`--flag`, `--flag-sat`, `--regular --flag`) and two
+other matroid polytopes with 8 elements (`--regular --flag`, out of memory with
+6 GB, and with 14 GB before the change)
 stay without an answer in 300 s, with the turns as without. On the
-facets, the 6-dimensional inputs and two of the matroid polytopes, `--timeout`
+facets, the 6-dimensional inputs and these matroid polytopes, `--timeout`
 5, 30 and 300 now ends the program at most 0.5, 0.5 and 1.2 s late; before, some
 runs went on for more than 100 s.

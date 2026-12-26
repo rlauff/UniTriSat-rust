@@ -41,7 +41,10 @@ git; binary `unitrisat`). This is a Rust port of the Julia package
   arXiv 2612.09770), whose results are certified exactly, and for up to 100
   lattice points a SAT search over the edges (fibres after Corey and Payne and
   after De Loera, Ferroni, Morales and Rambau, arXiv 2606.11014), which can
-  also show that there is no such triangulation. If they have no early answer,
+  also show that there is no such triangulation. For quadratic triangulations it
+  also uses variables for comparisons of heights (`fibre::Options::order`), and
+  a facet without a triangulation of the requested type settles the polytope
+  (`fibre::Options::faces`). If they have no early answer,
   they take growing turns with the search described above. They are not used with `--max-solutions` or
   `--max-regularity-tests`.
 - The final summary of a first-solution search for flag or quadratic

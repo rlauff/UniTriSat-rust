@@ -10,7 +10,7 @@ cargo +1.97.0 build --release -p unitrisat-cli --bin unitrisat-julia
 julia --project=bindings/julia -e 'using Pkg; Pkg.instantiate()'
 ```
 
-Use the bridge crate's `cuda` feature for GPU execution. The adapter finds the
+The adapter finds the
 local release binary, or a `unitrisat-julia` executable on PATH. Set
 `UNITRISAT_EXECUTABLE` to override that lookup. Importing the package never
 builds code or downloads a runtime.
@@ -29,11 +29,11 @@ A vector of integer matrices or an input filename can be used in place of one
 matrix. Optional `using Polyhedra` or `using Oscar` enables the matching
 polyhedron overloads; vertices must be integral and the polytope bounded.
 The historical `unimodular`, `regular`, `flag_triangulation`, `find_all`,
-`return_triangulations`, `solver` and `intersection_backend` options retain
-their roles. `parallel_split_solving` is `nothing` by default, which lets the
+`return_triangulations` and `solver` options retain their roles. `parallel_split_solving` is `nothing` by default, which lets the
 Rust library choose; `true` splits the search among the threads and `false`
-uses one solver. `incremental_solving=true` gives a warning and has no effect:
-that mode was removed.
+uses one solver. `incremental_solving=true` and `intersection_backend="gpu"`
+give a warning and have no effect: incremental solving and the GPU backend were
+removed.
 
 `return_triangulations="none"` retains aggregate counts and returns an empty
 per-polytope result vector. Like the old interface, `plot=true` displays the
@@ -74,8 +74,7 @@ UNITRISAT_ADAPTER_INTEGRATION=1 julia --project=bindings/julia -e 'using Pkg; Pk
 cargo +1.97.0 test -p unitrisat-cli
 ```
 
-Set `UNITRISAT_ADAPTER_GPU=1` to include the CUDA-requested geometry
-comparison with a CUDA-enabled binary and working runtime. Optional input and
+Optional input and
 rendering tests are separate scripts under `bindings/julia/test/`; the headless rendering test
 uses `PLOTLY_RENDERER=json` and additionally needs IPython/nbformat in Python.
 These last two dependencies are for headless verification, not ordinary browser

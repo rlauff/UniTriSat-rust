@@ -11,7 +11,7 @@ unitrisat points.txt --flag-carrier --regular --all --solver=cadical
 ```
 
 The option requires `--simplices=unimodular` and PicoSAT or CaDiCaL. Every
-solving mode, CPU/GPU intersections and parallel polytope jobs are supported. Kissat is rejected because rejecting a non-flag model requires
+solving mode and parallel polytope jobs are supported. Kissat is rejected because rejecting a non-flag model requires
 blocking it and solving again. `--flag-sat` remains a separate, complete flag
 encoding and may be combined with carrier constraints.
 

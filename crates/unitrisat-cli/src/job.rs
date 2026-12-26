@@ -9,8 +9,8 @@ use std::{
     ops::ControlFlow,
     time::Instant,
 };
-pub use unitrisat::{IntersectionBackend, Mode, Settings, SettingsError};
 use unitrisat::{Matrix, Outcome, Report, Retain, Search, Triangulation};
+pub use unitrisat::{Mode, Settings, SettingsError};
 
 /// The header line of a TSV result file.
 pub const TSV_HEADER: &str =

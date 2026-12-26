@@ -47,17 +47,6 @@
             @test result.total_number_of_flag_triangulations_found == 64
             @test result.total_number_of_quadratic_triangulations_found == (regular ? 64 : 0)
         end
-        if get(ENV, "UNITRISAT_ADAPTER_GPU", "0") == "1"
-            cube = reduce(vcat, [reshape([x, y, z], 1, 3) for x in 0:1 for y in 0:1 for z in 0:1])
-            cpu = triangulate(cube; solver="cadical",
-                find_all=true, return_triangulations="all", terminal_output="")
-            gpu = triangulate(cube; solver="cadical",
-                intersection_backend="gpu", find_all=true, return_triangulations="all", terminal_output="")
-            @test cpu.total_number_of_triangulations_found == gpu.total_number_of_triangulations_found == 72
-            canonical(result) = Set(Tuple(sort([Tuple(sort(Tuple.(eachrow(simplex)))) for simplex in triangulation]))
-                for triangulation in only(result.triangulation_results).solution_simplices)
-            @test canonical(cpu) == canonical(gpu)
-        end
         mktempdir() do directory
             path = joinpath(directory, "input with spaces.txt")
             open(path, "w") do io

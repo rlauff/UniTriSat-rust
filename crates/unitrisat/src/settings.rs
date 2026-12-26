@@ -89,21 +89,6 @@ pub enum Mode {
 }
 vocabulary!(Mode, "mode", [Auto => "auto", Serial => "serial", Split => "split", Compact => "compact"]);
 
-/// Where simplex intersections are computed. Both are exact.
-#[non_exhaustive]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum IntersectionBackend {
-    /// Exact CPU intersection.
-    #[default]
-    Cpu,
-    /// Exact CUDA intersection with the `cuda` feature. Falls back to the
-    /// exact CPU implementation when the feature is off, no usable device or
-    /// NVRTC is found, or the input is unsupported on the GPU; the result is
-    /// the same either way.
-    Gpu,
-}
-vocabulary!(IntersectionBackend, "intersection backend", [Cpu => "cpu", Gpu => "gpu"]);
-
 /// A string that names no value of a settings enum or of
 /// [`Outcome`](crate::Outcome).
 ///
@@ -286,9 +271,6 @@ pub struct Settings {
     pub mode: Mode,
     /// The SAT solver. Default: [`Solver::PicoSat`].
     pub solver: Solver,
-    /// Where simplex intersections are computed. Default:
-    /// [`IntersectionBackend::Cpu`].
-    pub intersection_backend: IntersectionBackend,
 }
 
 /// Incompatible settings, rejected by [`Settings::validate`] before any
@@ -423,8 +405,6 @@ impl Settings {
         with_mode(mode: Mode);
         /// Sets [`Settings::solver`].
         with_solver(solver: Solver);
-        /// Sets [`Settings::intersection_backend`].
-        with_intersection_backend(intersection_backend: IntersectionBackend);
     }
 
     /// The mode the search runs in: [`Self::mode`], or [`Mode::Compact`] for
@@ -605,7 +585,6 @@ mod tests {
         round_trips(Simplices::ALL, &["unimodular", "nondegenerate"]);
         round_trips(Solver::ALL, &["picosat", "cadical", "kissat"]);
         round_trips(Mode::ALL, &["auto", "serial", "split", "compact"]);
-        round_trips(IntersectionBackend::ALL, &["cpu", "gpu"]);
         round_trips(
             crate::Outcome::ALL,
             &["complete", "found", "capped", "timedout", "stopped"],
@@ -630,8 +609,7 @@ mod tests {
             .with_max_regularity_tests(cap)
             .with_timeout(timeout)
             .with_mode(Mode::Split)
-            .with_solver(Solver::Cadical)
-            .with_intersection_backend(IntersectionBackend::Gpu);
+            .with_solver(Solver::Cadical);
         let expected = Settings {
             goal: Goal::All,
             simplices: Simplices::Nondegenerate,
@@ -647,7 +625,6 @@ mod tests {
             timeout,
             mode: Mode::Split,
             solver: Solver::Cadical,
-            intersection_backend: IntersectionBackend::Gpu,
         };
         assert_eq!(settings, expected);
         assert_eq!(
@@ -667,7 +644,6 @@ mod tests {
                 timeout: None,
                 mode: Mode::Auto,
                 solver: Solver::PicoSat,
-                intersection_backend: IntersectionBackend::Cpu,
             }
         );
     }

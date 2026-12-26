@@ -42,20 +42,19 @@ run the five actual hardware tests explicitly:
 cargo +1.97.0 test --workspace --all-features --release --locked -- --ignored
 ```
 
-GPU tests assert real CUDA execution; CPU fallback cannot make them pass.
-See [GPU notes](GPU.md). Native race checks and
+Native race checks and
 positive controls are in `crates/unitrisat-{cdd,cadical}/tsan/`; read each
 runner before use. Sanitizer runtime support is required.
 
 Build the Julia bridge first, then run frontend integration:
 
 ```sh
-cargo +1.97.0 build --release -p unitrisat-cli --features cuda
-UNITRISAT_ADAPTER_INTEGRATION=1 UNITRISAT_ADAPTER_GPU=1 julia --project=bindings/julia -e 'using Pkg; Pkg.test()'
+cargo +1.97.0 build --release -p unitrisat-cli
+UNITRISAT_ADAPTER_INTEGRATION=1 julia --project=bindings/julia -e 'using Pkg; Pkg.test()'
 python3 -m unittest discover -s bindings/julia/python -p test_render.py
 ```
 
-Omit `UNITRISAT_ADAPTER_GPU=1` on CPU-only machines. Optional Julia input and
+Optional Julia input and
 plotting checks are in `bindings/julia/test/optional_inputs.jl` and `bindings/julia/test/plot_process.jl`;
 install their optional dependencies in a separate development environment.
 Headless plotting uses `PLOTLY_RENDERER=json` and additionally needs Python
@@ -75,7 +74,7 @@ full sample distributions. Historical fixture provenance paths identify archived
 origins; benchmark execution does not require the old migration output tree.
 
 Exact arithmetic, checked bounds, deterministic complete result sets and typed
-errors are core contracts. New mathematical/FFI/concurrency/GPU changes need
+errors are core contracts. New mathematical/FFI/concurrency changes need
 focused independent review and relevant tests. Vendored sources must retain
 hash/patch manifests and licenses. Do not discard tests or provenance as clutter.
 

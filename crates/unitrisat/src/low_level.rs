@@ -38,8 +38,6 @@ use crate::{Geometry, Matrix};
 pub use unitrisat_core::{
     cnf, enumerate, flag, hull, intersect, lattice, quadratic, regular, solve,
 };
-/// GPU simplex intersection with exact CPU fallback (`cuda` feature).
-pub use unitrisat_gpu as gpu;
 
 /// Borrowed stage inputs of a [`Geometry`], all in projected coordinates.
 #[derive(Clone, Copy, Debug)]

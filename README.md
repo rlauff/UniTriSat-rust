@@ -24,7 +24,7 @@ unitrisat --help
 ```
 
 `--locked` builds with the repository's `Cargo.lock`. Add `--bin unitrisat` to
-skip the Julia bridge binary, or `--features cuda` for the GPU build below.
+skip the Julia bridge binary.
 `cargo install` does not apply the repository's `rust-toolchain.toml`, so the
 active toolchain must be 1.97 or newer.
 
@@ -91,7 +91,6 @@ time remaining.
 | `--mode=auto\|serial\|split\|compact` | Default `auto`: `compact`, with small candidate sets first (`--short-first`) for the first triangulation, and split over the threads with `--all`. `compact` solves a formula linear in the number of simplices with one solver, `split` shares one polytope's search among all threads; `serial` uses the older formula with all intersecting pairs. |
 | `--solver=picosat\|cadical\|kissat` | Choose the SAT solver. |
 | `--parallel[=N]` | Process multiple polytopes concurrently; bare flag uses four workers. |
-| `--backend=cpu\|gpu` | Choose intersection computation; GPU requires the CUDA build below (alias `--intersection-backend`). |
 | `--simplices=nondegenerate` | Allow any full-dimensional simplex instead of only unimodular ones. |
 | `--max-solutions N`, `--timeout SECONDS` | Limit work per polytope; incomplete counts are lower bounds. |
 | `--max-regularity-tests N` | With `--regular --flag`: stop testing regularity on non-flag triangulations after N tests; the row is then `reglimit` if no regular triangulation was seen. |
@@ -168,17 +167,6 @@ to rerun them. Colour is used only on a terminal and not if `NO_COLOR` is set.
 | 2 | Usage error: unknown, invalid or conflicting options. |
 | 130 | Ctrl+C stopped the run and the results were saved. |
 
-## Optional GPU build
-
-```sh
-cargo build --release --locked -p unitrisat-cli --bin unitrisat --features cuda
-./target/release/unitrisat polytopes.txt --backend=gpu
-```
-
-GPU execution needs an NVIDIA driver and a loadable NVRTC runtime. When CUDA
-is unavailable or an input is unsupported, the search falls back to the exact
-CPU computation. See the [GPU notes](docs/GPU.md).
-
 ## Browser build
 
 `web/build-web.sh` compiles the command-line tool to WebAssembly (it downloads
@@ -186,7 +174,7 @@ a pinned Emscripten SDK, about 1.6 GB, on first use) and writes
 `unitrisat.wasm`, `unitrisat.js`, `worker.js` and `LICENSES.txt` to `web/dist`.
 A page starts `worker.js` as a web worker and exchanges the messages described
 in `web/CONTRACT.md`; the files are static. The browser version runs on one
-thread with at most 4 GB of memory, without Kissat, the GPU backend,
+thread with at most 4 GB of memory, without Kissat,
 `--parallel` and resuming.
 
 ## Rust library

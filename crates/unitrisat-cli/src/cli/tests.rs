@@ -28,7 +28,6 @@ const TRIANGLE: &str = "[[0,0],[1,0],[0,1]]\n";
 fn direct_help_lists_flags_and_no_commands_or_dataset_paths() {
     let help = Cli::command().render_long_help().to_string();
     for flag in [
-        "--backend",
         "--solver",
         "--mode",
         "--regular",
@@ -44,7 +43,6 @@ fn direct_help_lists_flags_and_no_commands_or_dataset_paths() {
         "--parallel",
         "--find-all",
         "--flag-triangulation",
-        "--intersection-backend",
     ] {
         assert!(help.contains(flag), "missing {flag}: {help}");
     }
@@ -168,8 +166,6 @@ fn direct_flags_work_before_or_after_filename_and_aliases_are_typed() {
         "--regular",
         "--find-all",
         "--flag-triangulation",
-        "--intersection-backend",
-        "gpu",
         "--solver",
         "cadical",
         "--mode",
@@ -178,7 +174,6 @@ fn direct_flags_work_before_or_after_filename_and_aliases_are_typed() {
     ])
     .unwrap();
     let s = first.search.settings(ModeArg::Serial, Solver::Picosat);
-    assert_eq!(s.intersection_backend, IntersectionBackend::Gpu);
     assert_eq!(s.mode, Mode::Split);
     assert_eq!(s.solver, unitrisat::Solver::Cadical);
     assert_eq!(s.goal, Goal::All);
@@ -188,8 +183,6 @@ fn direct_flags_work_before_or_after_filename_and_aliases_are_typed() {
         "--regular",
         "--all",
         "--flag",
-        "--backend",
-        "gpu",
         "--solver",
         "cadical",
         "--mode",
@@ -198,7 +191,7 @@ fn direct_flags_work_before_or_after_filename_and_aliases_are_typed() {
     .unwrap();
     assert_eq!(first.search, second.search);
     for args in [
-        &["input", "--backend", "x"][..],
+        &["input", "--mode", "x"][..],
         &["input", "--terminal-output", "all,running"],
         &["input", "--output-format", "json"],
         &["input", "--progress", "5"],
@@ -380,27 +373,23 @@ fn kissat_conflicts_fail_during_parsing_before_input_is_opened() {
 #[cfg(not(windows))]
 fn kissat_valid_options_and_default_solver_are_preserved() {
     for mode in ["serial", "split"] {
-        for device in ["cpu", "gpu"] {
-            let cli = parse(&[
-                "input",
-                "--solver",
-                "kissat",
-                "--mode",
-                mode,
-                "--backend",
-                device,
-                "--parallel=2",
-                "--timeout",
-                "1",
-                "--max-solutions",
-                "1",
-            ])
-            .unwrap();
-            assert_eq!(
-                cli.search.settings(ModeArg::Serial, Solver::Picosat).solver,
-                unitrisat::Solver::Kissat
-            );
-        }
+        let cli = parse(&[
+            "input",
+            "--solver",
+            "kissat",
+            "--mode",
+            mode,
+            "--parallel=2",
+            "--timeout",
+            "1",
+            "--max-solutions",
+            "1",
+        ])
+        .unwrap();
+        assert_eq!(
+            cli.search.settings(ModeArg::Serial, Solver::Picosat).solver,
+            unitrisat::Solver::Kissat
+        );
     }
     assert_eq!(
         parse(&["input"])
@@ -469,7 +458,6 @@ fn snapshot_inherits_settings_and_explicit_defaults_clear_saved_values() {
         "--break-symmetries",
         "--solver=cadical",
         "--mode=split",
-        "--backend=gpu",
         "--simplices=nondegenerate",
         "--max-solutions=9",
         "--max-regularity-tests=4",
@@ -507,7 +495,6 @@ fn snapshot_inherits_settings_and_explicit_defaults_clear_saved_values() {
         "--break-symmetries=false",
         "--solver=picosat",
         "--mode=auto",
-        "--intersection-backend=cpu",
         "--simplices=unimodular",
         "--max-solutions=0",
         "--max-regularity-tests=0",
@@ -1681,6 +1668,17 @@ fn removed_options_say_what_replaces_them() {
                 "--mode=incremental was removed\n  ",
                 "\n  hint: leave out --mode",
             ],
+        ),
+        (
+            &["--backend=gpu"],
+            [
+                "--backend was removed, and with it the GPU support\n  ",
+                "\n  hint: leave out --backend\n",
+            ],
+        ),
+        (
+            &["--intersection-backend", "cpu"],
+            ["--backend was removed", "\n  hint: leave out --backend\n"],
         ),
         (
             &["--mode", "incremental"],

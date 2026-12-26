@@ -222,7 +222,6 @@
 //!
 //! | Feature | Default | Effect |
 //! |---|---|---|
-//! | `cuda` | off | [`IntersectionBackend::Gpu`] computes simplex intersections with CUDA. The driver and NVRTC are loaded at run time, so building needs no CUDA toolkit. Without the feature, or when no usable device is found, the search falls back to the exact CPU path. |
 //! | `unstable` | off | Enables `low_level`, the pipeline stages behind [`Search`]. **No stability promise:** it may change in any release, including patch releases. |
 //!
 //! # Building
@@ -432,8 +431,7 @@ pub use search::{
     Candidate, Counts, Outcome, Progress, Report, Retain, Search, StageTimes, StopToken,
 };
 pub use settings::{
-    Goal, IntersectionBackend, KissatConflict, Mode, ParseValueError, Settings, SettingsError,
-    Simplices, Solver,
+    Goal, KissatConflict, Mode, ParseValueError, Settings, SettingsError, Simplices, Solver,
 };
 
 /// Searches the polytope with these vertices and retains every target found.

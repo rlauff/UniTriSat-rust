@@ -181,7 +181,6 @@ fn panicked_any<T>(result: &Result<T, Error>) -> bool {
 
 fn settings() -> Settings {
     Settings {
-        intersection_backend: IntersectionBackend::Cpu,
         simplices: Simplices::Unimodular,
         mode: Mode::Serial,
         solver: Solver::PicoSat,
@@ -438,39 +437,6 @@ fn panic_messages_are_kept() {
     assert_eq!(message(|| panic!("static text")), "static text");
     assert_eq!(message(|| panic!("formatted {}", 7)), "formatted 7");
     assert_eq!(message(|| std::panic::panic_any(7_u8)), "no message");
-}
-
-#[test]
-fn gpu_selection_matches_cpu_in_every_mode() {
-    let vertices = unitrisat_core::families::hypercube(3).unwrap();
-    for mode in [Mode::Serial, Mode::Split, Mode::Compact] {
-        for backend in [Solver::PicoSat, Solver::Cadical] {
-            let settings = Settings {
-                mode,
-                solver: backend,
-                goal: Goal::All,
-                regular: true,
-                flag: false,
-                ..settings()
-            };
-            let cpu = run(1, &vertices, &settings).unwrap();
-            let gpu = run(
-                1,
-                &vertices,
-                &Settings {
-                    intersection_backend: IntersectionBackend::Gpu,
-                    ..settings
-                },
-            )
-            .unwrap();
-            assert_eq!(gpu.status, cpu.status, "{mode:?} {backend:?}");
-            assert_eq!(
-                (gpu.triangulations, gpu.regular, gpu.flag, gpu.quadratic),
-                (cpu.triangulations, cpu.regular, cpu.flag, cpu.quadratic),
-                "{mode:?} {backend:?}"
-            );
-        }
-    }
 }
 
 #[test]
@@ -968,20 +934,17 @@ fn kissat_settings_reject_incompatible_searches_before_geometry() {
 
 #[test]
 #[cfg(not(windows))]
-fn kissat_first_search_settings_allow_split_devices_and_limits() {
+fn kissat_first_search_settings_allow_split_and_limits() {
     for mode in [Mode::Serial, Mode::Split] {
-        for intersection_backend in [IntersectionBackend::Cpu, IntersectionBackend::Gpu] {
-            Settings {
-                solver: Solver::Kissat,
-                mode,
-                intersection_backend,
-                max_solutions: NonZeroU64::new(1),
-                timeout: Some(Duration::from_secs(1)),
-                ..Settings::default()
-            }
-            .validate()
-            .unwrap();
+        Settings {
+            solver: Solver::Kissat,
+            mode,
+            max_solutions: NonZeroU64::new(1),
+            timeout: Some(Duration::from_secs(1)),
+            ..Settings::default()
         }
+        .validate()
+        .unwrap();
     }
     assert_eq!(Settings::default().solver, Solver::PicoSat);
 }
@@ -1066,33 +1029,29 @@ fn flag_sat_pipeline_preserves_geometry_counts_and_classifier_independence() {
         assert!(expected.row.flag < expected.row.triangulations);
         for mode in [Mode::Serial, Mode::Split, Mode::Compact] {
             for backend in [Solver::PicoSat, Solver::Cadical] {
-                for intersection_backend in [IntersectionBackend::Cpu, IntersectionBackend::Gpu] {
-                    for (regular, flag) in
-                        [(false, false), (false, true), (true, false), (true, true)]
-                    {
-                        let options = Settings {
-                            mode,
-                            solver: backend,
-                            intersection_backend,
-                            regular,
-                            flag,
-                            flag_sat: true,
-                            ..settings()
-                        };
-                        let actual = run_detailed(1, &vertices, &options, Keep::All).unwrap();
-                        assert_eq!(
-                            actual.triangulations, expected.triangulations,
-                            "{options:?}"
-                        );
-                        assert_eq!(actual.row.triangulations, expected.row.flag);
-                        assert_eq!(actual.row.flag, expected.row.flag);
-                        assert_eq!(
-                            actual.row.regular,
-                            if regular { expected.row.flag } else { 0 }
-                        );
-                        assert_eq!(actual.row.quadratic, actual.row.regular);
-                        assert_eq!(actual.outcome, Outcome::Complete);
-                    }
+                for (regular, flag) in [(false, false), (false, true), (true, false), (true, true)]
+                {
+                    let options = Settings {
+                        mode,
+                        solver: backend,
+                        regular,
+                        flag,
+                        flag_sat: true,
+                        ..settings()
+                    };
+                    let actual = run_detailed(1, &vertices, &options, Keep::All).unwrap();
+                    assert_eq!(
+                        actual.triangulations, expected.triangulations,
+                        "{options:?}"
+                    );
+                    assert_eq!(actual.row.triangulations, expected.row.flag);
+                    assert_eq!(actual.row.flag, expected.row.flag);
+                    assert_eq!(
+                        actual.row.regular,
+                        if regular { expected.row.flag } else { 0 }
+                    );
+                    assert_eq!(actual.row.quadratic, actual.row.regular);
+                    assert_eq!(actual.outcome, Outcome::Complete);
                 }
             }
         }
@@ -1209,7 +1168,7 @@ fn regular_learn_requires_regularity_and_keeps_kissat_restriction() {
 }
 
 #[test]
-fn regular_learn_job_modes_devices_and_progress_preserve_targets() {
+fn regular_learn_job_modes_and_progress_preserve_targets() {
     let vertices = Matrix::new(3, vec![0, 0, 0, 2, 0, 0, 0, 2, 0, 2, 2, 4]).unwrap();
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(2)
@@ -1225,53 +1184,49 @@ fn regular_learn_job_modes_devices_and_progress_preserve_targets() {
             };
             let expected = run_detailed(1, &vertices, &baseline, Keep::All).unwrap();
             for mode in [Mode::Serial, Mode::Split, Mode::Compact] {
-                for intersection_backend in [IntersectionBackend::Cpu, IntersectionBackend::Gpu] {
-                    let options = Settings {
-                        mode,
-                        intersection_backend,
-                        regular_learn: true,
-                        ..baseline
-                    };
-                    let actual = run_detailed(1, &vertices, &options, Keep::All).unwrap();
-                    assert_eq!(
-                        actual.triangulations, expected.triangulations,
-                        "{options:?}"
-                    );
-                    assert_eq!(actual.outcome, Outcome::Complete);
-                    assert!(actual.row.triangulations <= expected.row.triangulations);
-                    let mut last = None;
-                    let observed = run_with_progress(1, &vertices, &options, &mut |event| {
-                        if let Progress::Classification {
+                let options = Settings {
+                    mode,
+                    regular_learn: true,
+                    ..baseline
+                };
+                let actual = run_detailed(1, &vertices, &options, Keep::All).unwrap();
+                assert_eq!(
+                    actual.triangulations, expected.triangulations,
+                    "{options:?}"
+                );
+                assert_eq!(actual.outcome, Outcome::Complete);
+                assert!(actual.row.triangulations <= expected.row.triangulations);
+                let mut last = None;
+                let observed = run_with_progress(1, &vertices, &options, &mut |event| {
+                    if let Progress::Classification {
+                        triangulations,
+                        regular,
+                        non_regular,
+                        flag,
+                        non_flag,
+                        quadratic,
+                    } = event
+                    {
+                        last = Some((
                             triangulations,
                             regular,
                             non_regular,
                             flag,
                             non_flag,
                             quadratic,
-                        } = event
-                        {
-                            last = Some((
-                                triangulations,
-                                regular,
-                                non_regular,
-                                flag,
-                                non_flag,
-                                quadratic,
-                            ));
-                        }
-                    })
-                    .unwrap();
-                    let (seen, regular, non_regular, checked_flag, non_flag, quadratic) =
-                        last.unwrap();
-                    assert_eq!(seen, observed.triangulations);
-                    if !flag {
-                        assert_eq!(regular, observed.regular);
-                        assert_eq!(regular + non_regular, seen);
-                    } else {
-                        assert_eq!(checked_flag + non_flag, seen);
-                        assert_eq!(checked_flag, observed.flag);
-                        assert_eq!(quadratic, observed.quadratic);
+                        ));
                     }
+                })
+                .unwrap();
+                let (seen, regular, non_regular, checked_flag, non_flag, quadratic) = last.unwrap();
+                assert_eq!(seen, observed.triangulations);
+                if !flag {
+                    assert_eq!(regular, observed.regular);
+                    assert_eq!(regular + non_regular, seen);
+                } else {
+                    assert_eq!(checked_flag + non_flag, seen);
+                    assert_eq!(checked_flag, observed.flag);
+                    assert_eq!(quadratic, observed.quadratic);
                 }
             }
         }
@@ -1568,30 +1523,27 @@ fn symmetry_breaking_supports_solvers_devices_caps_and_progress() {
             continue;
         }
         for mode in [Mode::Serial, Mode::Split, Mode::Compact] {
-            for intersection_backend in [IntersectionBackend::Cpu, IntersectionBackend::Gpu] {
-                let options = Settings {
-                    mode,
-                    solver: backend,
-                    intersection_backend,
-                    flag_sat: true,
-                    break_symmetries: true,
-                    max_solutions: NonZeroU64::new(1),
-                    ..Settings::default()
-                };
-                let row = run_with_progress(1, &vertices, &options, &mut |_| {}).unwrap();
-                assert_eq!(row.flag, 1, "{options:?}");
-                let timed = run(
-                    1,
-                    &vertices,
-                    &Settings {
-                        timeout: Some(Duration::ZERO),
-                        ..options
-                    },
-                )
-                .unwrap();
-                assert_eq!(timed.status, Status::Capped);
-                assert_eq!(timed.triangulations, 0);
-            }
+            let options = Settings {
+                mode,
+                solver: backend,
+                flag_sat: true,
+                break_symmetries: true,
+                max_solutions: NonZeroU64::new(1),
+                ..Settings::default()
+            };
+            let row = run_with_progress(1, &vertices, &options, &mut |_| {}).unwrap();
+            assert_eq!(row.flag, 1, "{options:?}");
+            let timed = run(
+                1,
+                &vertices,
+                &Settings {
+                    timeout: Some(Duration::ZERO),
+                    ..options
+                },
+            )
+            .unwrap();
+            assert_eq!(timed.status, Status::Capped);
+            assert_eq!(timed.triangulations, 0);
         }
     }
 }
@@ -1756,7 +1708,7 @@ fn flag_carrier_rejects_higher_missing_cliques_and_skips_their_regularity_tests(
 }
 
 #[test]
-fn flag_carrier_regular_learning_symmetry_and_gpu_preserve_targets() {
+fn flag_carrier_regular_learning_and_symmetry_preserve_targets() {
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(2)
         .build()
@@ -1765,35 +1717,32 @@ fn flag_carrier_regular_learning_symmetry_and_gpu_preserve_targets() {
         let vertices = families::hypercube(2).unwrap();
         for mode in [Mode::Serial, Mode::Split, Mode::Compact] {
             for backend in [Solver::PicoSat, Solver::Cadical] {
-                for intersection_backend in [IntersectionBackend::Cpu, IntersectionBackend::Gpu] {
-                    for flag_sat in [false, true] {
-                        let options = Settings {
-                            mode,
-                            solver: backend,
-                            intersection_backend,
-                            flag_sat,
-                            flag_carrier: true,
-                            regular: true,
-                            regular_learn: true,
-                            break_symmetries: true,
-                            ..settings()
-                        };
-                        let all = run_detailed(1, &vertices, &options, Keep::All).unwrap();
-                        assert_eq!(counts_of(&all.row), (Status::Ok, 2, 2, 2, 2));
-                        let first = run_detailed(
-                            1,
-                            &vertices,
-                            &Settings {
-                                goal: Goal::First,
-                                ..options
-                            },
-                            Keep::All,
-                        )
-                        .unwrap();
-                        assert_eq!(first.outcome, Outcome::Found);
-                        assert_eq!(counts_of(&first.row), (Status::Ok, 1, 1, 1, 1));
-                        assert!(all.triangulations.contains(&first.triangulations[0]));
-                    }
+                for flag_sat in [false, true] {
+                    let options = Settings {
+                        mode,
+                        solver: backend,
+                        flag_sat,
+                        flag_carrier: true,
+                        regular: true,
+                        regular_learn: true,
+                        break_symmetries: true,
+                        ..settings()
+                    };
+                    let all = run_detailed(1, &vertices, &options, Keep::All).unwrap();
+                    assert_eq!(counts_of(&all.row), (Status::Ok, 2, 2, 2, 2));
+                    let first = run_detailed(
+                        1,
+                        &vertices,
+                        &Settings {
+                            goal: Goal::First,
+                            ..options
+                        },
+                        Keep::All,
+                    )
+                    .unwrap();
+                    assert_eq!(first.outcome, Outcome::Found);
+                    assert_eq!(counts_of(&first.row), (Status::Ok, 1, 1, 1, 1));
+                    assert!(all.triangulations.contains(&first.triangulations[0]));
                 }
             }
         }

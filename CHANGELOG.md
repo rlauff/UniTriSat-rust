@@ -9,7 +9,7 @@ The crates of this workspace are released together under one version.
 ## [0.1.0] - Unreleased
 
 First release on crates.io: `unitrisat` (library), its implementation crates
-`unitrisat-core`, `unitrisat-gpu`, `unitrisat-picosat`, `unitrisat-cadical`
+`unitrisat-core`, `unitrisat-picosat`, `unitrisat-cadical`
 and `unitrisat-cdd`, and the command-line tool `unitrisat-cli` (installed from
 git; binary `unitrisat`). This is a Rust port of the Julia package
 [UniTriSat](https://github.com/krhuang/UniTriSat).
@@ -89,9 +89,7 @@ git; binary `unitrisat`). This is a Rust port of the Julia package
   (`--break-symmetries`).
 - SAT solvers PicoSAT (default), CaDiCaL and Kissat (first-solution searches,
   not on Windows); serial, split and compact solving modes.
-- Exact bounded-integer intersection kernels (`i64`, widening to `i128`), and
-  an optional CUDA backend (`--features cuda`, `--backend=gpu`) with automatic
-  exact CPU fallback.
+- Exact bounded-integer intersection kernels (`i64`, widening to `i128`).
 - Command-line tool for text files of polytopes: parallel processing of
   several polytopes (`--parallel`), per-polytope limits (`--max-solutions`,
   `--timeout`, `--max-regularity-tests`) reported as lower bounds, live
@@ -104,14 +102,14 @@ git; binary `unitrisat`). This is a Rust port of the Julia package
 - Error messages that name the file or option at fault, with the place, the
   expected format or a next step on indented lines, and warnings for a file
   without polytopes, a checkpoint that could not be written or would replace a
-  file, options without effect (`--backend=gpu` without GPU support,
-  `--max-regularity-tests` with `--flag-carrier`), and, after the run, the list
+  file, options without effect
+  (`--max-regularity-tests` with `--flag-carrier`), and, after the run, the list
   of polytopes that failed or timed out. `NO_COLOR` is respected.
 - A build for browsers: `web/build-web.sh` compiles the command-line tool to
   WebAssembly with a pinned Emscripten and writes `unitrisat.wasm`,
   `unitrisat.js` and `worker.js`, which run it in a web worker from static
-  files (`web/CONTRACT.md`). One thread, at most 4 GB, without Kissat, the
-  GPU backend, `--parallel` and resuming. Where no thread can be started, the
+  files (`web/CONTRACT.md`). One thread, at most 4 GB, without Kissat,
+  `--parallel` and resuming. Where no thread can be started, the
   pair search and the progress observer run on the caller.
 - Rust library `unitrisat` with a stable search API:
   - `Search` runs one search, from vertices (`Search::new`) or on a
@@ -134,7 +132,7 @@ git; binary `unitrisat`). This is a Rust port of the Julia package
     intersection computation and while solving. `Search::progress` receives
     `Progress` events and live counts.
   - `Settings` with `with_*` setters and vocabulary enums (`Goal`,
-    `Simplices`, `Solver`, `Mode`, `IntersectionBackend`, and `Outcome`) that
+    `Simplices`, `Solver`, `Mode` and `Outcome`) that
     parse from and print as stable lowercase names; `Settings::validate`
     rejects incompatible options before any computation, naming a Kissat
     conflict with `KissatConflict`.
@@ -160,6 +158,11 @@ The git tag `pairwise-formula` has the last version with the removed parts.
   checkpoints with that mode resume in compact mode, and
   `incremental_solving=true` in Julia warns and has no effect. Julia's
   `parallel_split_solving` is now `nothing` by default (the library chooses).
+- The GPU backend is gone: the crate `unitrisat-gpu`, the feature `cuda`,
+  `IntersectionBackend`, `Settings::intersection_backend`, `low_level::gpu` and
+  `--backend`. It computed the intersecting pairs, which the compact formula
+  does not need. The tool says so, checkpoints ignore a saved backend, and
+  `intersection_backend="gpu"` in Julia warns and has no effect.
 - The `job` module and `Detailed`/`JobError` are gone. Use `Search` and its
   `Report`, or `triangulate`, which now returns a `Report`; errors are
   `unitrisat::Error`. Resumable batch jobs moved into the command-line tool.
@@ -170,8 +173,8 @@ The git tag `pairwise-formula` has the last version with the removed parts.
   literal.
 - The settings enums are defined in `unitrisat`: `Backend` is now `Solver`
   (field `solver`), `Restriction` is now `Simplices` (field `simplices`),
-  `Goal` replaces `enumerate::Goal`, and `Mode` and `IntersectionBackend`
-  moved from `job` to the crate root.
+  `Goal` replaces `enumerate::Goal`, and `Mode` moved from
+  `job` to the crate root.
 - `unitrisat` no longer re-exports all of `unitrisat-core`. The stable
   surface is the explicit list of items at the crate root plus the listed
   items of `families` and `input`; the stages are in `low_level` (`unstable`

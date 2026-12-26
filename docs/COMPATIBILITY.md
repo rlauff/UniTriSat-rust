@@ -10,9 +10,7 @@ arbitrary precision. The former Julia CPU kernel likewise used bounded `Int64`.
 The five performance comparison inputs fit Rust's `i64` lane; their slowdowns
 are not an arbitrary-precision overhead.
 
-CPU intersections support dimensions 2–10; `--mode=compact` computes none and also takes dimension 1. GPU intersections use bounded exact
-`i32`/`i64` arithmetic in dimensions 2–7. Unsupported precision/dimensions or CUDA
-failures select the exact CPU path. GMP-backed arbitrary-size integers/rationals
+CPU intersections support dimensions 2–10; `--mode=compact` computes none and also takes dimension 1. GMP-backed arbitrary-size integers/rationals
 are used where required in the lattice, determinant fallback and regularity
 pipeline; that does not make every stage accept arbitrarily large inputs.
 Touching simplices count as separated: only overlapping interiors intersect.
@@ -69,7 +67,7 @@ subset, regardless of filename or directory structure.
 
 Kissat 4.0.4 is available through the existing `rustsat-kissat` binding for
 first-solution searches without classification filters. Serial and split modes
-are supported, as are independent parallel jobs and CPU/GPU intersections.
+are supported, as are independent parallel jobs.
 The static `--flag-sat` encoding is compatible with Kissat first-solution searches.
 Full enumeration, regularity filtering and `--flag` or
 `--flag-carrier` postfiltering
@@ -110,7 +108,7 @@ Only display copies use floating point; returned geometry stays exact. See
 
 ## Platforms
 
-Linux CPU and NVIDIA CUDA paths were executed. Windows/macOS hardware validation
+Linux was tested. Windows/macOS hardware validation
 remains deferred. The optional floating-point regularity optimization was not
 part of the completed exact migration.
 
@@ -130,7 +128,7 @@ part of the completed exact migration.
 | `solver="picosat"` | PicoSAT/CaDiCaL selection, plus Kissat for compatible first-solution searches. Kissat rejects incompatible options. |
 | `parallel_split_solving=true` | Now `nothing` by default: the Rust library chooses. `true` splits, `false` uses one solver. |
 | `incremental_solving=false` | Removed mode: `true` warns and has no effect. |
-| `intersection_backend="cpu"` | Existing CPU/GPU selector and documented exact fallback. |
+| `intersection_backend="cpu"` | The GPU backend is removed: `"gpu"` warns and has no effect. |
 | `flag_SAT=false` | True selects `Settings.flag_sat` (SAT flag clauses) in addition to the flag check, matching the original package; true without `flag_triangulation=true` is rejected, as there. Sent as the optional bridge field `flag_sat`. |
 | `validate=false` | This is already an unused configuration field in the old public implementation; accepting it does not promise an extra validator. |
 | `check_full_dimensionality=false` | Rust always performs exact projection; this accepted migration difference is documented in the adapter. |

@@ -1,7 +1,7 @@
 //! Human-readable run output, updated only at coarse computation boundaries.
 
 use crate::cli::{Tally, hms};
-use crate::job::{IntersectionBackend, Mode, Progress, Row, Settings, StageTimes, Status};
+use crate::job::{Mode, Progress, Row, Settings, StageTimes, Status};
 use std::{
     fmt::Write as _,
     io::{self, Write},
@@ -220,11 +220,6 @@ impl Reporter {
             Solver::Kissat => "kissat",
             _ => s.solver.as_str(),
         };
-        let backend = match s.intersection_backend {
-            IntersectionBackend::Cpu => "cpu",
-            IntersectionBackend::Gpu => "gpu (automatic CPU fallback)",
-            _ => s.intersection_backend.as_str(),
-        };
         let mut text = String::new();
         for (label, value) in [
             (
@@ -258,7 +253,6 @@ impl Reporter {
                 "Small candidate sets first:",
                 s.effective_short_first().to_string(),
             ),
-            ("Intersection backend selected:", backend.into()),
             ("Number of polytopes found:", self.total.to_string()),
             (
                 "Restricting to unimodular simplices:",

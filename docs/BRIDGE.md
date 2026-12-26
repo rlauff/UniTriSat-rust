@@ -41,7 +41,7 @@ with no results; individual matrices must be nonempty and rectangular.
 `flag_sat` is an optional boolean, default `false`: `true` adds the SAT flag
 encoding of `--flag-sat` and requires `"flag": true`. Adapters send it only when
 true, so requests without `flag_sat` stay valid for older bridge executables.
-`backend` is `cpu|gpu`, `solver` is `picosat|cadical|kissat` (Kissat only for
+`backend` (from older adapters) is ignored, `solver` is `picosat|cadical|kissat` (Kissat only for
 first-target searches without `regular` or `flag`), `mode` is
 `auto|serial|split|compact` (`incremental`, from older adapters, means
 `compact`), and `keep` is `none|first|all`. `keep` retains target
@@ -81,6 +81,5 @@ first-target outcomes. The adapter warns for lower-bound results because the
 original public result layout has no status field. It must not report a
 truncated zero as a proved absence.
 
-There is no numerical Julia fallback. GPU availability uses Rust's already
-reviewed exact CPU fallback. The original result field layout is preserved, but
+There is no numerical Julia fallback. The original result field layout is preserved, but
 this wire protocol is an internal adapter boundary, not the CLI TSV format.

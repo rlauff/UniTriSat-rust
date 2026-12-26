@@ -28,7 +28,6 @@ workspace = true
 
 [features]
 default = []
-cuda = ["unitrisat/cuda"]
 
 [dependencies]
 tempfile = "=3.25.0"

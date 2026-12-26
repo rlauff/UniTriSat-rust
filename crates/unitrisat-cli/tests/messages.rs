@@ -396,12 +396,6 @@ fn warnings_are_printed_once_per_run() {
         &run(&["--flag", "--flag-sat"]),
         &["--flag is redundant with --flag-sat\n  "],
     );
-    if !cfg!(feature = "cuda") {
-        contains(
-            &run(&["--backend=gpu"]),
-            &["built without GPU support\n  ", "\n  hint: "],
-        );
-    }
 }
 
 #[test]

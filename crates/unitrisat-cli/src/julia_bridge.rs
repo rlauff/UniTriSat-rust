@@ -2,7 +2,7 @@
 //! Mathematical work is delegated to [`job::run_detailed`].
 
 use crate::{
-    job::{self, IntersectionBackend, Mode, Settings},
+    job::{self, Mode, Settings},
     message,
 };
 use serde::{Deserialize, Serialize};
@@ -91,13 +91,6 @@ enum Input {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Device {
-    Cpu,
-    Gpu,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
 enum Retention {
     None,
     First,
@@ -126,7 +119,9 @@ enum SearchMode {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RequestSettings {
-    backend: Device,
+    /// Older adapters say where to compute intersections, which are gone.
+    #[serde(default, rename = "backend")]
+    _backend: serde::de::IgnoredAny,
     unimodular: bool,
     regular: bool,
     flag: bool,
@@ -188,10 +183,6 @@ impl RequestSettings {
         }
         Ok((
             Settings::default()
-                .with_intersection_backend(match self.backend {
-                    Device::Cpu => IntersectionBackend::Cpu,
-                    Device::Gpu => IntersectionBackend::Gpu,
-                })
                 .with_simplices(if self.unimodular {
                     Simplices::Unimodular
                 } else {

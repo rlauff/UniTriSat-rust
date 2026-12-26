@@ -74,7 +74,9 @@ pub enum ResumeError {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SavedSettings {
-    backend: String,
+    /// Where versions with a GPU backend computed intersections.
+    #[serde(default, skip_serializing, deserialize_with = "ignored")]
+    backend: (),
     simplices: String,
     mode: String,
     solver: String,
@@ -96,10 +98,14 @@ struct SavedSettings {
     timeout: Option<Duration>,
 }
 
+fn ignored<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<(), D::Error> {
+    serde::de::IgnoredAny::deserialize(deserializer).map(|_| ())
+}
+
 impl From<Settings> for SavedSettings {
     fn from(s: Settings) -> Self {
         Self {
-            backend: s.intersection_backend.as_str().into(),
+            backend: (),
             simplices: s.simplices.as_str().into(),
             mode: s.mode.as_str().into(),
             solver: s.solver.as_str().into(),
@@ -122,7 +128,6 @@ impl SavedSettings {
     fn decode(&self) -> Result<Settings, ResumeError> {
         let invalid = || ResumeError::Invalid("it has unknown search options".into());
         let settings = Settings::default()
-            .with_intersection_backend(self.backend.parse().map_err(|_| invalid())?)
             .with_simplices(self.simplices.parse().map_err(|_| invalid())?)
             .with_mode(match self.mode.as_str() {
                 // Of versions that had it; one solver, as in compact mode.
@@ -851,16 +856,6 @@ impl Session {
                 warnings.push("unfinished polytopes start again from the beginning\nthe time already spent on them is added to their seconds".into());
             }
         }
-        if settings.intersection_backend == crate::job::IntersectionBackend::Gpu {
-            if !cfg!(feature = "cuda") {
-                warnings.push("--backend=gpu has no effect: this unitrisat was built without GPU support\nthe intersections are computed on the CPU, with the same results\nhint: build it with --features cuda".into());
-            } else if settings.effective_mode() == Mode::Compact {
-                warnings.push(
-                    "--backend=gpu has no effect in compact mode, which computes no intersections"
-                        .into(),
-                );
-            }
-        }
         if settings.flag_carrier && settings.max_regularity_tests.is_some() {
             warnings.push("--max-regularity-tests has no effect with --flag-carrier\nit limits the tests of non-flag triangulations, and --flag-carrier makes none".into());
         }
@@ -1103,7 +1098,7 @@ impl Session {
         Ok(self.state()?.started_unix)
     }
     /// Whether a retained result was computed for the current request. Execution
-    /// backend, solver and mode changes do not change the requested result.
+    /// solver and mode changes do not change the requested result.
     pub(crate) fn result_matches_request(&self, index: u64) -> Result<bool, ResumeError> {
         let state = self.state()?;
         let saved = state

@@ -61,8 +61,6 @@ link another copy of them (for example through `rustsat-cadical`).
 
 Optional features:
 
-- `cuda`: GPU intersections, with an exact CPU fallback. The CUDA libraries
-  are loaded at run time, so the build needs no toolkit.
 - `unstable`: the low-level pipeline stages. They have no stability promise.
 
 ## Command-line tool

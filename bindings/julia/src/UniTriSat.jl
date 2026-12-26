@@ -74,6 +74,9 @@ function _triangulate(input;
         @warn "Unknown return_triangulations; falling back to first" return_triangulations
         return_triangulations = "first"
     end
+    if intersection_backend == "gpu"
+        @warn "intersection_backend=\"gpu\" has no effect: the GPU backend was removed, and the search no longer computes intersections"
+    end
     if incremental_solving
         @warn "incremental_solving has no effect: this mode was removed, and the default search replaces it"
     end
@@ -81,7 +84,7 @@ function _triangulate(input;
     # the complete formula can be asked for.
     mode = isnothing(parallel_split_solving) ? "auto" : parallel_split_solving ? "split" : "compact"
     settings = (
-        backend=intersection_backend, unimodular=unimodular, regular=regular,
+        unimodular=unimodular, regular=regular,
         flag=flag_triangulation, find_all=find_all, keep=return_triangulations, solver=solver, mode=mode,
         max_solutions=_environment_limit("UNITRISAT_MAX_SOLUTIONS"),
         max_regularity_tests=_environment_limit("UNITRISAT_MAX_REGULARITY_TESTS"))

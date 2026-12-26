@@ -18,7 +18,7 @@ The optimization preserves whether the requested triangulation exists:
 | Flag triangulation, including `--flag-sat` | The induced simplicial complex is isomorphic, preserving minimal nonfaces. |
 | Quadratic triangulation | Both regularity and flagness are preserved. |
 
-CPU and GPU intersection backends use the same verified symmetries. Every
+Every
 solving mode, parallel polytope jobs, and every otherwise
 supported SAT solver combination retain the same existence guarantees.
 Existing solver restrictions still apply; symmetry breaking does not enable

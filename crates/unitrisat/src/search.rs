@@ -3,7 +3,7 @@
 use crate::{
     error::{Error, Inner},
     geometry::{Geometry, Heights, Triangulation},
-    settings::{Goal, IntersectionBackend, Mode, Settings, SettingsError},
+    settings::{Goal, Mode, Settings, SettingsError},
 };
 use std::{
     borrow::Cow,
@@ -574,9 +574,8 @@ impl<'a> Candidate<'a> {
 /// projection, hull and lattice points, sorting the faces of the simplices,
 /// verifying a triangulation that was built directly, detecting symmetries
 /// ([`Settings::break_symmetries`]), adding the flag or carrier constraints
-/// ([`Settings::flag_sat`], [`Settings::flag_carrier`]), computing the
-/// central simplices, or computing all pairs on
-/// the GPU ([`IntersectionBackend::Gpu`]). A search that ends before solving
+/// ([`Settings::flag_sat`], [`Settings::flag_carrier`]), or computing the
+/// central simplices. A search that ends before solving
 /// has zero counts, and still returns its geometry when asked to keep it, but
 /// without any simplices if it ended while listing them
 /// ([`Geometry::has_all_simplices`] is then `false`).
@@ -1571,15 +1570,12 @@ impl<'g> Formula<'g> {
             }))
         };
         let pairs = || -> Result<Option<Vec<(u32, u32)>>, IntersectError> {
-            let (points, columns) = (points.values(), points.columns());
-            match settings.intersection_backend {
-                IntersectionBackend::Cpu => {
-                    intersect::intersecting_pairs_until(points, columns, labels, interrupted)
-                }
-                IntersectionBackend::Gpu => {
-                    unitrisat_gpu::intersecting_pairs(points, columns, labels).map(Some)
-                }
-            }
+            intersect::intersecting_pairs_until(
+                points.values(),
+                points.columns(),
+                labels,
+                interrupted,
+            )
         };
         // The full formula of serial and split mode, or `None`.
         let full = || -> Result<Option<Cnf>, Inner> {

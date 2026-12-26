@@ -8,7 +8,7 @@ defaulting to false and requiring `regular`.
 
 This is a SAT-plus-exact-LP method, not Boolean encoding of height arithmetic.
 It works with PicoSAT and CaDiCaL in every solving mode, with
-CPU or GPU intersection generation and independent polytope workers. Kissat
+independent polytope workers. Kissat
 remains incompatible with regularity filtering because it cannot accept the
 additional clauses after a solve.
 

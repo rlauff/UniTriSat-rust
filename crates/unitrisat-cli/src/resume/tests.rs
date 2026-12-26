@@ -1,5 +1,5 @@
 use super::*;
-use unitrisat::{IntersectionBackend, Mode};
+use unitrisat::Mode;
 
 const INPUT: &str = "[[0,0],[1,0],[0,1]]\n[[0,0],[1,0],[1,1],[0,1]]\n";
 
@@ -29,7 +29,6 @@ fn completed_rows_restored_interrupted_job_restarts() {
     let settings = Settings::default()
         .with_mode(Mode::Split)
         .with_solver(unitrisat::Solver::Cadical)
-        .with_intersection_backend(IntersectionBackend::Gpu)
         .with_simplices(unitrisat::Simplices::Nondegenerate)
         .with_goal(Goal::All)
         .with_regular(true)
@@ -629,7 +628,6 @@ fn kissat_checkpoint_versions_round_trip_and_reject_invalid_saved_settings() {
     let settings = Settings::default()
         .with_solver(unitrisat::Solver::Kissat)
         .with_mode(Mode::Split)
-        .with_intersection_backend(IntersectionBackend::Gpu)
         .with_timeout(Some(Duration::from_secs(3)));
     let session = Session::open(Some(&input), None, Some(&checkpoint), Some(settings)).unwrap();
     session.save().unwrap();
@@ -964,7 +962,7 @@ fn snapshots_written_with_carrier_and_symmetry_fields_load() {
     let mut value: serde_json::Value =
         serde_json::from_slice(&fs::read(&checkpoint).unwrap()).unwrap();
     let saved = serde_json::json!({
-        "backend": "cpu",
+        "backend": "gpu",
         "simplices": "unimodular",
         "mode": "incremental",
         "solver": "picosat",
@@ -995,7 +993,8 @@ fn snapshots_written_with_carrier_and_symmetry_fields_load() {
     let restored = Session::open(None, Some(&checkpoint), None, None).unwrap();
     assert_eq!(
         restored.settings(),
-        // The former incremental mode resumes in compact mode.
+        // The former GPU backend is ignored, and the former
+        // incremental mode resumes in compact mode.
         Settings::default()
             .with_mode(Mode::Compact)
             .with_regular(true)
@@ -1013,11 +1012,6 @@ fn saved_settings_round_trip_every_field_and_value() {
     variants.extend(Simplices::ALL.iter().map(|&v| base.with_simplices(v)));
     variants.extend(Mode::ALL.iter().map(|&v| base.with_mode(v)));
     variants.extend(Solver::ALL.iter().map(|&v| base.with_solver(v)));
-    variants.extend(
-        IntersectionBackend::ALL
-            .iter()
-            .map(|&v| base.with_intersection_backend(v)),
-    );
     variants.extend([
         base.with_regular(true),
         base.with_flag(true),
@@ -1043,16 +1037,14 @@ fn saved_settings_round_trip_every_field_and_value() {
         Settings::default()
             .with_simplices(Simplices::Nondegenerate)
             .with_mode(Mode::Split)
-            .with_solver(Solver::Cadical)
-            .with_intersection_backend(IntersectionBackend::Gpu),
+            .with_solver(Solver::Cadical),
     );
     assert_eq!(
         (
-            saved.backend.as_str(),
             saved.simplices.as_str(),
             saved.mode.as_str(),
             saved.solver.as_str()
         ),
-        ("gpu", "nondegenerate", "split", "cadical")
+        ("nondegenerate", "split", "cadical")
     );
 }

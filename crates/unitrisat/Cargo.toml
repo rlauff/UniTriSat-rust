@@ -22,7 +22,6 @@ workspace = true
 
 [features]
 default = []
-cuda = ["unitrisat-gpu/cuda"]
 # Opt-in access to the low-level pipeline stages (`unitrisat::low_level`).
 # No semver promise: it may change in any release.
 unstable = []
@@ -32,5 +31,4 @@ rayon = { workspace = true }
 send_wrapper = { workspace = true }
 rug = { workspace = true, features = ["integer", "rational"] }
 unitrisat-core = { workspace = true }
-unitrisat-gpu = { workspace = true }
 thiserror = { workspace = true }

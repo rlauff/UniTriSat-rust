@@ -1,7 +1,7 @@
 //! Direct file-based triangulation searches with human or TSV output.
 
 use crate::display::{Reporter, TerminalOutput};
-use crate::job::{self, IntersectionBackend, Mode, Row, Settings, Status, TSV_HEADER, Target};
+use crate::job::{self, Mode, Row, Settings, Status, TSV_HEADER, Target};
 use crate::message::{self, Diagnostics, Level};
 use crate::resume::{ResumeError, RuntimeOptions, Session};
 use crate::triangulations::{Collector, Printer};
@@ -152,7 +152,6 @@ impl Cli {
                 }
             };
         }
-        override_field!("intersection_backend", intersection_backend);
         override_field!("simplices", simplices);
         override_field!("mode", mode);
         override_field!("solver", solver);
@@ -225,25 +224,6 @@ impl From<ModeArg> for Mode {
     }
 }
 
-/// Where simplex intersections are computed. The variant docs are the
-/// `--backend` help texts.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, ValueEnum)]
-pub enum IntersectionArg {
-    /// Exact CPU intersection.
-    Cpu,
-    /// Exact CUDA intersection, with automatic CPU fallback when unavailable.
-    Gpu,
-}
-
-impl From<IntersectionArg> for IntersectionBackend {
-    fn from(backend: IntersectionArg) -> Self {
-        match backend {
-            IntersectionArg::Cpu => Self::Cpu,
-            IntersectionArg::Gpu => Self::Gpu,
-        }
-    }
-}
-
 /// The SAT solver.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum Solver {
@@ -268,9 +248,6 @@ pub enum Simplices {
 #[derive(Clone, Debug, PartialEq, Eq, Args)]
 #[group(id = "search_options", multiple = true)]
 pub struct SearchArgs {
-    /// Intersection backend; gpu falls back to CPU when CUDA is unavailable.
-    #[arg(long = "backend", visible_alias = "intersection-backend", value_enum, default_value_t = IntersectionArg::Cpu)]
-    pub intersection_backend: IntersectionArg,
     /// Enumerate every triangulation instead of stopping at the first one of
     /// the requested type.
     #[arg(long, visible_alias = "find-all", action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true", default_value_t = false, require_equals = true)]
@@ -334,7 +311,6 @@ impl SearchArgs {
     /// none was given.
     pub fn settings(&self, mode: ModeArg, solver: Solver) -> Settings {
         Settings::default()
-            .with_intersection_backend(self.intersection_backend.into())
             .with_simplices(match self.simplices {
                 Simplices::Unimodular => SimplicesKind::Unimodular,
                 Simplices::Nondegenerate => SimplicesKind::Nondegenerate,
@@ -423,6 +399,9 @@ fn removed(option: &str, value: &str) -> Option<&'static str> {
     Some(match (option, value) {
         ("--mode", "incremental") => {
             "--mode=incremental was removed\nit added the intersecting pairs of simplices while solving; the compact formula needs none\nhint: leave out --mode, or use --mode=compact or --mode=split"
+        }
+        ("--backend" | "--intersection-backend", _) => {
+            "--backend was removed, and with it the GPU support\nit chose where the intersecting pairs of simplices were computed; the compact formula needs none\nhint: leave out --backend"
         }
         _ => return None,
     })

@@ -293,12 +293,12 @@ impl Geometry {
     ///
     /// Always `true` for a geometry from [`Geometry::new`]. `false` for the
     /// geometry in the report of a first-target search that ended with a
-    /// restricted candidate set or without any ([`Settings::short_first`]),
+    /// restricted candidate set or without any ([`Mode::Auto`]),
     /// or of a search stopped while listing the simplices: that geometry
     /// resolves the reported triangulations, but cannot be searched again
     /// ([`SettingsError::PartialGeometry`]).
     ///
-    /// [`Settings::short_first`]: crate::Settings::short_first
+    /// [`Mode::Auto`]: crate::Mode::Auto
     /// [`SettingsError::PartialGeometry`]: crate::SettingsError::PartialGeometry
     #[must_use]
     pub fn has_all_simplices(&self) -> bool {
@@ -306,7 +306,7 @@ impl Geometry {
     }
 
     /// The number of candidate simplices. After a
-    /// [`Settings::short_first`](crate::Settings::short_first) search, that of
+    /// search of [`Mode::Auto`](crate::Mode::Auto), that of
     /// the last set searched, unless [`Self::has_all_simplices`].
     #[must_use]
     pub fn simplex_count(&self) -> usize {

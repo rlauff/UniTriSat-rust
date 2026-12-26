@@ -186,7 +186,6 @@ fn settings() -> Settings {
         regular: false,
         flag: false,
         flag_sat: false,
-        short_first: None,
         max_solutions: None,
         timeout: None,
     }

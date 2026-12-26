@@ -37,6 +37,16 @@ mod tests;
 use direct::Direct;
 use ladder::{Candidates, Ladder};
 
+/// What a search leaves in [`Report::geometry`] without retaining anything.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Keeps {
+    Nothing,
+    /// The geometry of the last candidate set.
+    Last,
+    /// The geometry with all simplices.
+    Complete,
+}
+
 /// A configured search for triangulations of one polytope.
 ///
 /// Build it with [`Search::new`] (from vertices) or [`Search::on`] (on a
@@ -95,7 +105,7 @@ pub struct Search<'a> {
     input: Input<'a>,
     settings: Settings,
     retain: Retain,
-    keep_geometry: bool,
+    keep: Keeps,
     visitor: Option<Visitor<'a>>,
     progress: Option<Box<dyn FnMut(Progress) + 'a>>,
     stop: Option<StopToken>,
@@ -106,7 +116,7 @@ impl fmt::Debug for Search<'_> {
         f.debug_struct("Search")
             .field("settings", &self.settings)
             .field("retain", &self.retain)
-            .field("keep_geometry", &self.keep_geometry)
+            .field("keep_geometry", &self.keep)
             .field("visits_all", &self.visitor.as_ref().map(|v| v.all))
             .field("progress", &self.progress.is_some())
             .field("stop", &self.stop)
@@ -184,7 +194,7 @@ impl<'a> Search<'a> {
             input,
             settings: *settings,
             retain: Retain::None,
-            keep_geometry: false,
+            keep: Keeps::Nothing,
             visitor: None,
             progress: None,
             stop: None,
@@ -197,7 +207,7 @@ impl<'a> Search<'a> {
     /// On a search from vertices, retaining also keeps the geometry in
     /// [`Report::geometry`], so that [`Report::retained`] can resolve the
     /// simplex indices. After a search for the first target it may lack
-    /// other simplices ([`Settings::short_first`]). Retaining is independent of visitors: a search may
+    /// other simplices ([`Mode::Auto`]). Retaining is independent of visitors: a search may
     /// do both.
     ///
     /// # Examples
@@ -223,13 +233,21 @@ impl<'a> Search<'a> {
     /// Moves the computed geometry into [`Report::geometry`], for example to
     /// read the lattice points after streaming triangulations to a visitor.
     /// The geometry is moved, never cloned. So that it is complete, the
-    /// search then lists all simplices, unless [`Settings::short_first`] is
-    /// `Some(true)`; when only the points and the retained triangulations
-    /// matter, that setting or [`Search::retain`] alone is much faster for a
-    /// large polytope. Has no effect with
-    /// [`Search::on`], whose geometry the caller already has.
+    /// search then lists all simplices; when only the points and the found
+    /// triangulations matter, [`Search::keep_last_geometry`] or
+    /// [`Search::retain`] alone is much faster for a large polytope. Has no
+    /// effect with [`Search::on`], whose geometry the caller already has.
     pub fn keep_geometry(mut self) -> Self {
-        self.keep_geometry = true;
+        self.keep = Keeps::Complete;
+        self
+    }
+
+    /// Like [`Search::keep_geometry`], but the geometry may lack simplices
+    /// that no found triangulation uses ([`Geometry::has_all_simplices`]), so
+    /// the search can look in small candidate sets first
+    /// ([`Settings::small_sets_first`]).
+    pub fn keep_last_geometry(mut self) -> Self {
+        self.keep = self.keep.max(Keeps::Last);
         self
     }
 
@@ -292,8 +310,7 @@ impl<'a> Search<'a> {
     /// [`Candidate::is_target`] tells them apart. Candidates excluded by
     /// the SAT encoding of flagness ([`Settings::flag_sat`]) are never
     /// encountered. So that it meets each candidate once, the search uses all
-    /// simplices from the start, unless [`Settings::short_first`] is
-    /// `Some(true)`.
+    /// simplices from the start.
     ///
     /// # Examples
     ///
@@ -423,7 +440,7 @@ impl<'a> Search<'a> {
             input,
             settings,
             retain,
-            keep_geometry,
+            keep,
             visitor,
             progress,
             stop,
@@ -431,7 +448,7 @@ impl<'a> Search<'a> {
         let job = Job {
             settings,
             retain,
-            keep_geometry,
+            keep,
             visitor: visitor.as_ref(),
             stop: stop.as_ref(),
             start,
@@ -555,7 +572,7 @@ impl<'a> Candidate<'a> {
 ///   starts;
 /// - throughout listing the simplices and collecting their faces (a sort of
 ///   the faces of each candidate set runs to its end), and while a
-///   triangulation is built directly ([`Settings::short_first`]);
+///   triangulation is built directly ([`Mode::Auto`]);
 /// - between the steps that build the SAT formula;
 /// - while loading the formula into the solver,
 ///   right before solving, and throughout solving.
@@ -627,14 +644,14 @@ pub struct Report {
     /// Empty with [`Retain::None`].
     pub triangulations: Vec<Vec<u32>>,
     /// The geometry, with [`Search::keep_geometry`] or when retaining
-    /// triangulations of a search from vertices. With
-    /// [`Settings::short_first`] it has the simplices of the last candidate
+    /// triangulations of a search from vertices. After a
+    /// search of [`Mode::Auto`] it may have the simplices of the last candidate
     /// set only ([`Geometry::has_all_simplices`]). `None` also if a limit
     /// ended the search while the lattice points were listed.
     pub geometry: Option<Geometry>,
     /// Heights that induce the target found, one for each lattice point, if
     /// the search has them without a regularity test
-    /// ([`Settings::short_first`]).
+    /// ([`Mode::Auto`]).
     /// They prove that it is regular, whether or not that was asked for.
     /// `None` for every other target, also a regular one:
     /// [`Triangulation::regularity_witness`] computes its heights.
@@ -668,7 +685,7 @@ impl Report {
 /// | [`flag`](Counts::flag) | [`Settings::flag`] or [`Settings::flag_sat`] |
 /// | [`quadratic`](Counts::quadratic) | `regular` and one of the flag options |
 ///
-/// With [`Settings::short_first`], the counts are those of the last candidate
+/// With [`Settings::small_sets_first`], the counts are those of the last candidate
 /// set, and all zero if none was needed to show that there is no target.
 ///
 /// The target count is the field of the strictest requested property:
@@ -811,7 +828,7 @@ impl Outcome {
 }
 
 /// Wall times of the consecutive stages of a search; with
-/// [`Settings::short_first`], each is the sum over the candidate sets.
+/// [`Settings::small_sets_first`], each is the sum over the candidate sets.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct StageTimes {
@@ -839,7 +856,7 @@ pub struct StageTimes {
 ///    counts (only with a regularity or flag check), about every 100 ms;
 /// 4. [`Finished`](Progress::Finished).
 ///
-/// With [`Settings::short_first`], everything from
+/// With [`Settings::small_sets_first`], everything from
 /// [`Simplices`](Progress::Simplices) to step 3 repeats for each candidate
 /// set, and is missing if the search ends before the first one.
 ///
@@ -901,7 +918,7 @@ pub enum Progress {
 struct Job<'s, 'a> {
     settings: Settings,
     retain: Retain,
-    keep_geometry: bool,
+    keep: Keeps,
     visitor: Option<&'s Visitor<'a>>,
     stop: Option<&'s StopToken>,
     start: Instant,
@@ -976,15 +993,14 @@ impl Job<'_, '_> {
     }
 
     /// Whether a search from vertices starts with small candidate sets
-    /// ([`Settings::short_first`]).
+    /// ([`Settings::small_sets_first`]).
     fn climbs(&self) -> bool {
         // Both want to see every simplex or candidate, and only once.
-        let complete = self.keep_geometry || self.visitor.is_some_and(|v| v.all);
-        self.settings.effective_short_first()
-            && (!complete || self.settings.short_first == Some(true))
+        let complete = self.keep == Keeps::Complete || self.visitor.is_some_and(|v| v.all);
+        self.settings.small_sets_first() && !complete
     }
 
-    /// The search of [`Settings::short_first`]: in growing candidate sets,
+    /// The search of [`Settings::small_sets_first`]: in growing candidate sets,
     /// until one has a target, a limit ends the search, or the set of all
     /// simplices is exhausted.
     fn climb<const PROGRESS: bool>(
@@ -1141,7 +1157,7 @@ impl Job<'_, '_> {
 
     /// Whether the simplices are seen by anyone after or during the search.
     fn shows_geometry(&self) -> bool {
-        self.keep_geometry || self.retain != Retain::None || self.visitor.is_some()
+        self.keep != Keeps::Nothing || self.retain != Retain::None || self.visitor.is_some()
     }
 
     /// Whether any regular triangulation ends the search: the first target is
@@ -1195,7 +1211,7 @@ impl Job<'_, '_> {
         if PROGRESS {
             observer(Progress::Finished { timings });
         }
-        let keep = self.keep_geometry || self.retain != Retain::None;
+        let keep = self.keep != Keeps::Nothing || self.retain != Retain::None;
         Report {
             outcome: found.outcome,
             counts: found.counts,

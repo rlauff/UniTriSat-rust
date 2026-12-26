@@ -151,7 +151,6 @@ impl Cli {
         override_field!("regular", regular);
         override_field!("flag", flag);
         override_field!("flag_sat", flag_sat);
-        override_field!("short_first", short_first);
         override_field!("max_solutions", max_solutions);
         override_field!("timeout", timeout);
         let values = self.runtime_values();
@@ -247,14 +246,9 @@ pub struct SearchArgs {
     /// Encode flagness in SAT; --flag additionally checks every returned triangulation.
     #[arg(long, action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true", default_value_t = false, require_equals = true)]
     pub flag_sat: bool,
-    /// Before listing all simplices, try to build a regular triangulation
-    /// directly, then search growing sets of simplices with short edges;
-    /// answers stay exact. Default: on for the first unimodular triangulation
-    /// without --mode, off otherwise; --short-first=false turns it off. Not
-    /// with --all or --simplices=nondegenerate.
-    #[arg(long, action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true", require_equals = true)]
-    pub short_first: Option<bool>,
-    /// Solving mode [default: auto].
+    /// Solving mode [default: auto]. For the first unimodular triangulation,
+    /// auto tries direct constructions and small sets of simplices before it
+    /// lists all simplices; compact and split list all of them at once.
     #[arg(long, value_enum)]
     pub mode: Option<ModeArg>,
     /// SAT solver [default: picosat].
@@ -292,7 +286,6 @@ impl SearchArgs {
             .with_regular(self.regular)
             .with_flag(self.flag)
             .with_flag_sat(self.flag_sat)
-            .with_short_first(self.short_first)
             .with_max_solutions(NonZeroU64::new(self.max_solutions))
             .with_timeout(self.timeout.filter(|t| !t.is_zero()))
     }
@@ -301,12 +294,6 @@ impl SearchArgs {
 /// The message of a settings conflict, in terms of the command-line flags.
 pub(crate) fn settings_message(error: &SettingsError) -> String {
     match error {
-        SettingsError::ShortFirstRequiresFirst => {
-            "--short-first cannot be combined with --all\nit searches for one triangulation only".into()
-        }
-        SettingsError::ShortFirstRequiresUnimodular => {
-            "--short-first requires --simplices=unimodular".into()
-        }
         SettingsError::KissatUnavailable => {
             "Kissat is not available on this platform\nhint: use --solver=picosat or --solver=cadical".into()
         }
@@ -374,6 +361,12 @@ fn removed(option: &str, value: &str) -> Option<&'static str> {
         ("--max-regularity-tests", _) => {
             "--max-regularity-tests was removed\nevery regularity test that a search needs now runs\nhint: leave it out, or limit the search with --timeout or --max-solutions"
         }
+        ("--short-first", "false") => {
+            "--short-first was removed\nhint: use --mode=compact in place of --short-first=false"
+        }
+        ("--short-first", _) => {
+            "--short-first was removed\na search for one unimodular triangulation does this by default\nhint: leave it out, and --mode as well"
+        }
         _ => return None,
     })
 }
@@ -388,7 +381,12 @@ fn explain_extra_argument(error: clap::Error, args: &[OsString]) -> clap::Error 
     };
     let value = match error.get(ContextKind::InvalidValue) {
         Some(ContextValue::String(value)) => value.as_str(),
-        _ => "",
+        // The parser does not report the value of an option it does not know.
+        _ => args
+            .iter()
+            .filter_map(|argument| argument.to_str()?.split_once('='))
+            .find_map(|(option, value)| (option == extra).then_some(value))
+            .unwrap_or_default(),
     };
     if let Some(text) = removed(extra, value) {
         return clap::Error::raw(error.kind(), format!("{}\n", message::indented(text)));

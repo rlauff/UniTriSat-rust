@@ -158,10 +158,6 @@ fn usage_errors_say_what_to_write_instead() {
             &["expected a number of seconds"],
         ),
         (
-            &["points", "--short-first", "--all"],
-            &["--short-first cannot be combined with --all\n  "],
-        ),
-        (
             &["points", "--out=x", "--print-triangulations=false"],
             &["--out cannot be combined"],
         ),

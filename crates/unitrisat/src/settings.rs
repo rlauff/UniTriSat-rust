@@ -48,10 +48,11 @@ pub enum Solver {
     PicoSat,
     /// CaDiCaL 2.2.1. Supports every option.
     Cadical,
-    /// Kissat 4.0.4: first-target searches without `regular` or
-    /// `flag`, in every mode; it cannot add clauses after its first solve ([`SettingsError::KissatUnsupported`]
-    /// otherwise). [`Settings::flag_sat`] is supported. Unavailable on
-    /// Windows ([`SettingsError::KissatUnavailable`]).
+    /// Kissat 4.0.4: first-target searches without `regular` or `flag`, in
+    /// every mode; it cannot add clauses after its first solve
+    /// ([`SettingsError::KissatUnsupported`] otherwise). [`Settings::flag_sat`]
+    /// is supported. Unavailable on Windows
+    /// ([`SettingsError::KissatUnavailable`]).
     Kissat,
 }
 vocabulary!(Solver, "solver", [PicoSat => "picosat", Cadical => "cadical", Kissat => "kissat"]);
@@ -64,11 +65,62 @@ vocabulary!(Solver, "solver", [PicoSat => "picosat", Cadical => "cadical", Kissa
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Mode {
-    /// [`Mode::Compact`], and more: for the first unimodular target it turns
-    /// on [`Settings::short_first`], unless that is set. With [`Goal::All`]
-    /// it splits the search as [`Mode::Split`] does if the current rayon pool
-    /// has several threads, into so many groups that the formulas in the
-    /// solvers stay below some gigabytes.
+    /// [`Mode::Compact`], and more: with [`Goal::All`] it splits the search as
+    /// [`Mode::Split`] does if the current rayon pool has several threads, into
+    /// so many groups that the formulas in the solvers stay below some
+    /// gigabytes.
+    ///
+    /// With [`Goal::First`] and [`Simplices::Unimodular`] it looks for the
+    /// target in small candidate sets before listing all simplices, which finds
+    /// triangulations of polytopes far too large for the complete list
+    /// ([`Settings::small_sets_first`]). Not in searches that ask for the
+    /// complete geometry
+    /// ([`Search::keep_geometry`](crate::Search::keep_geometry)) or for every
+    /// candidate
+    /// ([`Search::for_each_candidate`](crate::Search::for_each_candidate)). In
+    /// this order, until a set has a target:
+    ///
+    /// 1. With any of the flag options and no `max_solutions`: two searches
+    ///    that list no simplices. One changes heights until they induce a
+    ///    quadratic triangulation, which is verified exactly (up to 5000
+    ///    lattice points; beyond 500 with one kind of start heights only, two
+    ///    attempts of at most a second each). The other is a SAT search over
+    ///    the edges with [`Solver::Cadical`], whatever [`Settings::solver`]
+    ///    says (up to 100 lattice points). It can also show that there is no
+    ///    target; the search is then [`Complete`](crate::Outcome::Complete)
+    ///    without any candidate set. They get up to about 30 seconds (1 second
+    ///    for larger point sets), but at most half of `timeout`; the setup of
+    ///    the second one (milliseconds at this size) is not interrupted. After
+    ///    that they take turns with the following steps, each turn four times
+    ///    as long as the last. A step that is interrupted for a turn starts
+    ///    again with the same simplices.
+    /// 2. If the polytope is a segment, or has so few lattice points that at
+    ///    most 10,000 sets of `dimension + 1` points exist, all simplices at
+    ///    once.
+    /// 3. Up to four regular unimodular triangulations, each built directly
+    ///    from random heights and verified exactly. One of them is a target
+    ///    unless a flag option is set and it is not flag. Many polytopes,
+    ///    also triangulable ones, give none.
+    /// 4. Growing sets of the simplices with short edges, measured by the sum
+    ///    of squares of the facet normals on them, which does not depend on
+    ///    coordinates.
+    /// 5. All simplices. Except in step 1, only a search that exhausted this
+    ///    set is [`Complete`](crate::Outcome::Complete), so that still proves
+    ///    that no target exists. It can take about twice as long as without the
+    ///    smaller sets; so can a search whose targets need nearly all
+    ///    simplices.
+    ///
+    /// The random choices are fixed, so equal searches give equal results,
+    /// except where a time limit of step 1 decides which step finds a target.
+    ///
+    /// The simplices outside the last set are never listed.
+    /// [`Report::geometry`](crate::Report::geometry) and the counts describe
+    /// that last set only, [`Geometry::has_all_simplices`] tells whether it has
+    /// all simplices, and `max_solutions` applies to each set. No effect with
+    /// [`Search::on`](crate::Search::on), whose geometry has all simplices
+    /// already.
+    ///
+    /// [`Geometry::has_all_simplices`]: crate::Geometry::has_all_simplices
     #[default]
     Auto,
     /// The formula of [`Mode::Compact`], split by which simplex contains a
@@ -163,65 +215,6 @@ pub struct Settings {
     /// check when requested (redundantly). Counts and caps then refer to the
     /// flag triangulations only. Default: `false`.
     pub flag_sat: bool,
-    /// Look for the target in small candidate sets before listing all
-    /// simplices, which finds triangulations of polytopes far too large for
-    /// the complete list. In this order, until a set has a target:
-    ///
-    /// 1. With [`Mode::Auto`], any of the flag options and no
-    ///    `max_solutions`: two searches that list
-    ///    no simplices. One changes heights until they induce a quadratic
-    ///    triangulation, which is verified exactly (up to 5000 lattice points; beyond 500 with one kind of start heights only,
-    ///    two attempts of at most a second each). The other is a SAT search over the edges with
-    ///    [`Solver::Cadical`], whatever `solver` says (up to 100 lattice
-    ///    points). It can also show that there is no
-    ///    target; the search is then
-    ///    [`Complete`](crate::Outcome::Complete) without any candidate set.
-    ///    They get up to about 30 seconds (1 second for larger point sets),
-    ///    but at most half of `timeout`; the setup of the second one
-    ///    (milliseconds at this size) is not interrupted. After that they take
-    ///    turns with the following steps, each turn four times as long as the
-    ///    last. A step that is interrupted for a turn starts again with the
-    ///    same simplices.
-    /// 2. If the polytope is a segment, or has so few lattice points that at
-    ///    most 10,000 sets of `dimension + 1` points exist, all simplices at
-    ///    once.
-    /// 3. Up to four regular unimodular triangulations, each built directly
-    ///    from random heights and verified exactly. One of them is a target
-    ///    unless a flag option is set and it is not flag. Many polytopes,
-    ///    also triangulable ones, give none.
-    /// 4. Growing sets of the simplices with short edges, measured by the sum
-    ///    of squares of the facet normals on them, which does not depend on
-    ///    coordinates.
-    /// 5. All simplices. Except in step 1, only a search that exhausted this
-    ///    set is [`Complete`](crate::Outcome::Complete), so that still proves that
-    ///    no target exists. It can take about twice as long as without the
-    ///    smaller sets; so can a search whose targets need nearly all
-    ///    simplices.
-    ///
-    /// The random choices are fixed, so equal searches give equal results,
-    /// except where a time limit of step 1 decides which step finds a target.
-    ///
-    /// The simplices outside the last set are never listed.
-    /// [`Report::geometry`](crate::Report::geometry) and the counts describe
-    /// that last set only, [`Geometry::has_all_simplices`] tells whether it
-    /// has all simplices, and `max_solutions` applies to each set. No effect with [`Search::on`](crate::Search::on), whose
-    /// geometry has all simplices already.
-    ///
-    /// - `None`, the default: automatic. Used with [`Mode::Auto`],
-    ///   [`Goal::First`] and [`Simplices::Unimodular`]
-    ///   ([`Self::effective_short_first`]), except by searches that ask for
-    ///   the complete geometry
-    ///   ([`Search::keep_geometry`](crate::Search::keep_geometry)) or for
-    ///   every candidate
-    ///   ([`Search::for_each_candidate`](crate::Search::for_each_candidate)).
-    /// - `Some(true)`: always, in any mode; a kept geometry can then lack
-    ///   simplices, and a visitor of all candidates can meet a non-target
-    ///   again in a later set. Requires [`Goal::First`] and
-    ///   [`Simplices::Unimodular`].
-    /// - `Some(false)`: never.
-    ///
-    /// [`Geometry::has_all_simplices`]: crate::Geometry::has_all_simplices
-    pub short_first: Option<bool>,
     /// Stop after this many encountered triangulations (targets or not);
     /// the search then ends [`Outcome::Capped`](crate::Outcome::Capped).
     /// Default: `None` (no limit).
@@ -250,13 +243,6 @@ pub struct Settings {
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum SettingsError {
-    /// `short_first` requires [`Goal::First`]: enumerating every
-    /// triangulation needs every simplex.
-    #[error("searching short simplices first requires the first-target goal")]
-    ShortFirstRequiresFirst,
-    /// `short_first` requires [`Simplices::Unimodular`].
-    #[error("searching short simplices first requires unimodular simplices")]
-    ShortFirstRequiresUnimodular,
     /// Kissat is not available on this platform (Windows, WebAssembly).
     #[error("Kissat is unavailable on this platform; use PicoSAT or CaDiCaL")]
     KissatUnavailable,
@@ -272,7 +258,7 @@ pub enum SettingsError {
     #[error("the settings ask for other simplices than the geometry was built for")]
     SimplicesMismatch,
     /// [`Search::on`](crate::Search::on) was given a geometry without some
-    /// of the simplices, from a `short_first` search
+    /// of the simplices, from a search of [`Mode::Auto`]
     /// ([`Geometry::has_all_simplices`](crate::Geometry::has_all_simplices)):
     /// its results could not be exact.
     #[error("the geometry lacks some of the simplices; build it with Geometry::new")]
@@ -343,8 +329,6 @@ impl Settings {
         with_flag(flag: bool);
         /// Sets [`Settings::flag_sat`].
         with_flag_sat(flag_sat: bool);
-        /// Sets [`Settings::short_first`].
-        with_short_first(short_first: Option<bool>);
         /// Sets [`Settings::max_solutions`].
         with_max_solutions(max_solutions: Option<NonZeroU64>);
         /// Sets [`Settings::timeout`].
@@ -382,30 +366,25 @@ impl Settings {
         matches!((self.mode, self.goal), (Mode::Auto, Goal::All))
     }
 
-    /// Whether a search from vertices looks in small candidate sets first:
-    /// [`Self::short_first`], with `None` resolved by the mode, the goal and
-    /// the simplices. A search that keeps its geometry or visits every
-    /// candidate does so only for `Some(true)`.
+    /// Whether a search from vertices looks in small candidate sets before it
+    /// lists all simplices, as described at [`Mode::Auto`]. A search that
+    /// keeps its geometry or visits every candidate never does.
     ///
     /// # Examples
     ///
     /// ```
     /// use unitrisat::{Goal, Mode, Settings};
     /// let first = Settings::default();
-    /// assert!(first.effective_short_first());
-    /// assert!(!first.with_goal(Goal::All).effective_short_first());
-    /// assert!(!first.with_mode(Mode::Compact).effective_short_first());
-    /// assert!(!first.with_short_first(Some(false)).effective_short_first());
+    /// assert!(first.small_sets_first());
+    /// assert!(!first.with_goal(Goal::All).small_sets_first());
+    /// assert!(!first.with_mode(Mode::Compact).small_sets_first());
     /// ```
     #[must_use]
-    pub const fn effective_short_first(&self) -> bool {
-        match self.short_first {
-            Some(short_first) => short_first,
-            None => matches!(
-                (self.mode, self.goal, self.simplices),
-                (Mode::Auto, Goal::First, Simplices::Unimodular)
-            ),
-        }
+    pub const fn small_sets_first(&self) -> bool {
+        matches!(
+            (self.mode, self.goal, self.simplices),
+            (Mode::Auto, Goal::First, Simplices::Unimodular)
+        )
     }
 
     /// Checks that the options are compatible with each other, with the
@@ -418,8 +397,7 @@ impl Settings {
     /// # Errors
     ///
     /// The first incompatibility found, as a [`SettingsError`]:
-    /// `short_first` with another goal or other simplices than it
-    /// supports, or Kissat with an option it cannot serve or on Windows.
+    /// Kissat with an option it cannot serve or on Windows.
     ///
     /// # Examples
     ///
@@ -430,12 +408,6 @@ impl Settings {
     /// assert_eq!(settings.validate(), Err(conflict));
     /// ```
     pub fn validate(&self) -> Result<(), SettingsError> {
-        if self.short_first == Some(true) && self.goal != Goal::First {
-            return Err(SettingsError::ShortFirstRequiresFirst);
-        }
-        if self.short_first == Some(true) && self.simplices != Simplices::Unimodular {
-            return Err(SettingsError::ShortFirstRequiresUnimodular);
-        }
         if self.solver == Solver::Kissat {
             let unsupported = if self.regular {
                 Some(KissatConflict::Regular)
@@ -524,7 +496,6 @@ mod tests {
             .with_regular(true)
             .with_flag(true)
             .with_flag_sat(true)
-            .with_short_first(Some(true))
             .with_max_solutions(cap)
             .with_timeout(timeout)
             .with_mode(Mode::Split)
@@ -535,7 +506,6 @@ mod tests {
             regular: true,
             flag: true,
             flag_sat: true,
-            short_first: Some(true),
             max_solutions: cap,
             timeout,
             mode: Mode::Split,
@@ -550,7 +520,6 @@ mod tests {
                 regular: false,
                 flag: false,
                 flag_sat: false,
-                short_first: None,
                 max_solutions: None,
                 timeout: None,
                 mode: Mode::Auto,
@@ -563,25 +532,6 @@ mod tests {
     fn validation_reports_the_first_incompatibility() {
         let kissat = Settings::default().with_solver(Solver::Kissat);
         let cases = [
-            (
-                Settings::default()
-                    .with_short_first(Some(true))
-                    .with_goal(Goal::All),
-                Err(SettingsError::ShortFirstRequiresFirst),
-            ),
-            (
-                Settings::default()
-                    .with_short_first(Some(true))
-                    .with_simplices(Simplices::Nondegenerate),
-                Err(SettingsError::ShortFirstRequiresUnimodular),
-            ),
-            (Settings::default().with_short_first(Some(true)), Ok(())),
-            (
-                Settings::default()
-                    .with_short_first(Some(false))
-                    .with_goal(Goal::All),
-                Ok(()),
-            ),
             (
                 kissat.with_regular(true),
                 Err(SettingsError::KissatUnsupported(KissatConflict::Regular)),

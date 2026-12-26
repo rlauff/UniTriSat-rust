@@ -134,8 +134,8 @@
 //!   triangulations: [`Counts::triangulations`] then counts only those,
 //!   and [`Counts::regular`] is `None` (regular flag triangulations are
 //!   counted in [`Counts::quadratic`]).
-//! - [`Settings::short_first`], on by default for the first unimodular
-//!   target, restricts the candidate simplices of a first-target search.
+//! - [`Mode::Auto`], the default, restricts the candidate simplices of a
+//!   search for the first unimodular target.
 //!   [`Outcome::Complete`] still means that no target exists, since the last
 //!   set has all simplices; the counts are those of the last set searched. A
 //!   search for a flag or quadratic triangulation can also be complete
@@ -160,13 +160,12 @@
 //!
 //! | [`Mode`] | How |
 //! |---|---|
-//! | [`Mode::Auto`] (default) | [`Mode::Compact`], with [`Settings::short_first`] for the first unimodular target; with [`Goal::All`] on several threads mostly [`Mode::Split`]. |
+//! | [`Mode::Auto`] (default) | [`Mode::Compact`], with small candidate sets first for the first unimodular target; with [`Goal::All`] on several threads mostly [`Mode::Split`]. |
 //! | [`Mode::Split`] | The formula of [`Mode::Compact`], split by which simplex contains a fixed generic interior point: one solver per group of these simplices, on the rayon threads. |
 //! | [`Mode::Compact`] | One solver on a formula linear in the number of simplices, with auxiliary variables. [`Solver::Kissat`] is usually the fastest solver for the first triangulation of a large polytope. |
 //!
 //! [`Settings::flag_sat`] encodes flagness in the formula.
-//! With [`Settings::short_first`], the default for the first unimodular
-//! target, a search first tries to build a regular triangulation directly
+//! In [`Mode::Auto`], a search for the first unimodular target first tries to build a regular triangulation directly
 //! (then [`Report::heights`] proves its regularity) and searches growing sets
 //! of simplices with short edges, instead of listing all simplices first. This
 //! can find a triangulation where the complete formula does not fit in memory.

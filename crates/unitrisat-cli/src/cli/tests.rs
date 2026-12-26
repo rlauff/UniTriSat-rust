@@ -1291,38 +1291,6 @@ fn rejected_nonflag_models_prove_only_no_flag_target() {
 }
 
 #[test]
-fn short_first_is_saved_and_rejects_other_searches() {
-    let tree = tempfile::tempdir().unwrap();
-    let input = tree.path().join("points");
-    let checkpoint = tree.path().join("saved");
-    fs::write(&input, TRIANGLE).unwrap();
-    let path = input.to_str().unwrap();
-    for (flag, part) in [
-        ("--all", "--all"),
-        ("--simplices=nondegenerate", "--simplices=unimodular"),
-    ] {
-        let error = parse(&[path, "--short-first", flag]).unwrap_err();
-        assert!(error.to_string().contains("--short-first"), "{error}");
-        assert!(error.to_string().contains(part), "{error}");
-    }
-    let cli = parse(&[path, "--short-first", "--mode=compact"]).unwrap();
-    let session =
-        Session::open_positional(&input, Some(&checkpoint), |s, r| cli.resolve(s, r)).unwrap();
-    assert_eq!(session.settings().short_first, Some(true));
-    session.save().unwrap();
-    let saved = checkpoint.to_str().unwrap();
-    for (flags, expected) in [
-        (vec![saved], Some(true)),
-        (vec![saved, "--short-first=false"], Some(false)),
-    ] {
-        let cli = parse(&flags).unwrap();
-        let restored =
-            Session::open_positional(&checkpoint, None, |s, r| cli.resolve(s, r)).unwrap();
-        assert_eq!(restored.settings().short_first, expected);
-    }
-}
-
-#[test]
 fn the_default_mode_depends_on_the_goal_and_an_explicit_one_wins() {
     let tree = tempfile::tempdir().unwrap();
     let input = tree.path().join("points");
@@ -1349,7 +1317,7 @@ fn the_default_mode_depends_on_the_goal_and_an_explicit_one_wins() {
             assert_eq!(resumed.settings().effective_mode(), expected, "{flags:?}");
             // Small candidate sets are tried unless a mode was given.
             assert_eq!(
-                resumed.settings().effective_short_first(),
+                resumed.settings().small_sets_first(),
                 flags.is_empty() && mode.is_none(),
                 "{flags:?} {mode:?}"
             );
@@ -1409,6 +1377,14 @@ fn removed_options_say_what_replaces_them() {
             ],
         ),
         (
+            &["--short-first"],
+            ["--short-first was removed\n  ", "\n  hint: leave it out"],
+        ),
+        (
+            &["--short-first=false"],
+            ["--short-first was removed\n  ", "hint: use --mode=compact"],
+        ),
+        (
             &["--all", "--break-symmetries"],
             [
                 "--break-symmetries was removed\n  ",
@@ -1426,20 +1402,17 @@ fn removed_options_say_what_replaces_them() {
 
 #[test]
 fn small_candidate_sets_are_the_default_for_first_searches_only() {
-    for (flags, setting, effective) in [
-        (&[][..], None, true),
-        (&["--regular", "--flag-sat"], None, true),
-        (&["--short-first=false"], Some(false), false),
-        (&["--all"], None, false),
-        (&["--all", "--short-first=false"], Some(false), false),
-        (&["--simplices=nondegenerate"], None, false),
-        (&["--mode=compact"], None, false),
-        (&["--mode=split", "--short-first"], Some(true), true),
+    for (flags, expected) in [
+        (&[][..], true),
+        (&["--regular", "--flag-sat"], true),
+        (&["--all"], false),
+        (&["--simplices=nondegenerate"], false),
+        (&["--mode=compact"], false),
+        (&["--mode=split"], false),
     ] {
         let cli = parse(&[&["polytopes.txt"], flags].concat()).unwrap();
         let settings = cli.search.settings(ModeArg::Auto, Solver::Picosat);
-        assert_eq!(settings.short_first, setting, "{flags:?}");
-        assert_eq!(settings.effective_short_first(), effective, "{flags:?}");
+        assert_eq!(settings.small_sets_first(), expected, "{flags:?}");
         assert!(settings.validate().is_ok(), "{flags:?}");
     }
 }

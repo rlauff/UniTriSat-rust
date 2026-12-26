@@ -332,7 +332,7 @@ without `--mode` starts with two searches that list no simplices:
 They start with one second for the heights and, up to 100 points, 30 seconds for
 the SAT search (120 seconds for a quadratic triangulation), but at most half of
 `--timeout`. Then they alternate with the
-candidate sets of `--short-first`: these get turns of 2 seconds (30 seconds up to
+candidate sets of the default mode: these get turns of 2 seconds (30 seconds up to
 100 points), 4 times that, and so on; the heights get 4 times the last
 turn (up to 100 points, both searches together get the last turn once more). All
 keep their state between turns, except that an interrupted SAT search in a candidate
@@ -401,7 +401,7 @@ runs went on for more than 100 s.
 
 ## Direct construction on large polytopes (2026-12-25)
 
-The direct construction of `--short-first` grows a regular triangulation from
+The direct construction of the default mode grows a regular triangulation from
 random heights, simplex by simplex across its interior ridges, and then proves
 it with an exact certificate. Since this section it looks for the next point
 among the points sorted along the normal of the ridge, computes in `i64`

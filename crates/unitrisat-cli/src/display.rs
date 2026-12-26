@@ -244,7 +244,7 @@ impl Reporter {
             ("Mode:", s.mode.as_str().into()),
             (
                 "Small candidate sets first:",
-                s.effective_short_first().to_string(),
+                s.small_sets_first().to_string(),
             ),
             ("Number of polytopes found:", self.total.to_string()),
             (

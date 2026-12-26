@@ -893,6 +893,28 @@ fn rows_with_the_removed_status_are_lower_bounds() {
 }
 
 #[test]
+fn short_first_of_old_checkpoints_becomes_a_mode() {
+    let (_dir, input, checkpoint) = fixture();
+    for (all, mode, short_first, expected) in [
+        (false, "auto", Some(true), Mode::Auto),
+        (false, "split", Some(true), Mode::Auto),
+        (false, "auto", Some(false), Mode::Compact),
+        (false, "split", Some(false), Mode::Split),
+        (false, "auto", None, Mode::Auto),
+        (true, "auto", Some(false), Mode::Auto),
+    ] {
+        edited(&checkpoint, &input, &|s| {
+            s["all"] = all.into();
+            s["mode"] = mode.into();
+            s["short_first"] = short_first.into();
+        });
+        let session = Session::open(None, Some(&checkpoint), None, None).unwrap();
+        assert_eq!(session.settings().mode, expected, "{mode} {short_first:?}");
+        assert!(session.result_matches_request(1).unwrap());
+    }
+}
+
+#[test]
 fn checkpoints_with_a_removed_option_on_are_refused_by_name() {
     let (_dir, input, checkpoint) = fixture();
     // The field, its value when it is on and off, the option, and whether
@@ -1015,8 +1037,6 @@ fn saved_settings_round_trip_every_field_and_value() {
         base.with_regular(true),
         base.with_flag(true),
         base.with_flag_sat(true),
-        base.with_short_first(Some(true)),
-        base.with_short_first(Some(false)),
         base.with_max_solutions(NonZeroU64::new(9)),
         base.with_timeout(Some(Duration::new(7, 11))),
     ]);

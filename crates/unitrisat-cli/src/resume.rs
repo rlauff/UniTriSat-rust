@@ -93,7 +93,7 @@ struct SavedSettings {
     flag_carrier: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     break_symmetries: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     short_first: Option<bool>,
     max_solutions: Option<NonZeroU64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -119,7 +119,7 @@ impl From<Settings> for SavedSettings {
             flag_sat: s.flag_sat,
             flag_carrier: false,
             break_symmetries: false,
-            short_first: s.short_first,
+            short_first: None,
             max_solutions: s.max_solutions,
             max_regularity_tests: None,
             timeout: s.timeout,
@@ -176,10 +176,14 @@ impl SavedSettings {
             .with_regular(self.regular)
             .with_flag(self.flag)
             .with_flag_sat(self.flag_sat)
-            .with_short_first(self.short_first)
             .with_max_solutions(self.max_solutions)
             .with_timeout(self.timeout);
-        Ok(settings)
+        // Small candidate sets first, or not, is a matter of the mode now.
+        Ok(match self.short_first {
+            Some(true) => settings.with_mode(Mode::Auto),
+            Some(false) if settings.small_sets_first() => settings.with_mode(Mode::Compact),
+            _ => settings,
+        })
     }
 }
 
@@ -245,9 +249,8 @@ impl From<SavedTimings> for crate::job::StageTimes {
     }
 }
 fn same_query(a: Settings, b: Settings) -> bool {
-    // Searching short simplices first changes execution and observed candidate
-    // counts, but preserves the requested existence result. It is not a
-    // different query.
+    // The mode and the solver change the observed candidate counts, but not the
+    // requested existence result.
     a.simplices == b.simplices
         && a.goal == b.goal
         && a.regular == b.regular

@@ -1,4 +1,4 @@
-//! The growing candidate sets of [`Settings::short_first`].
+//! The growing candidate sets of [`Settings::small_sets_first`].
 //!
 //! A search restricted to some of the simplices is much smaller, and any
 //! triangulation it finds is one of the polytope. If it finds no target the
@@ -19,7 +19,7 @@
 //! A new source of candidates is a new [`Rung`]: list them in
 //! [`Ladder::climb`] and say there which rung follows.
 //!
-//! [`Settings::short_first`]: crate::Settings::short_first
+//! [`Settings::small_sets_first`]: crate::Settings::small_sets_first
 
 use crate::{error::Inner, geometry::Geometry};
 use rug::Integer;

@@ -29,14 +29,14 @@ git; binary `unitrisat`). This is a Rust port of the Julia package
   are several threads, into so many parts that the solvers stay below some
   gigabytes. The set of triangulations and its count do not depend on the number
   of threads; with `--max-solutions`, which ones are counted does.
-- `--short-first` (`Settings::short_first`): first-solution searches that do
-  not list all simplices unless smaller candidate sets have no solution. They
+- Without `--mode`, searches for the first unimodular triangulation do not
+  list all simplices unless smaller candidate sets have no solution. They
   first try to build a regular unimodular triangulation directly from random
   heights, verified by an exact certificate, then search growing sets of
-  simplices with short edges. Automatic by default: on for the first unimodular
-  triangulation without `--mode`, except where the complete geometry or every
-  candidate is asked for (`Search::keep_geometry`,
-  `Search::for_each_candidate`); `--short-first=false` turns it off. With
+  simplices with short edges. Not where
+  the complete geometry or every candidate is asked for
+  (`Search::keep_geometry`, `Search::for_each_candidate`); `--mode=compact`
+  lists all simplices at once. With `Search::keep_last_geometry` or
   `Search::retain` alone, the geometry of such a report has only the simplices
   of the last candidate set (`Geometry::has_all_simplices`).
 - The direct construction uses the threads of the current rayon pool and gives
@@ -168,6 +168,12 @@ The git tag `pairwise-formula` has the last version with the removed parts.
   `SettingsError::RegularLearnRequiresRegular` and, in the low-level stages,
   the conflicts of a `Classification`. A checkpoint with this option on is
   refused with a message that names the last version that can resume it.
+- `--short-first` and `Settings::short_first` are gone: what it switched on is
+  the default for the first unimodular triangulation, and `--mode=compact`
+  replaces `--short-first=false`. `Settings::effective_short_first` is now
+  `Settings::small_sets_first`; `Search::keep_last_geometry` replaces
+  `short_first = Some(true)` with `Search::keep_geometry`. Old checkpoints
+  resume.
 - `--max-regularity-tests` and `Settings::max_regularity_tests` are gone, with
   `Counts::regularity_limited` and the row status `reglimit`. Checkpoints as
   above; such rows of an old checkpoint are read as `capped`.

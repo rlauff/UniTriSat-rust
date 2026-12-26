@@ -398,13 +398,6 @@ pub fn run_streaming_with_progress(
     streaming(index, vertices, settings, sink, Some(observer))
 }
 
-/// The settings for a job that keeps the geometry for its points and the
-/// targets only: they may leave out other simplices, which a kept geometry
-/// would otherwise include ([`Settings::short_first`]).
-fn any_geometry(settings: &Settings) -> Settings {
-    settings.with_short_first(Some(settings.effective_short_first()))
-}
-
 fn streaming(
     index: u64,
     vertices: &Matrix,
@@ -413,8 +406,8 @@ fn streaming(
     observer: Option<&mut dyn FnMut(Progress)>,
 ) -> Result<Stream, JobError> {
     let start = Instant::now();
-    let search = Search::new(vertices, &any_geometry(settings))
-        .keep_geometry()
+    let search = Search::new(vertices, settings)
+        .keep_last_geometry()
         .for_each_target(|candidate| {
             if sink(Target(candidate.triangulation())) {
                 ControlFlow::Continue(())
@@ -459,9 +452,9 @@ pub fn run_detailed(
     retain: Retain,
 ) -> Result<Detailed, JobError> {
     let start = Instant::now();
-    let report = Search::new(vertices, &any_geometry(settings))
+    let report = Search::new(vertices, settings)
         .retain(retain)
-        .keep_geometry()
+        .keep_last_geometry()
         .run()?;
     let row = Row::from_report(index, &report, seconds(start));
     // Without a geometry a limit ended the search while the lattice points

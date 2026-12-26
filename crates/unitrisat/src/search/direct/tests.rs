@@ -147,9 +147,8 @@ fn reports_describe_the_answer() {
     assert!(!geometry.has_all_simplices());
 
     // A visitor of all candidates still sees the one that is not flag.
-    let short = quadratic().with_short_first(Some(true));
     let seen = std::sync::atomic::AtomicUsize::new(0);
-    let report = Search::new(&triangle, &short)
+    let report = Search::new(&triangle, &quadratic())
         .for_each_candidate(|_| {
             seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             std::ops::ControlFlow::Continue(())

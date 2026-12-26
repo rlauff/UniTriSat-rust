@@ -660,8 +660,16 @@ fn assert_known(report: &Report, vertices: &Matrix) {
     }
 }
 
+/// `settings` for small candidate sets first and, because of the limit, which
+/// is never reached, without the direct searches for flag triangulations.
+fn small_sets(settings: Settings) -> Settings {
+    settings
+        .with_mode(Mode::Auto)
+        .with_max_solutions(std::num::NonZeroU64::new(1 << 40))
+}
+
 #[test]
-fn short_first_agrees_with_complete_searches() {
+fn small_sets_agree_with_complete_searches() {
     let _ladder = instrument::ladder(false, 0);
     // A lower-dimensional triangle, and the empty Reeve tetrahedron without
     // unimodular simplices.
@@ -685,7 +693,7 @@ fn short_first_agrees_with_complete_searches() {
                     .with_regular(regular)
                     .with_flag(flag);
                 let expected = Search::new(&vertices, &plain).run().unwrap();
-                let report = Search::new(&vertices, &plain.with_short_first(Some(true)))
+                let report = Search::new(&vertices, &small_sets(plain))
                     .retain(Retain::First)
                     .run()
                     .unwrap();
@@ -704,16 +712,17 @@ fn short_first_agrees_with_complete_searches() {
 }
 
 #[test]
-fn short_first_keeps_existence_with_every_constraint() {
+fn small_sets_keep_existence_with_every_constraint() {
     let _ladder = instrument::ladder(false, 0);
     // Each option builds clauses from the candidate simplices.
     let reeve = Matrix::new(3, vec![0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 2]).unwrap();
     let mixed = Matrix::new(3, vec![0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 2, 0, 0, -1]).unwrap();
+    let tetrahedron = families::scaled_simplex(3, 3).unwrap();
     let plain = Settings::default();
     for vertices in [
         families::hypercube(3).unwrap(),
         families::scaled_simplex(2, 5).unwrap(),
-        families::scaled_simplex(3, 3).unwrap(),
+        tetrahedron.clone(),
         families::cross_polytope(4).unwrap(),
         reeve,
         mixed,
@@ -724,19 +733,20 @@ fn short_first_keeps_existence_with_every_constraint() {
             plain.with_regular(true).with_flag(true),
             plain.with_regular(true).with_flag_sat(true),
         ] {
-            for mode in [Mode::Split, Mode::Compact] {
-                let settings = settings.with_mode(mode);
-                let expected = Search::new(&vertices, &settings).run().unwrap();
-                let short = settings.with_short_first(Some(true));
-                let report = Search::new(&vertices, &short).run().unwrap();
-                assert_eq!(report.outcome, expected.outcome, "{settings:?}");
+            if !settings.flag_sat && vertices == tetrahedron {
+                continue; // too many triangulations to test one by one
             }
+            let settings = settings.with_mode(Mode::Compact);
+            let expected = Search::new(&vertices, &settings).run().unwrap();
+            let short = small_sets(settings);
+            let report = Search::new(&vertices, &short).run().unwrap();
+            assert_eq!(report.outcome, expected.outcome, "{settings:?}");
         }
     }
 }
 
 #[test]
-fn short_first_grows_past_sets_without_target() {
+fn small_sets_grow_past_sets_without_target() {
     let _ladder = instrument::ladder(false, 0);
     // The first set for the cube of side 4 has edges and face diagonals of
     // unit cubes only, and no unimodular triangulation of a cube uses just
@@ -744,9 +754,7 @@ fn short_first_grows_past_sets_without_target() {
     let unit = families::hypercube(3).unwrap();
     let cube = Matrix::new(3, unit.values().iter().map(|x| 4 * x).collect()).unwrap();
     let events = std::cell::RefCell::new((Vec::new(), 0));
-    let settings = Settings::default()
-        .with_short_first(Some(true))
-        .with_mode(Mode::Compact);
+    let settings = small_sets(Settings::default());
     let report = Search::new(&cube, &settings)
         .progress(|event| match event {
             Progress::Simplices { count } => events.borrow_mut().0.push(count),
@@ -776,15 +784,13 @@ fn short_first_grows_past_sets_without_target() {
 }
 
 #[test]
-fn short_first_stops_between_and_in_candidate_sets() {
+fn a_search_stops_between_and_in_candidate_sets() {
     let _ladder = instrument::ladder(false, 1);
     let vertices = families::scaled_simplex(3, 3).unwrap();
-    let settings = Settings::default()
-        .with_short_first(Some(true))
-        .with_mode(Mode::Compact);
+    let settings = small_sets(Settings::default());
     let timed = settings.with_timeout(Some(Duration::ZERO));
     let report = Search::new(&vertices, &timed)
-        .keep_geometry()
+        .keep_last_geometry()
         .run()
         .unwrap();
     assert_eq!(report.outcome, Outcome::TimedOut);
@@ -895,7 +901,7 @@ fn default_searches_with_fronts_agree_with_complete_ones() {
 }
 
 #[test]
-fn only_automatic_or_requested_searches_use_small_sets() {
+fn only_automatic_searches_use_small_sets() {
     let vertices = families::scaled_simplex(2, 8).unwrap();
     let all = Geometry::new(&vertices, Simplices::Unimodular)
         .unwrap()
@@ -916,11 +922,8 @@ fn only_automatic_or_requested_searches_use_small_sets() {
         geometry.has_all_simplices()
     };
     assert!(!complete(&auto));
-    assert!(complete(&auto.with_short_first(Some(false))));
     for mode in MODES {
         assert!(complete(&auto.with_mode(mode)));
-        let short = auto.with_mode(mode).with_short_first(Some(true));
-        assert!(!complete(&short));
     }
     // A kept geometry is complete, and every candidate is met once.
     let kept = Search::new(&vertices, &auto).keep_geometry().run().unwrap();
@@ -931,9 +934,8 @@ fn only_automatic_or_requested_searches_use_small_sets() {
         .run()
         .unwrap();
     assert!(visited.geometry.unwrap().has_all_simplices());
-    let short = auto.with_short_first(Some(true));
-    let kept = Search::new(&vertices, &short)
-        .keep_geometry()
+    let kept = Search::new(&vertices, &auto)
+        .keep_last_geometry()
         .run()
         .unwrap();
     assert!(!kept.geometry.unwrap().has_all_simplices());

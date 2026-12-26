@@ -254,3 +254,24 @@ fn values_near_the_i128_limit_are_exact() {
     let expected = brute_force(&corner, std::slice::from_ref(&edge));
     assert_eq!(lattice_points(&corner, &[edge]).unwrap().values(), expected);
 }
+
+#[test]
+fn a_thin_polytope_with_huge_coordinates_can_be_interrupted() {
+    // 3 * 10^10 lines of the box with 10 lattice points in all: the scan
+    // would take minutes. It asks after every POLL lines.
+    let vertices = matrix(3, &[0, 0, 0, 2, 30_037_000_500, 0, 0, 2, 0, 0, 0, 2]);
+    let sides = facets(&vertices).unwrap();
+    let asked = std::cell::Cell::new(0_u32);
+    let interrupted = || {
+        asked.set(asked.get() + 1);
+        asked.get() > 3
+    };
+    let points = lattice_points_until(&vertices, &sides, &interrupted).unwrap();
+    assert!(points.is_none());
+    assert_eq!(asked.get(), 4);
+    // Never interrupted, it is `lattice_points`.
+    let square = matrix(2, &[0, 0, 1, 0, 0, 1, 1, 1]);
+    let sides = facets(&square).unwrap();
+    let all = lattice_points_until(&square, &sides, &|| false).unwrap();
+    assert_eq!(all, Some(lattice_points(&square, &sides).unwrap()));
+}

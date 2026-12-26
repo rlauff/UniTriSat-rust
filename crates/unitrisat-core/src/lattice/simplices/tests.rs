@@ -183,7 +183,7 @@ fn equal_to_julia_on_baseline_cases() {
 }
 
 #[test]
-fn output_plugs_into_the_intersection_stage() {
+fn simplices_of_the_cube_and_their_overlaps_match_julia() {
     // Julia's meta.tsv for the 3-cube: 58 nondegenerate simplices with 945
     // intersecting pairs, 56 unimodular ones with 840.
     let cube = crate::families::hypercube(3).unwrap();
@@ -193,7 +193,7 @@ fn output_plugs_into_the_intersection_stage() {
     ] {
         let labels = simplices(&cube, restriction).unwrap();
         assert_eq!(labels.len(), 4 * count);
-        let found = crate::intersect::intersecting_pairs(cube.values(), 3, &labels).unwrap();
+        let found = crate::oracle::Oracle::new(cube.values(), 3).overlapping_pairs(&labels);
         assert_eq!(found.len(), pairs);
     }
 }
@@ -417,4 +417,91 @@ fn errors_display() {
         SimplicesError::TooManyPoints(1 << 33).to_string(),
         "8589934592 points exceed the supported maximum of 2^32 - 1"
     );
+}
+
+#[test]
+fn minors_and_elimination_agree_for_every_word_width() {
+    // Spans that need 16, 32 and 64 bit words in the scan, and more than one
+    // block of points; the shift must not matter.
+    let mut rng = Lcg(7);
+    for (d, n, span, shift) in [
+        (1, 80, 60, 5),
+        (2, 90, 9, 1 << 40),
+        (2, 75, 1 << 14, 0),
+        (2, 20, 1 << 30, 0),
+        (3, 70, 3, 0),
+        (3, 16, 900, -7),
+        (3, 14, 1 << 18, 0),
+        (4, 14, 2, 0),
+        (5, 10, 1, 3),
+    ] {
+        let values = (0..n * d).map(|_| rng.coordinate(span) + shift).collect();
+        let points = Matrix::new(d, values).unwrap();
+        for restriction in [Restriction::Unimodular, Restriction::Nondegenerate] {
+            let walk = Walk {
+                points: points.values(),
+                d,
+                last: n - d,
+                restriction,
+                minors: Minors::new(d),
+                columns: Columns::new(&points),
+                interrupted: &|| false,
+                halted: AtomicBool::new(false),
+            };
+            for base in 0..n - d {
+                let (mut fast, mut slow) = (Vec::new(), Vec::new());
+                walk.expand(walk.minors.as_ref().unwrap(), base, &mut fast)
+                    .unwrap();
+                walk.walk(base, &mut Elimination::<Integer>::new(d), &mut slow)
+                    .unwrap();
+                assert_eq!(fast, slow, "{d} {n} {span} {restriction:?} {base}");
+            }
+        }
+    }
+}
+
+#[test]
+fn minors_that_overflow_are_left_to_the_elimination() {
+    let far = 1i64 << 40;
+    let points = Matrix::new(2, vec![0, 0, far, 1, 1, far, far, far]).unwrap();
+    let walk = Walk {
+        points: points.values(),
+        d: 2,
+        last: 2,
+        restriction: Restriction::Nondegenerate,
+        minors: Minors::new(2),
+        columns: Columns::new(&points),
+        interrupted: &|| false,
+        halted: AtomicBool::new(false),
+    };
+    let expanded = walk.expand(walk.minors.as_ref().unwrap(), 0, &mut Vec::new());
+    assert!(expanded.is_none());
+    let all = simplices(&points, Restriction::Nondegenerate).unwrap();
+    assert_eq!(all, [0, 1, 2, 0, 1, 3, 0, 2, 3, 1, 2, 3]);
+}
+
+#[test]
+fn an_interruption_gives_no_partial_list() {
+    let side = 0..5i64;
+    let values = side
+        .clone()
+        .flat_map(|x| side.clone().flat_map(move |y| [x, y]))
+        .collect();
+    let points = Matrix::new(2, values).unwrap();
+    let all = simplices(&points, Restriction::Unimodular).unwrap();
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    let never = || {
+        calls.fetch_add(1, Ordering::SeqCst);
+        false
+    };
+    let listed = simplices_until(&points, Restriction::Unimodular, &never).unwrap();
+    assert_eq!(listed, Some(all));
+    let calls = calls.into_inner();
+    assert!(calls >= 23, "{calls}");
+    for allowed in 0..calls {
+        let asked = std::sync::atomic::AtomicUsize::new(0);
+        let after = || asked.fetch_add(1, Ordering::SeqCst) >= allowed;
+        let listed = simplices_until(&points, Restriction::Unimodular, &after).unwrap();
+        assert_eq!(listed, None, "{allowed}");
+    }
 }

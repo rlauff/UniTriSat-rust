@@ -28,15 +28,11 @@ const TRIANGLE: &str = "[[0,0],[1,0],[0,1]]\n";
 fn direct_help_lists_flags_and_no_commands_or_dataset_paths() {
     let help = Cli::command().render_long_help().to_string();
     for flag in [
-        "--backend",
         "--solver",
         "--mode",
         "--regular",
-        "--regular-learn",
         "--flag",
         "--flag-sat",
-        "--flag-carrier",
-        "--break-symmetries",
         "--all",
         "--checkpoint",
         "--terminal-output",
@@ -44,7 +40,6 @@ fn direct_help_lists_flags_and_no_commands_or_dataset_paths() {
         "--parallel",
         "--find-all",
         "--flag-triangulation",
-        "--intersection-backend",
     ] {
         assert!(help.contains(flag), "missing {flag}: {help}");
     }
@@ -91,7 +86,7 @@ fn parallel_preserves_counts_statuses_and_original_indices() {
         format!("{}{}{}", TRIANGLE, "[[0,0],[2,0],[0,2]]\n", TRIANGLE),
     )
     .unwrap();
-    for mode in ["serial", "split", "incremental"] {
+    for mode in ["split", "compact"] {
         for extra in [&[][..], &["--max-solutions", "1"][..]] {
             let mut args = vec![
                 "--all",
@@ -168,18 +163,15 @@ fn direct_flags_work_before_or_after_filename_and_aliases_are_typed() {
         "--regular",
         "--find-all",
         "--flag-triangulation",
-        "--intersection-backend",
-        "gpu",
         "--solver",
         "cadical",
         "--mode",
-        "incremental",
+        "split",
         "input.txt",
     ])
     .unwrap();
-    let s = first.search.settings(ModeArg::Serial, Solver::Picosat);
-    assert_eq!(s.intersection_backend, IntersectionBackend::Gpu);
-    assert_eq!(s.mode, Mode::Incremental);
+    let s = first.search.settings(ModeArg::Compact, Solver::Picosat);
+    assert_eq!(s.mode, Mode::Split);
     assert_eq!(s.solver, unitrisat::Solver::Cadical);
     assert_eq!(s.goal, Goal::All);
     assert!(s.regular && s.flag);
@@ -188,17 +180,15 @@ fn direct_flags_work_before_or_after_filename_and_aliases_are_typed() {
         "--regular",
         "--all",
         "--flag",
-        "--backend",
-        "gpu",
         "--solver",
         "cadical",
         "--mode",
-        "incremental",
+        "split",
     ])
     .unwrap();
     assert_eq!(first.search, second.search);
     for args in [
-        &["input", "--backend", "x"][..],
+        &["input", "--mode", "x"][..],
         &["input", "--terminal-output", "all,running"],
         &["input", "--output-format", "json"],
         &["input", "--progress", "5"],
@@ -360,7 +350,6 @@ fn tsv_with_both_streams_on_terminal_never_redraws_over_result_rows() {
 #[test]
 fn kissat_conflicts_fail_during_parsing_before_input_is_opened() {
     for incompatible in [
-        vec!["--mode", "incremental"],
         vec!["--all"],
         vec!["--find-all"],
         vec!["--regular"],
@@ -380,34 +369,32 @@ fn kissat_conflicts_fail_during_parsing_before_input_is_opened() {
 #[test]
 #[cfg(not(windows))]
 fn kissat_valid_options_and_default_solver_are_preserved() {
-    for mode in ["serial", "split"] {
-        for device in ["cpu", "gpu"] {
-            let cli = parse(&[
-                "input",
-                "--solver",
-                "kissat",
-                "--mode",
-                mode,
-                "--backend",
-                device,
-                "--parallel=2",
-                "--timeout",
-                "1",
-                "--max-solutions",
-                "1",
-            ])
-            .unwrap();
-            assert_eq!(
-                cli.search.settings(ModeArg::Serial, Solver::Picosat).solver,
-                unitrisat::Solver::Kissat
-            );
-        }
+    for mode in ["compact", "split"] {
+        let cli = parse(&[
+            "input",
+            "--solver",
+            "kissat",
+            "--mode",
+            mode,
+            "--parallel=2",
+            "--timeout",
+            "1",
+            "--max-solutions",
+            "1",
+        ])
+        .unwrap();
+        assert_eq!(
+            cli.search
+                .settings(ModeArg::Compact, Solver::Picosat)
+                .solver,
+            unitrisat::Solver::Kissat
+        );
     }
     assert_eq!(
         parse(&["input"])
             .unwrap()
             .search
-            .settings(ModeArg::Serial, Solver::Picosat)
+            .settings(ModeArg::Compact, Solver::Picosat)
             .solver,
         unitrisat::Solver::PicoSat
     );
@@ -464,16 +451,12 @@ fn snapshot_inherits_settings_and_explicit_defaults_clear_saved_values() {
         input.to_str().unwrap(),
         "--all",
         "--regular",
-        "--regular-learn",
         "--flag",
         "--flag-sat",
-        "--break-symmetries",
         "--solver=cadical",
-        "--mode=incremental",
-        "--backend=gpu",
+        "--mode=split",
         "--simplices=nondegenerate",
         "--max-solutions=9",
-        "--max-regularity-tests=4",
         "--timeout=7",
         "--parallel=2",
         "--terminal-output=none",
@@ -488,12 +471,12 @@ fn snapshot_inherits_settings_and_explicit_defaults_clear_saved_values() {
         Session::open_positional(&checkpoint, None, |s, r| inherited.resolve(s, r)).unwrap();
     assert_eq!(restored.settings(), session.settings());
     assert_eq!(restored.runtime().unwrap(), session.runtime().unwrap());
-    let cap = parse(&[checkpoint.to_str().unwrap(), "--max-regularity-tests=2"]).unwrap();
+    let cap = parse(&[checkpoint.to_str().unwrap(), "--max-solutions=2"]).unwrap();
     assert_eq!(
         Session::open_positional(&checkpoint, None, |s, r| cap.resolve(s, r))
             .unwrap()
             .settings()
-            .max_regularity_tests
+            .max_solutions
             .unwrap()
             .get(),
         2
@@ -502,16 +485,12 @@ fn snapshot_inherits_settings_and_explicit_defaults_clear_saved_values() {
         checkpoint.to_str().unwrap(),
         "--find-all=false",
         "--regular=false",
-        "--regular-learn=false",
         "--flag-triangulation=false",
         "--flag-sat=false",
-        "--break-symmetries=false",
-        "--solver=picosat",
-        "--mode=serial",
-        "--intersection-backend=cpu",
+        "--solver=auto",
+        "--mode=auto",
         "--simplices=unimodular",
         "--max-solutions=0",
-        "--max-regularity-tests=0",
         "--timeout=0",
         "--parallel=0",
         "--terminal-output=all",
@@ -608,11 +587,7 @@ fn quiet_filtered_runs_and_table_only_keep_counts_and_stage_samples() {
         );
         assert_eq!(quiet.unwrap(), timed.unwrap());
         assert!(err.is_empty());
-        for stage in [
-            "Lattice geometry",
-            "Formula and intersections",
-            "Search and classification",
-        ] {
+        for stage in ["Lattice geometry", "Formula ", "Search and classification"] {
             let row = out.lines().find(|line| line.starts_with(stage)).unwrap();
             assert_eq!(row.split_whitespace().last(), Some("2"));
         }
@@ -627,7 +602,7 @@ fn flag_sat_is_independent_and_redundant_check_warns_even_when_quiet() {
     let parsed = parse(&[input.to_str().unwrap(), "--flag-sat"]).unwrap();
     assert!(parsed.search.flag_sat);
     assert!(!parsed.search.flag);
-    for mode in ["--mode=serial", "--mode=split", "--mode=incremental"] {
+    for mode in ["--mode=split", "--mode=compact"] {
         for solver in ["--solver=picosat", "--solver=cadical"] {
             let (result, out, err) = run(
                 &input,
@@ -712,83 +687,6 @@ fn resumed_flag_sat_override_preserves_completed_rows_and_warns() {
 }
 
 #[test]
-fn regular_learning_requires_regular_and_reports_observed_counts() {
-    assert!(parse(&["input", "--regular-learn"]).is_err());
-    assert!(parse(&["input", "--regular-learn", "--regular=false"]).is_err());
-    assert!(parse(&["input", "--regular-learn", "--regular", "--solver=kissat"]).is_err());
-    assert!(parse(&["input", "--regular-learn=false"]).is_ok());
-    let tree = tempfile::tempdir().unwrap();
-    let input = tree.path().join("points");
-    fs::write(&input, TRIANGLE).unwrap();
-    for mode in ["--mode=serial", "--mode=split", "--mode=incremental"] {
-        let (result, out, err) = run(
-            &input,
-            &[
-                "--regular",
-                "--regular-learn",
-                "--all",
-                mode,
-                "--terminal-output=none",
-                "--output-format=tsv",
-            ],
-        );
-        assert_eq!(result.unwrap().regular, 1);
-        let row = out.lines().find_map(Row::parse).unwrap();
-        assert_eq!((row.triangulations, row.regular), (1, 1));
-        assert!(err.contains("observed lower bounds"), "{err}");
-    }
-}
-
-#[test]
-fn resumed_learning_overrides_inherit_regular_and_preserve_completed_rows() {
-    let tree = tempfile::tempdir().unwrap();
-    let input = tree.path().join("points");
-    let checkpoint = tree.path().join("snapshot");
-    fs::write(&input, TRIANGLE.repeat(2)).unwrap();
-    let settings = Settings::default().with_regular(true);
-    let session = Session::open(Some(&input), None, Some(&checkpoint), Some(settings)).unwrap();
-    let old = Row {
-        index: 1,
-        status: crate::job::Status::Ok,
-        triangulations: 1,
-        regular: 1,
-        flag: 0,
-        quadratic: 0,
-        seconds: 0.125,
-    };
-    session.begin(1).unwrap();
-    session.finish(old).unwrap();
-    session.save().unwrap();
-    let changed = parse(&[checkpoint.to_str().unwrap(), "--regular-learn"]).unwrap();
-    let resumed =
-        Session::open_positional(&checkpoint, None, |s, r| changed.resolve(s, r)).unwrap();
-    assert!(resumed.settings().regular && resumed.settings().regular_learn);
-    assert_eq!(resumed.completed(1).unwrap(), Some(old));
-    assert!(
-        resumed
-            .warnings()
-            .iter()
-            .any(|w| w.contains("mixes different requests"))
-    );
-    resumed.save().unwrap();
-    let inherited = parse(&[checkpoint.to_str().unwrap()]).unwrap();
-    let restored =
-        Session::open_positional(&checkpoint, None, |s, r| inherited.resolve(s, r)).unwrap();
-    assert!(restored.settings().regular_learn);
-    let invalid = parse(&[checkpoint.to_str().unwrap(), "--regular=false"]).unwrap();
-    assert!(Session::open_positional(&checkpoint, None, |s, r| invalid.resolve(s, r)).is_err());
-    let disabled = parse(&[
-        checkpoint.to_str().unwrap(),
-        "--regular-learn=false",
-        "--regular=false",
-    ])
-    .unwrap();
-    let restored =
-        Session::open_positional(&checkpoint, None, |s, r| disabled.resolve(s, r)).unwrap();
-    assert!(!restored.settings().regular_learn && !restored.settings().regular);
-}
-
-#[test]
 fn flag_sat_regularity_omits_regular_count_without_a_warning() {
     let tree = tempfile::tempdir().unwrap();
     let input = tree.path().join("points");
@@ -833,7 +731,10 @@ fn flag_sat_regularity_omits_regular_count_without_a_warning() {
             assert_eq!(&row[1..4], &["ok", "1", "1"]);
         }
     }
-    let (_, out, err) = run(&input, &["--regular", "--flag", "--terminal-output=final"]);
+    let (_, out, err) = run(
+        &input,
+        &["--all", "--regular", "--flag", "--terminal-output=final"],
+    );
     assert!(err.is_empty());
     assert!(out.contains("Regularly Triangulatable:"));
 }
@@ -955,6 +856,37 @@ fn exhausted_unimodular_search_does_not_claim_absence_of_other_triangulations() 
 }
 
 #[test]
+fn a_direct_refutation_claims_no_more_than_it_shows() {
+    let tree = tempfile::tempdir().unwrap();
+    let input = tree.path().join("triangle");
+    // Its only unimodular triangulation is regular but not flag.
+    fs::write(&input, "[[0,0],[2,1],[1,2]]\n").unwrap();
+    for (options, label) in [
+        (&["--flag"][..], "No unimodular flag triangulation:"),
+        (&["--regular", "--flag"], "No quadratic triangulation:"),
+        (&["--flag-sat"], "No unimodular flag triangulation:"),
+        (
+            &["--regular", "--flag-sat"],
+            "No unimodular flag triangulation:",
+        ),
+    ] {
+        let (result, out, err) = run(&input, &[options, &["--terminal-output=final"]].concat());
+        assert!(result.is_ok() && err.is_empty(), "{err}");
+        assert_eq!(summary_value(&out, label), Some("1"), "{out}");
+        for claim in ["No unimodular triangulation:", "Triangulatable:"] {
+            assert_eq!(summary_value(&out, claim), None, "{out}");
+        }
+        assert_eq!(summary_value(&out, "Unknown / incomplete:"), None);
+    }
+    let (_, out, _) = run(&input, &["--flag", "--all", "--terminal-output=final"]);
+    assert_eq!(summary_value(&out, "Triangulatable:"), Some("1"));
+    assert_eq!(
+        summary_value(&out, "No unimodular triangulation:"),
+        Some("0")
+    );
+}
+
+#[test]
 fn different_request_results_are_retained_without_current_query_claims() {
     for parallel in ["--parallel=0", "--parallel=2"] {
         for old_flag_sat in [true, false] {
@@ -1033,7 +965,7 @@ fn different_request_results_are_retained_without_current_query_claims() {
                 checkpoint.to_str().unwrap(),
                 original,
                 "--solver=cadical",
-                "--mode=incremental",
+                "--mode=split",
             ])
             .unwrap();
             let restored =
@@ -1156,7 +1088,17 @@ fn printed_triangulations_match_the_counts_in_every_driver() {
             if filters.contains(&"--all") {
                 let mut sets: Vec<String> = lines
                     .iter()
-                    .map(|l| l["triangulations"].to_string())
+                    .map(|l| {
+                        // The order within a line depends on the threads.
+                        let mut all: Vec<String> = l["triangulations"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect();
+                        all.sort();
+                        all.join(" ")
+                    })
                     .collect();
                 sets.sort();
                 if let Some(previous) = &previous {
@@ -1265,153 +1207,16 @@ fn out_cannot_name_a_checkpoint_that_does_not_exist_yet() {
 }
 
 #[test]
-fn symmetry_breaking_parses_and_warns_even_with_quiet_output() {
-    assert!(!parse(&["input"]).unwrap().search.break_symmetries);
-    assert!(
-        parse(&["input", "--break-symmetries"])
-            .unwrap()
-            .search
-            .break_symmetries
-    );
-    assert!(
-        !parse(&["input", "--break-symmetries=false"])
-            .unwrap()
-            .search
-            .break_symmetries
-    );
-    let tree = tempfile::tempdir().unwrap();
-    let input = tree.path().join("points");
-    fs::write(&input, "[[0,0],[1,0],[1,1],[0,1]]\n").unwrap();
-    let (first, _, warning) = run(&input, &["--break-symmetries", "--terminal-output=none"]);
-    assert_eq!(first.unwrap().triangulatable, 1);
-    assert!(
-        warning.contains("preserves requested existence conclusions"),
-        "{warning}"
-    );
-    assert!(warning.contains("observed lower bounds"), "{warning}");
-    assert!(warning.contains("not exact orbit counts"), "{warning}");
-    let (all, out, warning) = run(
-        &input,
-        &[
-            "--break-symmetries",
-            "--all",
-            "--terminal-output=none",
-            "--output-format=tsv",
-        ],
-    );
-    assert_eq!(all.unwrap().triangulatable, 1);
-    assert_eq!(out.lines().find_map(Row::parse).unwrap().triangulations, 2);
-    assert!(warning.contains("ignored with --all"), "{warning}");
-    assert!(!warning.contains("observed lower bounds"), "{warning}");
-}
-
-#[test]
-fn resumed_symmetry_override_preserves_the_query_and_completed_rows() {
-    let tree = tempfile::tempdir().unwrap();
-    let input = tree.path().join("points");
-    let checkpoint = tree.path().join("snapshot");
-    fs::write(&input, TRIANGLE.repeat(2)).unwrap();
-    let session = Session::open(
-        Some(&input),
-        None,
-        Some(&checkpoint),
-        Some(Settings::default()),
-    )
-    .unwrap();
-    let old = Row {
-        index: 1,
-        status: Status::Ok,
-        triangulations: 1,
-        regular: 0,
-        flag: 0,
-        quadratic: 0,
-        seconds: 0.125,
-    };
-    session.begin(1).unwrap();
-    session.finish(old).unwrap();
-    session.save().unwrap();
-    let changed = parse(&[checkpoint.to_str().unwrap(), "--break-symmetries"]).unwrap();
-    let resumed =
-        Session::open_positional(&checkpoint, None, |s, r| changed.resolve(s, r)).unwrap();
-    assert!(resumed.settings().break_symmetries);
-    assert_eq!(resumed.completed(1).unwrap(), Some(old));
-    assert!(
-        !resumed
-            .warnings()
-            .iter()
-            .any(|w| w.contains("mixes different requests"))
-    );
-    resumed.save().unwrap();
-    let inherited = parse(&[checkpoint.to_str().unwrap()]).unwrap();
-    let restored =
-        Session::open_positional(&checkpoint, None, |s, r| inherited.resolve(s, r)).unwrap();
-    assert!(restored.settings().break_symmetries);
-    let disabled = parse(&[checkpoint.to_str().unwrap(), "--break-symmetries=false"]).unwrap();
-    let restored =
-        Session::open_positional(&checkpoint, None, |s, r| disabled.resolve(s, r)).unwrap();
-    assert!(!restored.settings().break_symmetries);
-    assert_eq!(restored.completed(1).unwrap(), Some(old));
-    assert!(
-        !restored
-            .warnings()
-            .iter()
-            .any(|w| w.contains("mixes different requests"))
-    );
-}
-
-#[test]
-fn flag_carrier_parsing_requires_supported_solver_and_unimodular_simplices() {
-    assert!(!parse(&["input"]).unwrap().search.flag_carrier);
-    let parsed = parse(&["input", "--flag-carrier"]).unwrap();
-    assert!(parsed.search.flag_carrier);
-    assert!(!parsed.search.flag);
-    assert!(
-        parsed
-            .search
-            .settings(ModeArg::Serial, Solver::Picosat)
-            .checks_flag()
-    );
-    assert!(
-        !parse(&["input", "--flag-carrier=false"])
-            .unwrap()
-            .search
-            .flag_carrier
-    );
-    assert!(
-        parse(&[
-            "input",
-            "--flag-carrier",
-            "--flag-sat",
-            "--regular",
-            "--all"
-        ])
-        .is_ok()
-    );
-    assert!(parse(&["input", "--flag-carrier", "--simplices=nondegenerate"]).is_err());
-    assert!(parse(&["input", "--flag-carrier", "--solver=kissat"]).is_err());
-    assert!(
-        parse(&[
-            "input",
-            "--flag-carrier",
-            "--regular",
-            "--max-regularity-tests=1"
-        ])
-        .is_ok()
-    );
-    assert!(parse(&["input", "--flag-carrier", "--max-regularity-tests=1"]).is_err());
-}
-
-#[test]
-fn flag_carrier_outputs_measured_flag_counts_in_every_mode() {
+fn flag_sat_outputs_measured_flag_counts_in_every_mode() {
     let tree = tempfile::tempdir().unwrap();
     let input = tree.path().join("square");
     fs::write(&input, "[[0,0],[1,0],[1,1],[0,1]]\n").unwrap();
-    for mode in ["--mode=serial", "--mode=split", "--mode=incremental"] {
+    for mode in ["--mode=split", "--mode=compact"] {
         for regular in ["--regular=false", "--regular"] {
             let (result, out, err) = run(
                 &input,
                 &[
-                    "--flag-carrier",
+                    "--flag-sat",
                     "--all",
                     regular,
                     mode,
@@ -1422,7 +1227,6 @@ fn flag_carrier_outputs_measured_flag_counts_in_every_mode() {
             assert_eq!(result.flag, 1);
             assert_eq!(result.quadratic, u64::from(regular == "--regular"));
             assert!(err.is_empty(), "{err}");
-            assert!(out.contains("carrier SAT + exact check"));
             assert_eq!(summary_value(&out, "Triangulatable:"), None);
             assert_eq!(summary_value(&out, "Regularly Triangulatable:"), None);
             assert_eq!(summary_value(&out, "Flag Triangulatable:"), Some("1"));
@@ -1433,7 +1237,7 @@ fn flag_carrier_outputs_measured_flag_counts_in_every_mode() {
             let (_, tsv, err) = run(
                 &input,
                 &[
-                    "--flag-carrier",
+                    "--flag-sat",
                     "--all",
                     regular,
                     mode,
@@ -1455,7 +1259,7 @@ fn flag_carrier_outputs_measured_flag_counts_in_every_mode() {
 }
 
 #[test]
-fn flag_carrier_rejected_models_prove_only_no_flag_target() {
+fn rejected_nonflag_models_prove_only_no_flag_target() {
     let tree = tempfile::tempdir().unwrap();
     let input = tree.path().join("nonflag");
     // Its unimodular star has a missing four-vertex face, beyond levels 2/3.
@@ -1464,10 +1268,8 @@ fn flag_carrier_rejected_models_prove_only_no_flag_target() {
         let (_, out, err) = run(
             &input,
             &[
-                "--flag-carrier",
-                "--regular",
-                "--all",
-                "--max-regularity-tests=1",
+                "--flag",
+                "--mode=compact",
                 parallel,
                 "--terminal-output=running,final",
             ],
@@ -1480,8 +1282,6 @@ fn flag_carrier_rejected_models_prove_only_no_flag_target() {
         assert_eq!(summary_value(&out, "No unimodular triangulation:"), None);
         assert_eq!(summary_value(&out, "Unknown / incomplete:"), None);
         assert_eq!(summary_value(&out, "Flag Triangulatable:"), Some("0"));
-        assert_eq!(summary_value(&out, "Quadratic Triangulatable:"), Some("0"));
-        assert!(!out.contains("reglimit"));
         if parallel == "--parallel=0" {
             assert_eq!(summary_value(&out, "Non-flag triangulations:"), Some("1"));
         } else {
@@ -1491,75 +1291,128 @@ fn flag_carrier_rejected_models_prove_only_no_flag_target() {
 }
 
 #[test]
-fn resumed_flag_carrier_inherits_overrides_and_marks_changed_request() {
+fn the_default_mode_depends_on_the_goal_and_an_explicit_one_wins() {
     let tree = tempfile::tempdir().unwrap();
     let input = tree.path().join("points");
-    let checkpoint = tree.path().join("snapshot");
-    fs::write(&input, TRIANGLE.repeat(2)).unwrap();
-    let session = Session::open(
-        Some(&input),
-        None,
-        Some(&checkpoint),
-        Some(Settings::default()),
-    )
-    .unwrap();
-    let old = Row {
-        index: 1,
-        status: Status::Ok,
-        triangulations: 1,
-        regular: 0,
-        flag: 0,
-        quadratic: 0,
-        seconds: 0.125,
-    };
-    session.begin(1).unwrap();
-    session.finish(old).unwrap();
-    session.save().unwrap();
-    let changed = parse(&[checkpoint.to_str().unwrap(), "--flag-carrier"]).unwrap();
-    let resumed =
-        Session::open_positional(&checkpoint, None, |s, r| changed.resolve(s, r)).unwrap();
-    assert!(resumed.settings().flag_carrier);
-    assert_eq!(resumed.completed(1).unwrap(), Some(old));
-    assert!(
-        resumed
-            .warnings()
-            .iter()
-            .any(|w| w.contains("--flag-carrier") && w.contains("almost never"))
-    );
-    assert!(
-        resumed
-            .warnings()
-            .iter()
-            .any(|w| w.contains("mixes different requests"))
-    );
-    resumed.save().unwrap();
-    let inherited = parse(&[checkpoint.to_str().unwrap()]).unwrap();
-    let restored =
-        Session::open_positional(&checkpoint, None, |s, r| inherited.resolve(s, r)).unwrap();
-    assert!(restored.settings().flag_carrier);
-    let (_, output, warning) = run(
-        &checkpoint,
-        &["--output-format=tsv", "--terminal-output=none"],
-    );
-    assert!(
-        output
-            .lines()
-            .any(|line| line.starts_with("1\thistorical\t?\t")),
-        "{output}"
-    );
-    assert!(warning.contains("mixes different requests"));
-    let disabled = parse(&[checkpoint.to_str().unwrap(), "--flag-carrier=false"]).unwrap();
-    let restored =
-        Session::open_positional(&checkpoint, None, |s, r| disabled.resolve(s, r)).unwrap();
-    assert!(!restored.settings().flag_carrier);
-    assert!(
-        !restored
-            .warnings()
-            .iter()
-            .any(|w| w.contains("mixes different requests"))
-    );
-    for incompatible in ["--simplices=nondegenerate", "--solver=kissat"] {
-        let changed = parse(&[checkpoint.to_str().unwrap(), incompatible]).unwrap();
-        assert!(Session::open_positional(&checkpoint, None, |s, r| changed.resolve(s, r)).is_err());
+    fs::write(&input, TRIANGLE).unwrap();
+    let path = input.to_str().unwrap();
+    for (flags, expected) in [
+        (vec![], Mode::Compact),
+        (vec!["--all"], Mode::Compact),
+        (vec!["--mode=split"], Mode::Split),
+        (vec!["--all", "--mode=compact"], Mode::Compact),
+    ] {
+        let checkpoint = tree.path().join("saved");
+        let cli = parse(&[&[path], flags.as_slice()].concat()).unwrap();
+        let session =
+            Session::open_positional(&input, Some(&checkpoint), |s, r| cli.resolve(s, r)).unwrap();
+        assert_eq!(session.settings().effective_mode(), expected, "{flags:?}");
+        session.save().unwrap();
+        // A resumed run keeps it, unless told otherwise.
+        let saved = checkpoint.to_str().unwrap();
+        for (mode, expected) in [(None, expected), (Some("--mode=split"), Mode::Split)] {
+            let cli = parse(&[saved].into_iter().chain(mode).collect::<Vec<_>>()).unwrap();
+            let resumed =
+                Session::open_positional(&checkpoint, None, |s, r| cli.resolve(s, r)).unwrap();
+            assert_eq!(resumed.settings().effective_mode(), expected, "{flags:?}");
+            // Small candidate sets are tried unless a mode was given.
+            assert_eq!(
+                resumed.settings().small_sets_first(),
+                flags.is_empty() && mode.is_none(),
+                "{flags:?} {mode:?}"
+            );
+        }
+        fs::remove_file(&checkpoint).unwrap();
+    }
+}
+
+#[test]
+fn removed_options_say_what_replaces_them() {
+    for (args, parts) in [
+        (
+            &["--mode=incremental"][..],
+            [
+                "--mode=incremental was removed\n  ",
+                "\n  hint: leave out --mode",
+            ],
+        ),
+        (
+            &["--mode=serial"],
+            [
+                "--mode=serial was removed\n  ",
+                "\n  hint: leave out --mode, or use --mode=compact",
+            ],
+        ),
+        (
+            &["--backend=gpu"],
+            [
+                "--backend was removed, and with it the GPU support\n  ",
+                "\n  hint: leave out --backend\n",
+            ],
+        ),
+        (
+            &["--intersection-backend", "cpu"],
+            ["--backend was removed", "\n  hint: leave out --backend\n"],
+        ),
+        (
+            &["--mode", "incremental"],
+            ["--mode=incremental was removed\n  ", "--mode=split\n"],
+        ),
+        (
+            &["--regular-learn"],
+            ["--regular-learn was removed\n  ", "\n  hint: leave it out"],
+        ),
+        (
+            &["--flag-carrier=true"],
+            [
+                "--flag-carrier was removed\n  ",
+                "\n  hint: use --flag, or --flag-sat",
+            ],
+        ),
+        (
+            &["--regular", "--max-regularity-tests", "5"],
+            [
+                "--max-regularity-tests was removed\n  ",
+                "\n  hint: leave it out",
+            ],
+        ),
+        (
+            &["--short-first"],
+            ["--short-first was removed\n  ", "\n  hint: leave it out"],
+        ),
+        (
+            &["--short-first=false"],
+            ["--short-first was removed\n  ", "hint: use --mode=compact"],
+        ),
+        (
+            &["--all", "--break-symmetries"],
+            [
+                "--break-symmetries was removed\n  ",
+                "\n  hint: leave it out",
+            ],
+        ),
+    ] {
+        let error = parse(&[&["polytopes.txt"], args].concat()).unwrap_err();
+        assert_eq!(error.exit_code(), 2);
+        for part in parts {
+            assert!(error.to_string().contains(part), "{error}");
+        }
+    }
+}
+
+#[test]
+fn small_candidate_sets_are_the_default_for_first_searches_only() {
+    for (flags, expected) in [
+        (&[][..], true),
+        (&["--regular", "--flag-sat"], true),
+        (&["--all"], false),
+        (&["--simplices=nondegenerate"], false),
+        (&["--mode=compact"], false),
+        (&["--mode=split"], false),
+    ] {
+        let cli = parse(&[&["polytopes.txt"], flags].concat()).unwrap();
+        let settings = cli.search.settings(ModeArg::Auto, Solver::Picosat);
+        assert_eq!(settings.small_sets_first(), expected, "{flags:?}");
+        assert!(settings.validate().is_ok(), "{flags:?}");
     }
 }

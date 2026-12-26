@@ -59,6 +59,8 @@ pub struct Geometry {
     faces: Faces,
     count: usize,
     kind: Simplices,
+    /// Whether `labels` has every simplex of `kind`.
+    complete: bool,
 }
 
 impl fmt::Debug for Geometry {
@@ -69,6 +71,7 @@ impl fmt::Debug for Geometry {
             .field("points", &self.projected.rows())
             .field("simplices", &self.count)
             .field("kind", &self.kind)
+            .field("has_all_simplices", &self.complete)
             .finish_non_exhaustive()
     }
 }
@@ -102,53 +105,118 @@ impl Geometry {
     /// ```
     pub fn new(vertices: &Matrix, simplices: Simplices) -> Result<Self, Error> {
         panic::catch_unwind(AssertUnwindSafe(|| {
-            Self::build::<false>(vertices, simplices, &mut |_| {})
+            Self::build::<false>(vertices, simplices, &|| false, &mut |_| {})
         }))
         .map_err(|payload| Error::panic(payload.as_ref()))?
+        // Never interrupted, so there is a geometry.
+        .and_then(|geometry| geometry.ok_or(Inner::Points(lattice::PointsError::Empty)))
         .map_err(Error::from)
     }
 
     /// [`Self::new`], reporting the point and simplex counts as they are
-    /// known when `PROGRESS` is set.
+    /// known when `PROGRESS` is set. If `interrupted` returned `true`: `None`
+    /// while the lattice points were listed, and later a geometry without any
+    /// simplex, which is not [`Self::has_all_simplices`].
     pub(crate) fn build<const PROGRESS: bool>(
         vertices: &Matrix,
         kind: Simplices,
+        interrupted: &(dyn Fn() -> bool + Sync),
         observer: &mut impl FnMut(Progress),
-    ) -> Result<Self, Inner> {
+    ) -> Result<Option<Self>, Inner> {
+        let Some(mut geometry) =
+            Self::without_candidates::<PROGRESS>(vertices, kind, interrupted, observer)?
+        else {
+            return Ok(None);
+        };
+        geometry.list_candidates::<PROGRESS>(interrupted, observer)?;
+        Ok(Some(geometry))
+    }
+
+    /// Lists all simplices; none if `interrupted` returned `true`.
+    pub(crate) fn list_candidates<const PROGRESS: bool>(
+        &mut self,
+        interrupted: &(dyn Fn() -> bool + Sync),
+        observer: &mut impl FnMut(Progress),
+    ) -> Result<(), Inner> {
+        let kind = self.kind.to_core();
+        let labels = lattice::simplices_until(&self.projected, kind, interrupted)?;
+        if let Some(labels) = labels {
+            self.set_candidates::<PROGRESS>(labels, true, interrupted, observer)?;
+        }
+        Ok(())
+    }
+
+    /// The polytope and its lattice points, with no candidate simplex yet;
+    /// `None` if `interrupted` returned `true` while the points were listed.
+    pub(crate) fn without_candidates<const PROGRESS: bool>(
+        vertices: &Matrix,
+        kind: Simplices,
+        interrupted: &(dyn Fn() -> bool + Sync),
+        observer: &mut impl FnMut(Progress),
+    ) -> Result<Option<Self>, Inner> {
         let projected = lattice::project_to_full_dimension(vertices)?;
         let full = projected.as_ref().unwrap_or(vertices);
         let facets = hull::facets(full)?;
-        let points = lattice::lattice_points(full, &facets)?;
+        let Some(points) = lattice::lattice_points_until(full, &facets, interrupted)? else {
+            return Ok(None);
+        };
         if PROGRESS {
             observer(Progress::Points {
                 count: points.rows(),
             });
         }
-        let labels = lattice::simplices(&points, kind.to_core())?;
-        let count = points
-            .columns()
-            .checked_add(1)
-            .and_then(|width| labels.len().checked_div(width))
-            .unwrap_or(0);
-        if PROGRESS {
-            observer(Progress::Simplices { count });
-        }
-        let faces = lattice::faces(&points, &facets, &labels)?;
+        let faces = lattice::faces(&points, &facets, &[])?;
         // Mapped points lie in the bounding box of the input vertices, so
         // they cannot overflow.
         let input = match &projected {
             Some(projected) => Some(Embedding::new(vertices, projected)?.apply(&points)?),
             None => None,
         };
-        Ok(Self {
+        Ok(Some(Self {
             projected: points,
             input,
             facets,
-            labels,
+            labels: Vec::new(),
             faces,
-            count,
+            count: 0,
             kind,
-        })
+            complete: false,
+        }))
+    }
+
+    /// Replaces the candidate simplices by the ones with these point labels;
+    /// `complete` if they are all of this kind. Leaves none and returns
+    /// `false` if `interrupted` returned `true`.
+    pub(crate) fn set_candidates<const PROGRESS: bool>(
+        &mut self,
+        labels: Vec<u32>,
+        complete: bool,
+        interrupted: &(dyn Fn() -> bool + Sync),
+        observer: &mut impl FnMut(Progress),
+    ) -> Result<bool, Inner> {
+        self.clear_candidates()?;
+        let count = labels.len().checked_div(self.width()).unwrap_or(0);
+        if PROGRESS {
+            observer(Progress::Simplices { count });
+        }
+        let faces = lattice::faces_until(&self.projected, &self.facets, &labels, interrupted)?;
+        let Some(faces) = faces else {
+            return Ok(false);
+        };
+        self.faces = faces;
+        self.labels = labels;
+        self.count = count;
+        self.complete = complete;
+        Ok(true)
+    }
+
+    /// Removes and frees the candidate simplices.
+    pub(crate) fn clear_candidates(&mut self) -> Result<(), Inner> {
+        self.labels = Vec::new();
+        self.faces = lattice::faces(&self.projected, &self.facets, &[])?;
+        self.count = 0;
+        self.complete = false;
+        Ok(())
     }
 
     /// The affine dimension of the polytope: the number of columns of
@@ -231,7 +299,27 @@ impl Geometry {
         self.kind
     }
 
-    /// The number of candidate simplices.
+    /// Whether the candidate simplices are all simplices of
+    /// [`Self::simplices_kind`] in the polytope.
+    ///
+    /// Always `true` for a geometry from [`Geometry::new`]. `false` for the
+    /// geometry in the report of a first-target search that ended with a
+    /// restricted candidate set, of any search that ended without a candidate
+    /// set ([`Mode::Auto`]),
+    /// or of a search stopped while listing the simplices: that geometry
+    /// resolves the reported triangulations, but cannot be searched again
+    /// ([`SettingsError::PartialGeometry`]).
+    ///
+    /// [`Mode::Auto`]: crate::Mode::Auto
+    /// [`SettingsError::PartialGeometry`]: crate::SettingsError::PartialGeometry
+    #[must_use]
+    pub fn has_all_simplices(&self) -> bool {
+        self.complete
+    }
+
+    /// The number of candidate simplices. After a
+    /// search of [`Mode::Auto`](crate::Mode::Auto), that of
+    /// the last set searched, unless [`Self::has_all_simplices`].
     #[must_use]
     pub fn simplex_count(&self) -> usize {
         self.count
@@ -355,7 +443,6 @@ impl Geometry {
     }
 
     /// The hull facets in projected coordinates, as the core type.
-    #[cfg(feature = "unstable")]
     pub(crate) fn hull_facets(&self) -> &[Facet] {
         &self.facets
     }
@@ -479,7 +566,7 @@ impl<'g> Triangulation<'g> {
     /// # Errors
     ///
     /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported) for more
-    /// than 1024 lattice points.
+    /// than 5120 lattice points.
     ///
     /// # Examples
     ///
@@ -565,7 +652,8 @@ impl<'g> Triangulation<'g> {
 }
 
 /// Exact integer heights, one per lattice point, that induce a regular
-/// triangulation; from [`Triangulation::regularity_witness`].
+/// triangulation; from [`Triangulation::regularity_witness`] or
+/// [`Report::heights`](crate::Report::heights).
 ///
 /// Lift every vertex `p` of the triangulation to `(p, h(p))`: the lower
 /// faces of the convex hull of the lifted points project to exactly the
@@ -574,7 +662,7 @@ impl<'g> Triangulation<'g> {
 ///
 /// - **`None` entries:** points that are not vertices of the triangulation
 ///   have no height; any sufficiently large height works for them.
-/// - **Scaling:** the LP solution is rational. It is multiplied by the
+/// - **Scaling:** an LP solution is rational. It is multiplied by the
 ///   least common multiple of its denominators and divided by the greatest
 ///   common divisor of the results, so the heights are coprime integers.
 ///   Heights inducing a triangulation are never unique (adding an affine
@@ -613,6 +701,25 @@ impl Heights {
             }
         }
         Self { heights }
+    }
+
+    /// Heights of all points, scaled to coprime integers.
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "rug integers cannot overflow; the divisor is above 1"
+    )]
+    pub(crate) fn of_all(mut heights: Vec<Integer>) -> Self {
+        let gcd = heights
+            .iter()
+            .fold(Integer::new(), |gcd, height| gcd.gcd(height));
+        if gcd > 1 {
+            for height in &mut heights {
+                height.div_exact_mut(&gcd);
+            }
+        }
+        Self {
+            heights: heights.into_iter().map(Some).collect(),
+        }
     }
 
     /// The number of lattice points, with or without a height.

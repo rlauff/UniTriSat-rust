@@ -6,17 +6,11 @@ non-flag ones. Combining them keeps the independent check and prints a warning
 that it is redundant. The library option is `unitrisat::Settings::flag_sat`
 (`Settings::with_flag_sat(true)`).
 
-The encoding works with serial, split and incremental solving, and with CPU or
-GPU intersection generation. Kissat supports it in first-solution serial/split
-searches; its existing restrictions on `--flag`, `--regular`, `--all` and
-incremental mode still apply. Boolean resume settings are restored unless
+The encoding works in every solving mode. Kissat supports it in first-solution
+searches; its existing restrictions on `--flag`, `--regular` and `--all` still
+apply. Boolean resume settings are restored unless
 explicitly overridden, for example `--flag-sat=false`. Enabling it on resume
 keeps completed results and warns about the changed request.
-
-For the separate level-2/3 carrier pruning option, see
-[carrier filtering](FLAG_CARRIER.md). `--flag-carrier` always includes an exact
-flag check because its SAT constraints alone are not sufficient. Both options
-can be combined; `--flag-sat` retains its existing complete flag encoding.
 
 ## Encoding and correctness
 
@@ -87,9 +81,3 @@ counters. `--flag` still reports actual completed checks. An exhausted encoded
 search proves no flag triangulation using the selected simplex restriction;
 with unimodular simplices it does not exclude other flag triangulations.
 Existing cap and timeout rules still make incomplete counts lower bounds.
-
-When combined with `--regular --regular-learn`, learned clauses can also skip
-nonregular flag triangulations. The flag count and the
-internal encountered-triangulation count are then observed lower bounds on all
-flag triangulations using the selected simplex restriction. Requested regular/quadratic target counts retain their
-complete-search meaning. See [regularity learning](REGULAR_LEARNING.md).

@@ -1,9 +1,8 @@
 use super::*;
-use crate::cnf::formula;
+use crate::cnf::compact;
 use crate::enumerate::{self, Goal, Keep, Options, Outcome};
 use crate::families::{cross_polytope, hypercube, scaled_simplex};
 use crate::hull::facets;
-use crate::intersect::intersecting_pairs;
 use crate::lattice::{Restriction, faces, lattice_points, simplices};
 use crate::matrix::Matrix;
 use crate::solve::Backend;
@@ -105,7 +104,9 @@ fn cycle(n: u32) -> Vec<u32> {
 
 #[test]
 fn every_mask_width() {
-    for n in [4, 63, 64, 65, 127, 128, 129, 256, 257, 512, 513, 1023, 1024] {
+    for n in [
+        4, 63, 64, 65, 127, 128, 129, 256, 257, 512, 513, 1023, 1024, 1025, 5119, 5120,
+    ] {
         assert!(verdict(&cycle(n), 2, n as usize), "cycle {n}");
         // A triangle at the highest labels, a path below it.
         let mut edges: Vec<[u32; 2]> = (0..n - 4).map(|i| [i, i + 1]).collect();
@@ -113,12 +114,12 @@ fn every_mask_width() {
         let rows: Vec<u32> = edges.into_iter().flatten().collect();
         assert!(!verdict(&rows, 2, n as usize), "triangle {n}");
         // The same complexes with a larger point count (wider masks).
-        assert!(verdict(&cycle(n), 2, 1024));
-        assert!(!verdict(&rows, 2, 1024));
+        assert!(verdict(&cycle(n), 2, MAX_POINTS));
+        assert!(!verdict(&rows, 2, MAX_POINTS));
     }
     assert_eq!(
-        Flag::new(&cycle(4), 2, 1025),
-        Err(FlagError::TooManyPoints(1025))
+        Flag::new(&cycle(4), 2, MAX_POINTS + 1),
+        Err(FlagError::TooManyPoints(MAX_POINTS + 1))
     );
 }
 
@@ -251,8 +252,8 @@ fn enumerate_with_flag(
     let labels = simplices(&points, restriction).unwrap();
     let width = points.columns() + 1;
     let faces = faces(&points, &hull, &labels).unwrap();
-    let pairs = intersecting_pairs(points.values(), points.columns(), &labels).unwrap();
-    let cnf = formula(labels.len() / width, &pairs, &faces).unwrap();
+    let central = crate::lattice::central(&points, &labels, &faces).unwrap();
+    let cnf = compact(labels.len() / width, &faces, &central).unwrap();
     let flag = Flag::new(&labels, width, points.rows()).unwrap();
     let options = |keep| Options {
         backend: Backend::PicoSat,
@@ -337,9 +338,8 @@ fn parallel_split_counts_the_same() {
     let points = lattice_points(&vertices, &hull).unwrap();
     let labels = simplices(&points, Restriction::Unimodular).unwrap();
     let faces = faces(&points, &hull, &labels).unwrap();
-    let pairs = intersecting_pairs(points.values(), points.columns(), &labels).unwrap();
-    let cnf = formula(labels.len() / 4, &pairs, &faces).unwrap();
     let central = crate::lattice::central(&points, &labels, &faces).unwrap();
+    let cnf = compact(labels.len() / 4, &faces, &central).unwrap();
     let flag = Flag::new(&labels, 4, points.rows()).unwrap();
     let options = Options {
         backend: Backend::Cadical,
@@ -355,7 +355,15 @@ fn parallel_split_counts_the_same() {
         .build()
         .unwrap();
     let split = pool
-        .install(|| enumerate::parallel_split(&cnf, central.simplices(), &options, &flag))
+        .install(|| {
+            enumerate::split(
+                rayon::current_num_threads(),
+                &cnf,
+                central.simplices(),
+                &options,
+                &flag,
+            )
+        })
         .unwrap();
     assert_eq!((split.found, split.targets), (serial.found, serial.targets));
     assert_eq!(serial.found, 192);

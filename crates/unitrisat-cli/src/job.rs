@@ -9,8 +9,8 @@ use std::{
     ops::ControlFlow,
     time::Instant,
 };
-pub use unitrisat::{IntersectionBackend, Mode, Settings, SettingsError};
 use unitrisat::{Matrix, Outcome, Report, Retain, Search, Triangulation};
+pub use unitrisat::{Mode, Settings, SettingsError};
 
 /// The header line of a TSV result file.
 pub const TSV_HEADER: &str =
@@ -19,20 +19,12 @@ pub const TSV_HEADER: &str =
 /// The status column of a [`Row`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Status {
-    /// The requested search completed. With regularity conflict learning,
-    /// regular targets are exact but visited-candidate counts can omit
-    /// nonregular triangulations pruned by learned clauses. First-target
-    /// searches report encountered counts, which may omit symmetry-equivalent
-    /// candidates even when the requested target is proved absent.
+    /// The requested search completed. First-target
+    /// searches report encountered counts.
     Ok,
     /// The search was cut short by the solution cap or the timeout: the
     /// counts are lower bounds.
     Capped,
-    /// The regularity-test cap skipped a test before any regular
-    /// triangulation was seen: the regular count is a lower bound. Encountered
-    /// triangulation/flag counts can also be lower bounds when learning prunes
-    /// candidates; the completed quadratic target count remains exact.
-    RegLimit,
     /// No result: the polytope was skipped or its job failed. The row has
     /// no counts (written as -1).
     Skipped,
@@ -40,14 +32,13 @@ pub enum Status {
 
 impl Status {
     /// Every status, the closed vocabulary of the result rows.
-    pub const ALL: [Self; 4] = [Self::Ok, Self::Capped, Self::RegLimit, Self::Skipped];
+    pub const ALL: [Self; 3] = [Self::Ok, Self::Capped, Self::Skipped];
 
     /// The status as written in a result row.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Ok => "ok",
             Self::Capped => "capped",
-            Self::RegLimit => "reglimit",
             Self::Skipped => "skipped",
         }
     }
@@ -162,7 +153,7 @@ impl Row {
         let counts = &report.counts;
         Self {
             index,
-            status: status(report.outcome, counts.regularity_limited),
+            status: status(report.outcome),
             triangulations: counts.triangulations,
             // Under a flag restriction the library reports the regular flag
             // triangulations as quadratic only; rows keep them in both columns.
@@ -174,12 +165,9 @@ impl Row {
     }
 }
 
-/// The row status of a search that ended with `outcome`; `limited` says
-/// that the regularity-test cap skipped a test before any regular
-/// triangulation was seen.
-pub(crate) fn status(outcome: Outcome, limited: bool) -> Status {
+/// The row status of a search that ended with `outcome`.
+pub(crate) fn status(outcome: Outcome) -> Status {
     match outcome {
-        Outcome::Complete | Outcome::Found if limited => Status::RegLimit,
         Outcome::Complete | Outcome::Found => Status::Ok,
         // A lower bound, never `ok`.
         _ => Status::Capped,
@@ -204,7 +192,7 @@ pub enum JobError {
 /// example `hull: ...`; settings conflicts in terms of the flags.
 fn message(error: &unitrisat::Error) -> String {
     if let Some(settings) = error.settings() {
-        return crate::cli::settings_message(settings);
+        return crate::cli::settings_message(settings).replace('\n', "; ");
     }
     let mut message = error.to_string();
     let mut cause = std::error::Error::source(error);
@@ -221,7 +209,7 @@ fn message(error: &unitrisat::Error) -> String {
 pub struct StageTimes {
     /// Projection, hull, lattice points, simplices and faces.
     pub lattice: f64,
-    /// Formula and (except incremental mode) intersections.
+    /// Formula.
     pub formula: f64,
     /// Classifier setup, search and classification.
     pub search: f64,
@@ -253,13 +241,6 @@ pub enum Progress {
     },
     /// Formula construction is complete; classifier setup and search begin.
     Solving,
-    /// Live counters from incremental solving.
-    Incremental {
-        /// Intersection clauses successfully inserted into the solver.
-        clauses_added: usize,
-        /// Solver calls that actually returned a stopped status.
-        interruptions: u64,
-    },
     /// Live classification counts.
     Classification {
         /// Triangulations reached by classification, including in-flight tests.
@@ -290,14 +271,6 @@ impl Progress {
             P::Points { count, .. } => Self::Points { count },
             P::Simplices { count, .. } => Self::Simplices { count },
             P::Solving => Self::Solving,
-            P::Incremental {
-                clauses_added,
-                interruptions,
-                ..
-            } => Self::Incremental {
-                clauses_added,
-                interruptions,
-            },
             P::Classification {
                 triangulations,
                 regular,
@@ -352,7 +325,8 @@ pub struct Stream {
     /// Exact search termination reason.
     pub outcome: Outcome,
     /// Lattice points in the input coordinates, indexed by
-    /// [`Target::point_indices`].
+    /// [`Target::point_indices`]; only the given vertices if a limit ended the
+    /// search while the lattice points were listed.
     pub points: Matrix,
     /// Wall times of consecutive pipeline stages.
     pub timings: StageTimes,
@@ -365,7 +339,9 @@ pub struct Detailed {
     pub row: Row,
     /// Exact search termination reason.
     pub outcome: Outcome,
-    /// Lattice points in the effective full-dimensional coordinates.
+    /// Lattice points in the effective full-dimensional coordinates; the
+    /// given vertices, with no simplex, if a limit ended the search while the
+    /// lattice points were listed.
     pub points: Matrix,
     /// Flat simplex vertex indices into `points`.
     pub simplices: Vec<u32>,
@@ -431,7 +407,7 @@ fn streaming(
 ) -> Result<Stream, JobError> {
     let start = Instant::now();
     let search = Search::new(vertices, settings)
-        .keep_geometry()
+        .keep_last_geometry()
         .for_each_target(|candidate| {
             if sink(Target(candidate.triangulation())) {
                 ControlFlow::Continue(())
@@ -453,10 +429,11 @@ fn streaming(
     }
     let row = Row::from_report(index, &report, seconds(start));
     let timings = report.timings.into();
+    // Without a geometry a limit ended the search while the lattice points
+    // were listed; nothing went to the sink then.
     let points = report
         .geometry
-        .map(|geometry| geometry.points().clone())
-        .ok_or_else(|| JobError::Panic("the search did not keep its geometry".into()))?;
+        .map_or_else(|| vertices.clone(), |geometry| geometry.points().clone());
     Ok(Stream {
         row,
         outcome: report.outcome,
@@ -466,7 +443,8 @@ fn streaming(
 }
 
 /// Runs the search, retaining the targets selected by `retain`, with the
-/// geometry in projected coordinates.
+/// geometry in projected coordinates. In automatic mode it may have only some
+/// of the simplices.
 pub fn run_detailed(
     index: u64,
     vertices: &Matrix,
@@ -476,20 +454,26 @@ pub fn run_detailed(
     let start = Instant::now();
     let report = Search::new(vertices, settings)
         .retain(retain)
-        .keep_geometry()
+        .keep_last_geometry()
         .run()?;
     let row = Row::from_report(index, &report, seconds(start));
-    let geometry = report
-        .geometry
-        .ok_or_else(|| JobError::Panic("the search did not keep its geometry".into()))?;
+    // Without a geometry a limit ended the search while the lattice points
+    // were listed: there is no simplex and no triangulation then.
+    let (simplices, points) = match &report.geometry {
+        Some(geometry) => (
+            geometry
+                .simplices()
+                .flat_map(|simplex| simplex.points().iter().copied())
+                .collect(),
+            geometry.projected_points().clone(),
+        ),
+        None => (Vec::new(), vertices.clone()),
+    };
     Ok(Detailed {
         row,
         outcome: report.outcome,
-        simplices: geometry
-            .simplices()
-            .flat_map(|simplex| simplex.points().iter().copied())
-            .collect(),
-        points: geometry.projected_points().clone(),
+        simplices,
+        points,
         triangulations: report.triangulations,
         timings: report.timings.into(),
     })

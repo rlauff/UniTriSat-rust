@@ -1,22 +1,17 @@
 //! Enumeration of the triangulations: the solving modes of Julia's
 //! `solve.jl`.
 //!
-//! The models of [`crate::cnf::formula`] are the triangulations. Each mode
+//! The models of [`crate::cnf::Compact`] are the triangulations. Each mode
 //! solves, records the model, blocks it ([`Solver::block`]) and solves again
 //! until the formula is unsatisfiable or the search ends early:
 //! - [`serial`]: one solver on the formula (Julia's `solve_picosat` and
 //!   `solve_cadical_standard`);
-//! - [`parallel_split`]: the central simplices
-//!   ([`crate::lattice::central`]) are dealt round-robin into one group per
-//!   thread, at most one group per central simplex, and each group's solver
+//! - [`split`]: the central simplices ([`crate::lattice::central`]) are dealt
+//!   round-robin into groups, and each group's solver
 //!   gets the formula plus the clause "some simplex of this group is used".
 //!   Every triangulation uses exactly one central simplex, so the groups
 //!   split the triangulations into disjoint classes (Julia's
-//!   `solve_parallel`);
-//! - [`incremental`]: one solver on the smaller formula
-//!   [`crate::cnf::reduced`], while worker threads compute the
-//!   intersection clauses and the solver is paused now and then to add them
-//!   (Julia's `solve_cadical_incremental`).
+//!   `solve_parallel`).
 //!
 //! All modes take the same [`Options`]:
 //! - [`Goal`]: stop at the first target triangulation, or enumerate all;
@@ -29,9 +24,7 @@
 //!
 //! **Honest results.** The [`Outcome`] says whether the counts are exact:
 //! only [`Outcome::Complete`] means the search was exhausted and the target
-//! count is exact. Classifier conflicts may prune non-target triangulations:
-//! `found` always counts only encountered candidates, even on completion.
-//! A search that
+//! count is exact. A search that
 //! stops at the cap reports [`Outcome::Capped`] even if no further
 //! triangulation exists, and its counts are lower bounds; one that hits the
 //! deadline reports [`Outcome::TimedOut`]. The cap is global in every mode.
@@ -42,8 +35,7 @@
 //! triangulation is found first may differ between modes and runs, as in
 //! Julia.
 
-use crate::cnf::Cnf;
-use crate::intersect::IntersectError;
+use crate::cnf::{Clauses, CnfError};
 use crate::solve::{Backend, Control, SolveError, Solver, Status};
 use rayon::prelude::*;
 use std::{
@@ -55,13 +47,9 @@ use std::{
     },
     time::Instant,
 };
+use unitrisat_cdd::{Limits, limited};
 
-mod incremental;
-
-pub use incremental::{
-    IncrementalProgress, incremental, incremental_with_pairs, incremental_with_pairs_and_progress,
-    incremental_with_progress,
-};
+pub use unitrisat_cdd::unlimited;
 
 /// When a search may stop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -153,7 +141,7 @@ impl Cancel {
 
     /// Registers a solver interruption flag until the returned guard drops.
     /// The flag is set at once if cancellation was already requested.
-    fn register<'a>(&'a self, stop: &Arc<AtomicBool>) -> Registration<'a> {
+    pub fn register<'a>(&'a self, stop: &Arc<AtomicBool>) -> Registration<'a> {
         let mut stops = self.lock();
         stops.push(Arc::clone(stop));
         if self.is_cancelled() {
@@ -173,7 +161,8 @@ impl Cancel {
 
 /// Removes a registered flag from its [`Cancel`] (and its parents) when
 /// dropped.
-struct Registration<'a> {
+#[must_use = "dropping it unregisters the flag"]
+pub struct Registration<'a> {
     cancel: &'a Cancel,
     stop: Arc<AtomicBool>,
     #[allow(dead_code, reason = "unregisters from the parent when dropped")]
@@ -192,9 +181,7 @@ impl Drop for Registration<'_> {
 /// How a search ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Outcome {
-    /// The search was exhausted: the target count is exact. Certified
-    /// conflicts may have excluded non-targets, so `found` counts only the
-    /// candidates actually encountered, not all unfiltered triangulations.
+    /// The search was exhausted: both counts are exact.
     Complete,
     /// [`Goal::First`] found a target triangulation and stopped: a target
     /// exists, and the counts are those seen until then.
@@ -214,7 +201,6 @@ pub struct Enumeration {
     /// How the search ended, and so what the counts mean.
     pub outcome: Outcome,
     /// Triangulations encountered (Julia's `number_of_triangulations_found`).
-    /// With classifier conflicts, omitted non-targets are not counted.
     pub found: u64,
     /// Of those, the targets.
     pub targets: u64,
@@ -223,29 +209,23 @@ pub struct Enumeration {
     pub triangulations: Vec<Vec<u32>>,
 }
 
-/// One classification result, optionally with a certified rejection conflict
-/// and the individual facts the classifier established.
+/// One classification result, with the individual facts the classifier
+/// established.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Classification {
     /// Whether this triangulation is a target.
     pub target: bool,
-    /// A nonempty subset of this rejected triangulation's zero-based simplex
-    /// indices whose joint selection is impossible in any target. Enumerators
-    /// may exclude every triangulation containing this subset. The classifier
-    /// must prove this stronger condition, not merely reject the current model.
-    pub conflict: Option<Vec<u32>>,
     /// Whether the triangulation is regular, if the classifier tested it.
     pub regular: Option<bool>,
     /// Whether the triangulation is flag, if the classifier tested it.
     pub flag: Option<bool>,
 }
 
-/// A target decision without conflict or individual facts.
+/// A target decision without individual facts.
 impl From<bool> for Classification {
     fn from(target: bool) -> Self {
         Self {
             target,
-            conflict: None,
             regular: None,
             flag: None,
         }
@@ -253,7 +233,7 @@ impl From<bool> for Classification {
 }
 
 /// Decides which triangulations are targets. It runs once per triangulation
-/// found, possibly from several threads at once ([`parallel_split`]), and
+/// found, possibly from several threads at once ([`split`]), and
 /// may keep its own counts.
 pub trait Classify: Sync {
     /// Failure of the check; it ends the search.
@@ -263,9 +243,9 @@ pub trait Classify: Sync {
     /// simplex indices) is a target.
     fn is_target(&self, simplices: &[u32]) -> Result<bool, Self::Error>;
 
-    /// Classifies one model, optionally returning a certified conflict that
-    /// excludes other non-target models. The default preserves ordinary exact
-    /// enumeration. With conflicts, `found` counts only encountered candidates.
+    /// Classifies one model within the deadline and the cancellation of the
+    /// search: these also end exact linear programs on the calling thread
+    /// ([`unlimited`] lifts that).
     fn classify(&self, simplices: &[u32]) -> Result<Classification, Self::Error> {
         self.is_target(simplices).map(Classification::from)
     }
@@ -278,9 +258,7 @@ pub trait Classify: Sync {
     }
 
     /// Registers a solver interruption flag for optional external cancellation.
-    /// Setting it aborts a search without a normal termination reason. An
-    /// incremental solver can reset its pause flag between solver calls;
-    /// cancellation owners must keep signalling until the search exits.
+    /// Setting it aborts a search without a normal termination reason.
     /// The default hook does nothing.
     fn register_stop(&self, _stop: &Arc<AtomicBool>) {}
 }
@@ -307,31 +285,44 @@ pub enum EnumerateError<E: std::error::Error + 'static> {
     /// A solver call failed.
     #[error(transparent)]
     Solve(#[from] SolveError),
-    /// The intersection clauses of incremental solving could not be
-    /// computed.
+    /// The formula could not be generated.
     #[error(transparent)]
-    Intersect(#[from] IntersectError),
+    Formula(#[from] CnfError),
     /// The [`Classify`] hook failed.
     #[error("triangulation check failed: {0}")]
     Check(#[source] E),
     /// The simplices or central simplices do not belong to the formula.
     #[error("the simplices do not belong to the formula's {0} variables")]
     Mismatch(u32),
-    /// A classifier supplied an empty, accepted, or non-subset conflict.
-    #[error("classifier conflict must be a nonempty subset of a rejected triangulation")]
-    InvalidConflict,
     /// An internal invariant failed. This indicates a bug.
     #[error("internal invariant of the enumeration violated")]
     Internal,
 }
 
+/// Clauses loaded into a solver between two checks of the deadline and of
+/// cancellation: some milliseconds.
+const LOAD_INTERVAL: usize = 1 << 16;
+
+/// Why loading a formula into a solver ended early.
+enum LoadError<E: std::error::Error + 'static> {
+    /// The deadline passed or the search was stopped.
+    Halted,
+    Failed(EnumerateError<E>),
+}
+
+impl<E: std::error::Error + 'static> From<CnfError> for LoadError<E> {
+    fn from(error: CnfError) -> Self {
+        Self::Failed(error.into())
+    }
+}
+
 /// The result type of the searches.
 type EnumResult<T, C> = Result<T, EnumerateError<<C as Classify>::Error>>;
 
-/// All triangulations of `cnf` (the formula of [`crate::cnf::formula`]) with
-/// one solver.
+/// All triangulations of `cnf` ([`crate::cnf::Compact`] or a stored formula)
+/// with one solver.
 pub fn serial<C: Classify>(
-    cnf: &Cnf,
+    cnf: &impl Clauses,
     options: &Options,
     classify: &C,
 ) -> EnumResult<Enumeration, C> {
@@ -341,21 +332,23 @@ pub fn serial<C: Classify>(
     search.finish(vec![kept])
 }
 
-/// All triangulations of `cnf` (the formula of [`crate::cnf::formula`]),
-/// split by the `central` simplices ([`crate::lattice::Central::simplices`]
-/// of the same simplices) over the threads of the current rayon pool.
+/// All triangulations of `cnf` (a formula as for [`serial`]), split by the
+/// `central` simplices ([`crate::lattice::Central::simplices`]) into at most
+/// `groups` groups.
 ///
 /// With `G` groups, group `g` gets the central simplices `g, g + G, ...` and
-/// one solver. `G` is the smaller of the thread count and the number of
-/// central simplices. With no central simplex this is [`serial`].
-pub fn parallel_split<C: Classify>(
-    cnf: &Cnf,
+/// one solver, which holds the whole formula, on a thread of the current rayon
+/// pool. `G` is the smaller of `groups` and the number of central simplices.
+/// With no central simplex this is [`serial`].
+pub fn split<C: Classify>(
+    groups: usize,
+    cnf: &impl Clauses,
     central: &[u32],
     options: &Options,
     classify: &C,
 ) -> EnumResult<Enumeration, C> {
     validate_backend(options, classify)?;
-    let count = central.len().min(rayon::current_num_threads()).max(1);
+    let count = central.len().min(groups).max(1);
     let mut groups = vec![Vec::new(); count];
     for (group, &simplex) in (0..count).cycle().zip(central) {
         let literal = i32::try_from(simplex)
@@ -410,23 +403,29 @@ struct Search<'a, C: Classify> {
     timed_out: AtomicBool,
     /// Some solver was interrupted by `stop`.
     interrupted: AtomicBool,
-    /// Keeps `stop` registered with [`Options::cancel`].
-    _cancel: Option<Registration<'a>>,
+    /// Ends the linear programs of the classifier. Unlike `stop` it stays
+    /// false when another solver reaches the cap: the triangulations that are
+    /// already counted still have to be classified.
+    abandon: Arc<AtomicBool>,
+    /// Keeps `stop` and `abandon` registered with [`Options::cancel`].
+    _cancel: Option<[Registration<'a>; 2]>,
 }
 
 impl<'a, C: Classify> Search<'a, C> {
     fn new(options: &'a Options, classify: &'a C) -> Self {
         let stop = Arc::default();
         classify.register_stop(&stop);
+        let abandon = Arc::default();
         let cancel = options
             .cancel
             .as_deref()
-            .map(|cancel| cancel.register(&stop));
+            .map(|cancel| [cancel.register(&stop), cancel.register(&abandon)]);
         Self {
             options,
             classify,
             _cancel: cancel,
             stop,
+            abandon,
             found: AtomicU64::new(0),
             targets: AtomicU64::new(0),
             target_found: AtomicBool::new(false),
@@ -441,6 +440,9 @@ impl<'a, C: Classify> Search<'a, C> {
     fn end(&self, reason: &AtomicBool) {
         reason.store(true, Ordering::SeqCst);
         self.stop.store(true, Ordering::SeqCst);
+        if !std::ptr::eq(reason, &self.capped) {
+            self.abandon.store(true, Ordering::SeqCst);
+        }
     }
 
     /// Whether external cancellation was requested.
@@ -471,9 +473,7 @@ impl<'a, C: Classify> Search<'a, C> {
         model: &[u32],
         simplices: &mut Vec<u32>,
         kept: &mut Vec<Vec<u32>>,
-        conflict: &mut Vec<u32>,
     ) -> EnumResult<bool, C> {
-        conflict.clear();
         simplices.clear();
         for &variable in model {
             simplices.push(variable.checked_sub(1).ok_or(EnumerateError::Internal)?);
@@ -494,24 +494,25 @@ impl<'a, C: Classify> Search<'a, C> {
             self.end(&self.capped);
             return Ok(false);
         };
-        let answer = self.classify.classify(simplices).map_err(|error| {
-            self.end(&self.failed);
-            EnumerateError::Check(error)
-        })?;
-        if let Some(mut selected) = answer.conflict {
-            if answer.target
-                || selected.is_empty()
-                || selected.iter().any(|s| simplices.binary_search(s).is_err())
-            {
+        let limits = Limits {
+            deadline: self.options.deadline,
+            stop: Some(Arc::clone(&self.abandon)),
+        };
+        let answer = match limited(limits, || self.classify.classify(simplices)) {
+            (Ok(answer), _) => answer,
+            // The limits ended a linear program, so nothing is known about
+            // this triangulation, and the search has to end.
+            (Err(_), true) => {
+                if !self.halted() {
+                    self.interrupted.store(true, Ordering::SeqCst);
+                }
+                return Ok(false);
+            }
+            (Err(error), false) => {
                 self.end(&self.failed);
-                return Err(EnumerateError::InvalidConflict);
+                return Err(EnumerateError::Check(error));
             }
-            selected.sort_unstable();
-            selected.dedup();
-            for simplex in selected {
-                conflict.push(simplex.checked_add(1).ok_or(EnumerateError::Internal)?);
-            }
-        }
+        };
         if answer.target {
             self.targets.fetch_add(1, Ordering::SeqCst);
             let keep = match self.options.keep {
@@ -538,7 +539,7 @@ impl<'a, C: Classify> Search<'a, C> {
 
     /// Enumerates the models of `cnf`, plus the clause `group` if given,
     /// with a new solver. Returns the kept triangulations.
-    fn run(&self, cnf: &Cnf, group: Option<&[i32]>) -> EnumResult<Vec<Vec<u32>>, C> {
+    fn run(&self, cnf: &impl Clauses, group: Option<&[i32]>) -> EnumResult<Vec<Vec<u32>>, C> {
         let result = self.solve(cnf, group);
         if result.is_err() {
             self.end(&self.failed);
@@ -546,7 +547,39 @@ impl<'a, C: Classify> Search<'a, C> {
         result
     }
 
-    fn solve(&self, cnf: &Cnf, group: Option<&[i32]>) -> EnumResult<Vec<Vec<u32>>, C> {
+    /// Whether the search must end now; records the reason.
+    fn halted(&self) -> bool {
+        if self.deadline_passed() {
+            return true;
+        }
+        let stopped = self.cancelled() || self.stop.load(Ordering::SeqCst);
+        if stopped {
+            self.interrupted.store(true, Ordering::SeqCst);
+        }
+        stopped
+    }
+
+    /// Adds the clauses of `cnf` to `solver`, or returns `false` if the
+    /// search must end meanwhile.
+    fn load(&self, cnf: &impl Clauses, solver: &mut Solver) -> EnumResult<bool, C> {
+        let mut added = 0_usize;
+        let result = cnf.try_for_each(|clause| {
+            added = added.wrapping_add(1);
+            if added.is_multiple_of(LOAD_INTERVAL) && self.halted() {
+                return Err(LoadError::Halted);
+            }
+            solver
+                .add_clause(clause)
+                .map_err(|error| LoadError::Failed(error.into()))
+        });
+        match result {
+            Ok(()) => Ok(true),
+            Err(LoadError::Halted) => Ok(false),
+            Err(LoadError::Failed(error)) => Err(error),
+        }
+    }
+
+    fn solve(&self, cnf: &impl Clauses, group: Option<&[i32]>) -> EnumResult<Vec<Vec<u32>>, C> {
         let mut kept = Vec::new();
         if self.stop.load(Ordering::SeqCst) {
             // Another solver already ended the search.
@@ -555,8 +588,11 @@ impl<'a, C: Classify> Search<'a, C> {
         }
         let variables = usize::try_from(cnf.variables()).map_err(|_| EnumerateError::Internal)?;
         let mut solver = Solver::new(self.options.backend, variables)?;
-        for clause in cnf.iter().chain(group) {
-            solver.add_clause(clause)?;
+        if !self.load(cnf, &mut solver)? {
+            return Ok(kept);
+        }
+        if let Some(group) = group {
+            solver.add_clause(group)?;
         }
         let control = Control {
             stop: Arc::clone(&self.stop),
@@ -564,7 +600,6 @@ impl<'a, C: Classify> Search<'a, C> {
         };
         let mut model = Vec::new();
         let mut simplices = Vec::new();
-        let mut conflict = Vec::new();
         loop {
             if self.deadline_passed() {
                 break;
@@ -576,14 +611,10 @@ impl<'a, C: Classify> Search<'a, C> {
             match solver.solve(&[], &control)? {
                 Status::Sat => {
                     solver.model_prefix(cnf.simplex_variables(), &mut model)?;
-                    if !self.record(&model, &mut simplices, &mut kept, &mut conflict)? {
+                    if !self.record(&model, &mut simplices, &mut kept)? {
                         break;
                     }
-                    solver.block(if conflict.is_empty() {
-                        &model
-                    } else {
-                        &conflict
-                    })?;
+                    solver.block(&model)?;
                 }
                 Status::Unsat => break,
                 Status::TimedOut => {

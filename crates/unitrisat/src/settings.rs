@@ -43,19 +43,26 @@ vocabulary!(Simplices, "simplices", [Unimodular => "unimodular", Nondegenerate =
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Solver {
-    /// PicoSAT 965. Supports every option.
+    /// PicoSAT, except in searches for the first unimodular triangulation in
+    /// [`Mode::Auto`] without flag options: these solve large formulas with
+    /// Kissat where that is available, and with `regular` formulas of up to
+    /// 30 million clauses (10 million on 32-bit targets) with CaDiCaL, which
+    /// needs more memory. The other solvers are used for every formula if
+    /// they are named.
     #[default]
+    Auto,
+    /// PicoSAT 965. Supports every option.
     PicoSat,
     /// CaDiCaL 2.2.1. Supports every option.
     Cadical,
-    /// Kissat 4.0.4: first-target searches without `regular`, `flag` or
-    /// `flag_carrier`, in serial or split mode only, since it cannot add
-    /// clauses after its first solve ([`SettingsError::KissatUnsupported`]
-    /// otherwise). [`Settings::flag_sat`] is supported. Unavailable on
-    /// Windows ([`SettingsError::KissatUnavailable`]).
+    /// Kissat 4.0.4: first-target searches without `regular` or `flag`, in
+    /// every mode; it cannot add clauses after its first solve
+    /// ([`SettingsError::KissatUnsupported`] otherwise). [`Settings::flag_sat`]
+    /// is supported. Unavailable on Windows
+    /// ([`SettingsError::KissatUnavailable`]).
     Kissat,
 }
-vocabulary!(Solver, "solver", [PicoSat => "picosat", Cadical => "cadical", Kissat => "kissat"]);
+vocabulary!(Solver, "solver", [Auto => "auto", PicoSat => "picosat", Cadical => "cadical", Kissat => "kissat"]);
 
 /// How the SAT formula is solved and the triangulations enumerated.
 ///
@@ -65,33 +72,99 @@ vocabulary!(Solver, "solver", [PicoSat => "picosat", Cadical => "cadical", Kissa
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Mode {
-    /// One solver on the full formula.
+    /// [`Mode::Compact`], and more: with [`Goal::All`] it splits the search as
+    /// [`Mode::Split`] does if the current rayon pool has several threads, into
+    /// so many groups that the formulas in the solvers stay below some
+    /// gigabytes.
+    ///
+    /// With [`Simplices::Unimodular`] it first looks for a short proof that
+    /// there is no unimodular triangulation: a lattice point of a multiple
+    /// `k P` that is no sum of `k` lattice points of the polytope `P`. With such
+    /// a triangulation there is none. The point is checked exactly, and the
+    /// search is then [`Complete`](crate::Outcome::Complete) without any
+    /// candidate set, for every goal and option. This takes at most some
+    /// milliseconds; before steps that need more it goes on for at most some
+    /// tenths of a second. Finding no point shows nothing. Not in searches
+    /// that ask for the complete geometry
+    /// ([`Search::keep_geometry`](crate::Search::keep_geometry)).
+    ///
+    /// With [`Goal::First`] and [`Simplices::Unimodular`] it looks for the
+    /// target in small candidate sets before listing all simplices, which finds
+    /// triangulations of polytopes far too large for the complete list
+    /// ([`Settings::small_sets_first`]). Not in searches that ask for the
+    /// complete geometry
+    /// ([`Search::keep_geometry`](crate::Search::keep_geometry)) or for every
+    /// candidate
+    /// ([`Search::for_each_candidate`](crate::Search::for_each_candidate)). In
+    /// this order, until a set has a target:
+    ///
+    /// 1. With any of the flag options and no `max_solutions`: two searches
+    ///    that list no simplices. One changes heights until they induce a
+    ///    quadratic triangulation, which is verified exactly (up to 5000
+    ///    lattice points; beyond 500 with one kind of start heights only, two
+    ///    attempts of at most a second each); before a longer attempt,
+    ///    projections to a segment are tried, which often give one without a
+    ///    search, up to 50,000 lattice points and until `timeout`. The other is a SAT search over
+    ///    the edges with [`Solver::Cadical`], whatever [`Settings::solver`]
+    ///    says (up to 100 lattice points). It can also show that there is no
+    ///    target; the search is then [`Complete`](crate::Outcome::Complete)
+    ///    without any candidate set. They get up to about 30 seconds (1 second
+    ///    for larger point sets), but at most half of `timeout`; the setup of
+    ///    the second one (milliseconds at this size) is not interrupted. After
+    ///    that they take turns with the following steps, each turn four times
+    ///    as long as the last. A step that is interrupted for a turn starts
+    ///    again with the same simplices.
+    /// 2. If the polytope is a segment, or has so few lattice points that at
+    ///    most 10,000 sets of `dimension + 1` points exist, all simplices at
+    ///    once.
+    /// 3. Without flag options, for 100 lattice points or more: a regular
+    ///    unimodular triangulation by the same projections.
+    /// 4. Up to four regular unimodular triangulations, each built directly
+    ///    from random heights and verified exactly. One of them is a target
+    ///    unless a flag option is set and it is not flag. Many polytopes,
+    ///    also triangulable ones, give none.
+    /// 5. Without flag options and `max_solutions`: one regular unimodular
+    ///    triangulation built from the hyperplanes parallel to the facets
+    ///    through lattice points and verified exactly. It exists if every
+    ///    maximal set of independent facet normals is a lattice basis, as for
+    ///    order, flow and transportation polytopes; otherwise a test of the
+    ///    normals skips this step at once. If it fails, one of the height
+    ///    searches of step 1, in dimension 5 or more and from 100 lattice
+    ///    points.
+    /// 6. Growing sets of the simplices with short edges, measured by the sum
+    ///    of squares of the facet normals on them, which does not depend on
+    ///    coordinates.
+    /// 7. All simplices. Except in step 1 and with a proof as above, only a
+    ///    search that exhausted this set is
+    ///    [`Complete`](crate::Outcome::Complete), so that still proves that no
+    ///    target exists. It can take about twice as long as without the
+    ///    smaller sets; so can a search whose targets need nearly all
+    ///    simplices.
+    ///
+    /// The random choices are fixed, so equal searches give equal results,
+    /// except where a time limit of step 1 decides which step finds a target.
+    ///
+    /// The simplices outside the last set are never listed.
+    /// [`Report::geometry`](crate::Report::geometry) and the counts describe
+    /// that last set only, [`Geometry::has_all_simplices`] tells whether it has
+    /// all simplices, and `max_solutions` applies to each set. No effect with
+    /// [`Search::on`](crate::Search::on), whose geometry has all simplices
+    /// already.
+    ///
+    /// [`Geometry::has_all_simplices`]: crate::Geometry::has_all_simplices
     #[default]
-    Serial,
-    /// The full formula, split by which simplex contains a fixed generic
-    /// interior point (the central simplices): one solver per group of
-    /// central simplices, on the threads of the current rayon pool.
+    Auto,
+    /// The formula of [`Mode::Compact`], split by which simplex contains a
+    /// fixed generic interior point (the central simplices): one solver per
+    /// group of central simplices, on the threads of the current rayon pool.
+    /// Each solver holds the whole formula.
     Split,
-    /// One solver on a reduced formula; intersection clauses are computed
-    /// on the other threads and added while it solves.
-    Incremental,
+    /// One solver on a formula linear in the number of simplices, with
+    /// auxiliary variables. [`Solver::Kissat`] is usually the fastest solver for the first
+    /// triangulation of a large polytope.
+    Compact,
 }
-vocabulary!(Mode, "mode", [Serial => "serial", Split => "split", Incremental => "incremental"]);
-
-/// Where simplex intersections are computed. Both are exact.
-#[non_exhaustive]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum IntersectionBackend {
-    /// Exact CPU intersection.
-    #[default]
-    Cpu,
-    /// Exact CUDA intersection with the `cuda` feature. Falls back to the
-    /// exact CPU implementation when the feature is off, no usable device or
-    /// NVRTC is found, or the input is unsupported on the GPU; the result is
-    /// the same either way.
-    Gpu,
-}
-vocabulary!(IntersectionBackend, "intersection backend", [Cpu => "cpu", Gpu => "gpu"]);
+vocabulary!(Mode, "mode", [Auto => "auto", Split => "split", Compact => "compact"]);
 
 /// A string that names no value of a settings enum or of
 /// [`Outcome`](crate::Outcome).
@@ -105,7 +178,7 @@ vocabulary!(IntersectionBackend, "intersection backend", [Cpu => "cpu", Gpu => "
 /// use unitrisat::Solver;
 /// assert_eq!("cadical".parse::<Solver>(), Ok(Solver::Cadical));
 /// let error = "minisat".parse::<Solver>().unwrap_err();
-/// assert!(error.to_string().contains("picosat, cadical, kissat"));
+/// assert!(error.to_string().contains("auto, picosat, cadical, kissat"));
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("unknown {what} {value:?}; expected one of {}", expected.join(", "))]
@@ -118,8 +191,8 @@ pub struct ParseValueError {
 /// What a search looks for, and how.
 ///
 /// `Settings` is plain data: `Copy`, comparable and hashable. Start from
-/// [`Settings::default`] (the first unimodular triangulation, serial PicoSAT
-/// search on the CPU) and adjust it with the `with_*` setters or by
+/// [`Settings::default`] (the first unimodular triangulation, with PicoSAT
+/// on the CPU) and adjust it with the `with_*` setters or by
 /// assigning fields. Per-run things such as visitors, progress callbacks and
 /// stop tokens live on [`Search`](crate::Search) instead.
 ///
@@ -168,40 +241,15 @@ pub struct Settings {
     /// flag check. Together with `regular`, the targets are the quadratic
     /// (regular and flag) triangulations. Default: `false`.
     pub flag: bool,
-    /// Learn exact nonregularity conflicts after failed regularity LPs and
-    /// skip every candidate containing them. Requires `regular`; the
-    /// triangulation and flag counts then cover only encountered candidates.
-    /// Not always faster. Default: `false`.
-    pub regular_learn: bool,
     /// Encode flagness in the SAT formula, so that only flag triangulations
     /// are encountered. Independent of `flag`, which still runs the exact
     /// check when requested (redundantly). Counts and caps then refer to the
     /// flag triangulations only. Default: `false`.
     pub flag_sat: bool,
-    /// Add level-two and level-three carrier SAT constraints and check
-    /// flagness exactly on every candidate, which makes flag part of the
-    /// target. The constraints are necessary conditions for flagness: they
-    /// exclude many non-flag triangulations before they are reached, so, as
-    /// with `flag_sat`, counts do not describe all triangulations. With
-    /// `regular`, only flag candidates are tested for regularity. Requires
-    /// unimodular simplices. Default: `false`.
-    pub flag_carrier: bool,
-    /// Reduce symmetry-equivalent candidates in first-target searches.
-    /// Verified affine lattice symmetries preserve the existence of the
-    /// requested type; encountered counts are then lower bounds, not orbit
-    /// counts. Ignored with [`Goal::All`]. Default: `false`.
-    pub break_symmetries: bool,
     /// Stop after this many encountered triangulations (targets or not);
     /// the search then ends [`Outcome::Capped`](crate::Outcome::Capped).
     /// Default: `None` (no limit).
     pub max_solutions: Option<NonZeroU64>,
-    /// With both `regular` and `flag`: once this many regularity tests have
-    /// run (flag triangulations included), stop testing non-flag
-    /// triangulations. Flag triangulations are always tested. Has no effect
-    /// otherwise, including with `flag_carrier`, which never tests non-flag
-    /// ones. See [`Counts::regularity_limited`](crate::Counts::regularity_limited).
-    /// Default: `None` (no limit).
-    pub max_regularity_tests: Option<NonZeroU64>,
     /// Interrupt the search this long after [`Search::run`](crate::Search::run)
     /// was called; it then ends
     /// [`Outcome::TimedOut`](crate::Outcome::TimedOut). The deadline is
@@ -210,13 +258,11 @@ pub struct Settings {
     /// [when a stop takes effect](crate::StopToken#when-a-stop-takes-effect).
     /// Default: `None` (no limit).
     pub timeout: Option<Duration>,
-    /// How the formula is solved. Default: [`Mode::Serial`].
+    /// How the formula is solved. Default: [`Mode::Auto`], which depends on
+    /// the goal.
     pub mode: Mode,
-    /// The SAT solver. Default: [`Solver::PicoSat`].
+    /// The SAT solver. Default: [`Solver::Auto`].
     pub solver: Solver,
-    /// Where simplex intersections are computed. Default:
-    /// [`IntersectionBackend::Cpu`].
-    pub intersection_backend: IntersectionBackend,
 }
 
 /// Incompatible settings, rejected by [`Settings::validate`] before any
@@ -228,20 +274,11 @@ pub struct Settings {
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum SettingsError {
-    /// `flag_carrier` requires [`Simplices::Unimodular`]: the carrier lemma
-    /// applies to unimodular triangulations.
-    #[error(
-        "carrier filtering requires unimodular simplices; use flag or flag_sat for other simplices"
-    )]
-    CarrierRequiresUnimodular,
-    /// `regular_learn` requires `regular`.
-    #[error("regularity conflict learning requires the regularity filter")]
-    RegularLearnRequiresRegular,
-    /// Kissat is not available on this platform (Windows).
+    /// Kissat is not available on this platform (Windows, WebAssembly).
     #[error("Kissat is unavailable on this platform; use PicoSAT or CaDiCaL")]
     KissatUnavailable,
     /// Kissat cannot add clauses after its first solve, so it supports only
-    /// first-target, unfiltered searches in serial or split mode. The
+    /// first-target, unfiltered searches. The
     /// payload names the first incompatible setting.
     #[error(
         "Kissat is incompatible with {0}: it cannot add clauses after solving; use PicoSAT or CaDiCaL"
@@ -251,6 +288,12 @@ pub enum SettingsError {
     /// `simplices` differ from those the geometry was built for.
     #[error("the settings ask for other simplices than the geometry was built for")]
     SimplicesMismatch,
+    /// [`Search::on`](crate::Search::on) was given a geometry without some
+    /// of the simplices, from a search of [`Mode::Auto`]
+    /// ([`Geometry::has_all_simplices`](crate::Geometry::has_all_simplices)):
+    /// its results could not be exact.
+    #[error("the geometry lacks some of the simplices; build it with Geometry::new")]
+    PartialGeometry,
 }
 
 /// The setting that keeps [`Solver::Kissat`] from serving a search, in
@@ -272,12 +315,8 @@ pub enum SettingsError {
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum KissatConflict {
-    /// [`Mode::Incremental`].
-    Incremental,
     /// [`Settings::regular`].
     Regular,
-    /// [`Settings::flag_carrier`].
-    FlagCarrier,
     /// [`Settings::flag`].
     Flag,
     /// [`Goal::All`].
@@ -288,9 +327,7 @@ impl fmt::Display for KissatConflict {
     /// A short English description, for example `regularity filtering`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::Incremental => "incremental mode",
             Self::Regular => "regularity filtering",
-            Self::FlagCarrier => "carrier filtering",
             Self::Flag => "flag filtering",
             Self::AllTargets => "enumerating all triangulations",
         })
@@ -321,41 +358,64 @@ impl Settings {
         with_regular(regular: bool);
         /// Sets [`Settings::flag`].
         with_flag(flag: bool);
-        /// Sets [`Settings::regular_learn`].
-        with_regular_learn(regular_learn: bool);
         /// Sets [`Settings::flag_sat`].
         with_flag_sat(flag_sat: bool);
-        /// Sets [`Settings::flag_carrier`].
-        with_flag_carrier(flag_carrier: bool);
-        /// Sets [`Settings::break_symmetries`].
-        with_break_symmetries(break_symmetries: bool);
         /// Sets [`Settings::max_solutions`].
         with_max_solutions(max_solutions: Option<NonZeroU64>);
-        /// Sets [`Settings::max_regularity_tests`].
-        with_max_regularity_tests(max_regularity_tests: Option<NonZeroU64>);
         /// Sets [`Settings::timeout`].
         with_timeout(timeout: Option<Duration>);
         /// Sets [`Settings::mode`].
         with_mode(mode: Mode);
         /// Sets [`Settings::solver`].
         with_solver(solver: Solver);
-        /// Sets [`Settings::intersection_backend`].
-        with_intersection_backend(intersection_backend: IntersectionBackend);
     }
 
-    /// Whether every encountered candidate receives an exact flag check
-    /// (`flag` or `flag_carrier`).
+    /// The mode the search runs in: [`Self::mode`], or [`Mode::Compact`] for
+    /// [`Mode::Auto`], which may also split the search.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use unitrisat::{Goal, Mode, Settings};
+    /// let first = Settings::default();
+    /// assert_eq!(first.effective_mode(), Mode::Compact);
+    /// assert_eq!(first.with_goal(Goal::All).effective_mode(), Mode::Compact);
+    /// assert_eq!(first.with_mode(Mode::Split).effective_mode(), Mode::Split);
+    /// ```
     #[must_use]
-    pub const fn checks_flag(&self) -> bool {
-        self.flag || self.flag_carrier
+    pub const fn effective_mode(&self) -> Mode {
+        match self.mode {
+            Mode::Auto => Mode::Compact,
+            mode => mode,
+        }
     }
 
-    /// Whether a SAT-level flag option (`flag_sat` or `flag_carrier`)
-    /// restricts the candidates to flag triangulations. Counts then do not
-    /// describe the unrestricted set of triangulations.
+    /// Whether [`Mode::Auto`] splits the search over several threads: only
+    /// where the report does not depend on their number (except under a
+    /// cap, where any triangulations may be the counted ones).
+    pub(crate) const fn splits_by_itself(&self) -> bool {
+        matches!((self.mode, self.goal), (Mode::Auto, Goal::All))
+    }
+
+    /// Whether a search from vertices looks in small candidate sets before it
+    /// lists all simplices, as described at [`Mode::Auto`]. A search that
+    /// keeps its geometry or visits every candidate never does.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use unitrisat::{Goal, Mode, Settings};
+    /// let first = Settings::default();
+    /// assert!(first.small_sets_first());
+    /// assert!(!first.with_goal(Goal::All).small_sets_first());
+    /// assert!(!first.with_mode(Mode::Compact).small_sets_first());
+    /// ```
     #[must_use]
-    pub const fn restricts_to_flag(&self) -> bool {
-        self.flag_sat || self.flag_carrier
+    pub const fn small_sets_first(&self) -> bool {
+        matches!(
+            (self.mode, self.goal, self.simplices),
+            (Mode::Auto, Goal::First, Simplices::Unimodular)
+        )
     }
 
     /// Checks that the options are compatible with each other, with the
@@ -368,30 +428,20 @@ impl Settings {
     /// # Errors
     ///
     /// The first incompatibility found, as a [`SettingsError`]:
-    /// `flag_carrier` without unimodular simplices, `regular_learn` without
-    /// `regular`, or Kissat with an option it cannot serve or on Windows.
+    /// Kissat with an option it cannot serve or on Windows.
     ///
     /// # Examples
     ///
     /// ```
-    /// use unitrisat::{Settings, SettingsError};
-    /// let settings = Settings::default().with_regular_learn(true);
-    /// assert_eq!(settings.validate(), Err(SettingsError::RegularLearnRequiresRegular));
+    /// use unitrisat::{Goal, KissatConflict, Settings, SettingsError, Solver};
+    /// let settings = Settings::default().with_solver(Solver::Kissat).with_goal(Goal::All);
+    /// let conflict = SettingsError::KissatUnsupported(KissatConflict::AllTargets);
+    /// assert_eq!(settings.validate(), Err(conflict));
     /// ```
     pub fn validate(&self) -> Result<(), SettingsError> {
-        if self.flag_carrier && self.simplices != Simplices::Unimodular {
-            return Err(SettingsError::CarrierRequiresUnimodular);
-        }
-        if self.regular_learn && !self.regular {
-            return Err(SettingsError::RegularLearnRequiresRegular);
-        }
         if self.solver == Solver::Kissat {
-            let unsupported = if self.mode == Mode::Incremental {
-                Some(KissatConflict::Incremental)
-            } else if self.regular {
+            let unsupported = if self.regular {
                 Some(KissatConflict::Regular)
-            } else if self.flag_carrier {
-                Some(KissatConflict::FlagCarrier)
             } else if self.flag {
                 Some(KissatConflict::Flag)
             } else if self.goal == Goal::All {
@@ -402,7 +452,7 @@ impl Settings {
             if let Some(option) = unsupported {
                 return Err(SettingsError::KissatUnsupported(option));
             }
-            if cfg!(windows) {
+            if cfg!(any(windows, target_os = "emscripten")) {
                 return Err(SettingsError::KissatUnavailable);
             }
         }
@@ -417,10 +467,11 @@ impl Settings {
         }
     }
 
-    /// The core SAT backend.
+    /// The core SAT backend; PicoSAT for [`Solver::Auto`], whose choice
+    /// depends on the formula.
     pub(crate) const fn core_solver(&self) -> Backend {
         match self.solver {
-            Solver::PicoSat => Backend::PicoSat,
+            Solver::Auto | Solver::PicoSat => Backend::PicoSat,
             Solver::Cadical => Backend::Cadical,
             Solver::Kissat => Backend::Kissat,
         }
@@ -459,9 +510,8 @@ mod tests {
     fn spellings_are_the_checkpoint_vocabulary() {
         round_trips(Goal::ALL, &["first", "all"]);
         round_trips(Simplices::ALL, &["unimodular", "nondegenerate"]);
-        round_trips(Solver::ALL, &["picosat", "cadical", "kissat"]);
-        round_trips(Mode::ALL, &["serial", "split", "incremental"]);
-        round_trips(IntersectionBackend::ALL, &["cpu", "gpu"]);
+        round_trips(Solver::ALL, &["auto", "picosat", "cadical", "kissat"]);
+        round_trips(Mode::ALL, &["auto", "split", "compact"]);
         round_trips(
             crate::Outcome::ALL,
             &["complete", "found", "capped", "timedout", "stopped"],
@@ -477,31 +527,21 @@ mod tests {
             .with_simplices(Simplices::Nondegenerate)
             .with_regular(true)
             .with_flag(true)
-            .with_regular_learn(true)
             .with_flag_sat(true)
-            .with_flag_carrier(true)
-            .with_break_symmetries(true)
             .with_max_solutions(cap)
-            .with_max_regularity_tests(cap)
             .with_timeout(timeout)
-            .with_mode(Mode::Incremental)
-            .with_solver(Solver::Cadical)
-            .with_intersection_backend(IntersectionBackend::Gpu);
+            .with_mode(Mode::Split)
+            .with_solver(Solver::Cadical);
         let expected = Settings {
             goal: Goal::All,
             simplices: Simplices::Nondegenerate,
             regular: true,
             flag: true,
-            regular_learn: true,
             flag_sat: true,
-            flag_carrier: true,
-            break_symmetries: true,
             max_solutions: cap,
-            max_regularity_tests: cap,
             timeout,
-            mode: Mode::Incremental,
+            mode: Mode::Split,
             solver: Solver::Cadical,
-            intersection_backend: IntersectionBackend::Gpu,
         };
         assert_eq!(settings, expected);
         assert_eq!(
@@ -511,16 +551,11 @@ mod tests {
                 simplices: Simplices::Unimodular,
                 regular: false,
                 flag: false,
-                regular_learn: false,
                 flag_sat: false,
-                flag_carrier: false,
-                break_symmetries: false,
                 max_solutions: None,
-                max_regularity_tests: None,
                 timeout: None,
-                mode: Mode::Serial,
-                solver: Solver::PicoSat,
-                intersection_backend: IntersectionBackend::Cpu,
+                mode: Mode::Auto,
+                solver: Solver::Auto,
             }
         );
     }
@@ -530,30 +565,8 @@ mod tests {
         let kissat = Settings::default().with_solver(Solver::Kissat);
         let cases = [
             (
-                Settings::default()
-                    .with_flag_carrier(true)
-                    .with_simplices(Simplices::Nondegenerate),
-                Err(SettingsError::CarrierRequiresUnimodular),
-            ),
-            (
-                Settings::default().with_regular_learn(true),
-                Err(SettingsError::RegularLearnRequiresRegular),
-            ),
-            (
-                kissat.with_mode(Mode::Incremental).with_regular(true),
-                Err(SettingsError::KissatUnsupported(
-                    KissatConflict::Incremental,
-                )),
-            ),
-            (
                 kissat.with_regular(true),
                 Err(SettingsError::KissatUnsupported(KissatConflict::Regular)),
-            ),
-            (
-                kissat.with_flag_carrier(true).with_flag(true),
-                Err(SettingsError::KissatUnsupported(
-                    KissatConflict::FlagCarrier,
-                )),
             ),
             (
                 kissat.with_flag(true),

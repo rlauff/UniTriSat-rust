@@ -1,14 +1,13 @@
 use super::*;
-use crate::cnf::formula;
-use crate::enumerate::{AnyTriangulation, Goal, Keep, Options, Outcome, parallel_split, serial};
+use crate::cnf::compact;
+use crate::enumerate::{AnyTriangulation, Goal, Keep, Options, Outcome, serial, split};
 use crate::families::{hypercube, scaled_simplex};
 use crate::flag::Flag;
 use crate::hull::facets;
-use crate::intersect::intersecting_pairs;
 use crate::lattice::{Restriction, central, faces, lattice_points, simplices};
 use crate::quadratic::Quadratic;
 use crate::solve::Backend;
-use std::{collections::BTreeSet, num::NonZeroU64};
+use std::collections::BTreeSet;
 
 /// A point set with its simplices, faces, formula and central simplices.
 struct Setup {
@@ -27,17 +26,13 @@ impl Setup {
         let labels = simplices(&points, restriction).unwrap();
         let count = labels.len() / (points.columns() + 1);
         let faces = faces(&points, &facets, &labels).unwrap();
-        let pairs = intersecting_pairs(points.values(), points.columns(), &labels).unwrap();
-        let central = central(&points, &labels, &faces)
-            .unwrap()
-            .simplices()
-            .to_vec();
+        let central = central(&points, &labels, &faces).unwrap();
         Self {
-            cnf: formula(count, &pairs, &faces).unwrap(),
+            cnf: compact(count, &faces, &central).unwrap(),
             points,
             labels,
             faces,
-            central,
+            central: central.simplices().to_vec(),
         }
     }
 
@@ -203,7 +198,15 @@ fn julia_regular_counts() {
             .build()
             .unwrap();
         let split = pool
-            .install(|| parallel_split(&setup.cnf, &setup.central, &options(Keep::None), &check))
+            .install(|| {
+                split(
+                    rayon::current_num_threads(),
+                    &setup.cnf,
+                    &setup.central,
+                    &options(Keep::None),
+                    &check,
+                )
+            })
             .unwrap();
         assert_eq!(
             (split.outcome, split.found, split.targets),
@@ -381,11 +384,10 @@ fn degenerate_simplices_are_an_error() {
     );
 }
 
-/// The regularity-test cap together with [`Quadratic`]: the flag and quadratic
-/// counts never depend on it, the regular count is a lower bound, and
-/// `limited` only without a regular triangulation.
+/// The flag and quadratic counts of [`Quadratic`] are exact, the regular count
+/// is a lower bound that is 0 only without a regular triangulation.
 #[test]
-fn regularity_test_cap_in_the_quadratic_search() {
+fn counts_of_the_quadratic_search() {
     for (name, vertices, triangulations, regular) in julia_cases() {
         let setup = Setup::of_vertices(&vertices, Restriction::Unimodular);
         let check = setup.check();
@@ -403,9 +405,9 @@ fn regularity_test_cap_in_the_quadratic_search() {
                 quadratic += u64::from(check.is_regular(&t).unwrap());
             }
         }
-        let uncapped = Quadratic::new(flag, &check, None);
-        let result = serial(&setup.cnf, &options(Keep::None), &uncapped).unwrap();
-        let counts = uncapped.counts();
+        let both = Quadratic::new(flag, &check);
+        let result = serial(&setup.cnf, &options(Keep::None), &both).unwrap();
+        let counts = both.counts();
         assert_eq!(result.found, triangulations, "{name}");
         assert_eq!(
             (result.targets, counts.flag, counts.quadratic),
@@ -413,101 +415,11 @@ fn regularity_test_cap_in_the_quadratic_search() {
             "{name}"
         );
         assert!(counts.regular <= regular && (counts.regular > 0) == (regular > 0));
-        assert!(!counts.limited);
-        for cap in [1, 2, 5] {
-            let capped = Quadratic::new(flag, &check, NonZeroU64::new(cap));
-            let result = serial(&setup.cnf, &options(Keep::None), &capped).unwrap();
-            let counts = capped.counts();
-            assert_eq!(result.found, triangulations, "{name} cap {cap}");
-            assert_eq!(
-                (result.targets, counts.flag, counts.quadratic),
-                (quadratic, flags, quadratic),
-                "{name} cap {cap}"
-            );
-            assert!(counts.regular <= regular);
-            assert!(!counts.limited || counts.regular == 0);
-            assert!(counts.tests <= cap.max(flags) + flags);
-        }
     }
 }
 
 #[test]
-fn regular_learn_exact_certificate_validation_rejects_bad_witnesses() {
-    let rows = vec![vec![(0, Integer::from(1))], vec![(0, Integer::from(-1))]];
-    let valid = vec![Rational::from((1, 2)), Rational::from((1, 2))];
-    verify_conflict(&rows, 1, &valid).unwrap();
-    for invalid in [
-        vec![],
-        vec![Rational::from(1), Rational::from(0)],
-        vec![Rational::from(-1), Rational::from(2)],
-        vec![Rational::from(1), Rational::from(1)],
-    ] {
-        assert_eq!(
-            verify_conflict(&rows, 1, &invalid),
-            Err(RegularError::ConflictCertificate)
-        );
-    }
-    let conflict = nonregular_conflict(&rows, 1, &[[2, 3], [3, 7]], MAX_CERTIFICATE_CELLS)
-        .unwrap()
-        .unwrap();
-    assert_eq!(conflict, vec![2, 3, 7]);
-    assert_eq!(
-        nonregular_conflict(&rows, 1, &[[2, 3], [3, 7]], 0).unwrap(),
-        None
-    );
-    assert_eq!(
-        nonregular_conflict(&rows, u32::MAX, &[[2, 3], [3, 7]], MAX_CERTIFICATE_CELLS).unwrap(),
-        None
-    );
-}
-
-#[test]
-fn regular_learn_conflicts_are_strict_certified_subsets_and_prune_multiple_models() {
-    let setup = Setup::of_vertices(
-        &matrix(3, &[0, 0, 0, 2, 0, 0, 0, 2, 0, 2, 2, 4]),
-        Restriction::Unimodular,
-    );
-    let ordinary = setup.check();
-    let learning = ordinary.with_learning(true);
-    let all = setup.all();
-    let regular: Vec<bool> = all
-        .iter()
-        .map(|t| ordinary.is_regular(t).unwrap())
-        .collect();
-    assert_eq!(all.len(), 256);
-    assert_eq!(regular.iter().filter(|&&r| r).count(), 158);
-    let mut strict = false;
-    let mut multiple = false;
-    for (triangulation, &is_regular) in all.iter().zip(&regular) {
-        let answer = learning.classify(triangulation).unwrap();
-        assert_eq!(answer.target, is_regular);
-        if is_regular {
-            assert!(answer.conflict.is_none());
-            continue;
-        }
-        let conflict = answer.conflict.unwrap();
-        assert!(!conflict.is_empty());
-        assert!(conflict.iter().all(|s| triangulation.contains(s)));
-        strict |= conflict.len() < triangulation.len();
-        let mut excluded = 0;
-        for (other, &regular) in all.iter().zip(&regular) {
-            if conflict.iter().all(|s| other.contains(s)) {
-                excluded += 1;
-                assert!(!regular, "learned clause excluded a regular triangulation");
-            }
-        }
-        multiple |= excluded > 1;
-    }
-    assert!(strict, "certificate must improve on full-model blocking");
-    assert!(
-        multiple,
-        "at least one conflict must prune several nonregular completions"
-    );
-}
-
-#[test]
-fn regular_learn_all_modes_preserve_regular_and_quadratic_target_sets() {
-    use crate::enumerate::{incremental, incremental_with_pairs};
+fn all_modes_give_the_same_regular_and_quadratic_target_sets() {
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(2)
         .build()
@@ -521,14 +433,6 @@ fn regular_learn_all_modes_preserve_regular_and_quadratic_target_sets() {
             ),
         ] {
             let baseline = setup.check();
-            let learning = baseline.with_learning(true);
-            let center = central(&setup.points, &setup.labels, &setup.faces).unwrap();
-            let reduced = crate::cnf::reduced(
-                setup.cnf.simplex_variables() as usize,
-                &setup.faces,
-                &center,
-            )
-            .unwrap();
             for flag_sat in [false, true] {
                 let encode = |cnf| {
                     if flag_sat {
@@ -544,7 +448,6 @@ fn regular_learn_all_modes_preserve_regular_and_quadratic_target_sets() {
                     }
                 };
                 let full = encode(setup.cnf.clone());
-                let reduced = encode(reduced.clone());
                 for backend in [Backend::PicoSat, Backend::Cadical] {
                     let opts = Options {
                         backend,
@@ -556,37 +459,28 @@ fn regular_learn_all_modes_preserve_regular_and_quadratic_target_sets() {
                         setup.points.rows(),
                     )
                     .unwrap();
-                    let baseline_quadratic = Quadratic::new(flag, &baseline, None);
+                    let baseline_quadratic = Quadratic::new(flag, &baseline);
                     let expected_regular = serial(&full, &opts, &baseline).unwrap();
                     let expected_quadratic = serial(&full, &opts, &baseline_quadratic).unwrap();
-                    for mode in 0..4 {
-                        let quadratic = Quadratic::new(flag, &learning, None);
+                    for mode in 0..2 {
+                        let quadratic = Quadratic::new(flag, &baseline);
                         macro_rules! run {
                             ($classifier:expr) => {
                                 match mode {
                                     0 => serial(&full, &opts, $classifier),
-                                    1 => parallel_split(&full, &setup.central, &opts, $classifier),
-                                    2 => incremental(
-                                        &reduced,
-                                        &setup.points,
-                                        &setup.labels,
+                                    _ => split(
+                                        rayon::current_num_threads(),
+                                        &full,
+                                        &setup.central,
                                         &opts,
                                         $classifier,
-                                    ),
-                                    _ => incremental_with_pairs(
-                                        &reduced,
-                                        &setup.points,
-                                        &setup.labels,
-                                        &opts,
-                                        $classifier,
-                                        &crate::intersect::stream_pairs,
                                     ),
                                 }
                                 .unwrap()
                             };
                         }
                         for (actual, expected) in [
-                            (run!(&learning), &expected_regular),
+                            (run!(&baseline), &expected_regular),
                             (run!(&quadratic), &expected_quadratic),
                         ] {
                             assert_eq!(actual.outcome, Outcome::Complete);
@@ -595,7 +489,7 @@ fn regular_learn_all_modes_preserve_regular_and_quadratic_target_sets() {
                                 actual.triangulations, expected.triangulations,
                                 "{backend:?}, mode={mode}, flag_sat={flag_sat}"
                             );
-                            assert!(actual.found <= expected.found);
+                            assert_eq!(actual.found, expected.found);
                         }
                     }
                 }
@@ -746,7 +640,63 @@ fn trusted_construction_and_facts_match_the_checked_test() {
         Err(crate::flag::FlagError::Shape { .. })
     ));
     assert!(matches!(
-        Flag::new_trusted(&setup.labels, 4, 1025),
-        Err(crate::flag::FlagError::TooManyPoints(1025))
+        Flag::new_trusted(&setup.labels, 4, 5121),
+        Err(crate::flag::FlagError::TooManyPoints(5121))
     ));
+}
+
+/// Runs a regularity test only after the deadline or the cancellation.
+struct Late<'a> {
+    test: Regularity<'a>,
+    cancel: Option<&'a crate::enumerate::Cancel>,
+}
+
+impl Classify for Late<'_> {
+    type Error = RegularError;
+
+    fn is_target(&self, simplices: &[u32]) -> Result<bool, RegularError> {
+        match self.cancel {
+            Some(cancel) => cancel.cancel(),
+            None => std::thread::sleep(std::time::Duration::from_millis(400)),
+        }
+        let found = self.test.is_regular(simplices);
+        // An interrupted test is an error, never "not regular".
+        assert!(matches!(
+            found,
+            Err(RegularError::Cdd(CddError::Interrupted))
+        ));
+        assert_eq!(
+            crate::enumerate::unlimited(|| self.test.is_regular(simplices)),
+            Ok(true)
+        );
+        found
+    }
+}
+
+#[test]
+fn an_interrupted_test_ends_the_search_without_an_error() {
+    let setup = Setup::of_points(hypercube(3).unwrap(), Restriction::Unimodular);
+    let cancel = std::sync::Arc::new(crate::enumerate::Cancel::new());
+    for cancelled in [false, true] {
+        let options = Options {
+            goal: Goal::All,
+            deadline: (!cancelled)
+                .then(|| std::time::Instant::now() + std::time::Duration::from_millis(300)),
+            cancel: cancelled.then(|| cancel.clone()),
+            backend: Backend::Cadical,
+            keep: Keep::None,
+            max_solutions: None,
+        };
+        let late = Late {
+            test: setup.check(),
+            cancel: cancelled.then_some(&*cancel),
+        };
+        let found = serial(&setup.cnf, &options, &late).unwrap();
+        let expected = if cancelled {
+            Outcome::Cancelled
+        } else {
+            Outcome::TimedOut
+        };
+        assert_eq!((found.outcome, found.targets), (expected, 0));
+    }
 }

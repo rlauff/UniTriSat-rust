@@ -12,7 +12,6 @@ use unitrisat_core::{
     enumerate::{self, AnyTriangulation, Enumeration, Goal, Keep, Options, Outcome},
     flag::Flag,
     hull::{self, Facet},
-    intersect,
     lattice::{self, Central, Faces, Restriction},
     matrix::Matrix,
     regular::Regularity,
@@ -29,9 +28,7 @@ struct Case {
     simplices: Vec<u32>,
     faces: Faces,
     central: Central,
-    pairs: Vec<(u32, u32)>,
-    full: Cnf,
-    reduced: Cnf,
+    formula: Cnf,
     triangulations: Vec<Vec<u32>>,
     expected_count: Option<u64>,
     expected_regular: Option<u64>,
@@ -125,48 +122,16 @@ impl Case {
         let count = simplices.len() / width;
         let faces = lattice::faces(&points, &facets, &simplices)?;
         let central = lattice::central(&points, &simplices, &faces)?;
-        let pairs = intersect::intersecting_pairs(points.values(), points.columns(), &simplices)?;
-        let expected_pairs: Vec<(u32, u32)> = rows::<u32>(&dir.join("pairs.tsv"))?
-            .into_iter()
-            .map(|row| match row.as_slice() {
-                [a, b] => Ok((*a, *b)),
-                _ => Err("invalid pair fixture".into()),
-            })
-            .collect::<Result<_>>()?;
-        ensure(pairs == expected_pairs, "pairs differ")?;
-        let full = cnf::formula(count, &pairs, &faces)?;
-        let reduced = cnf::reduced(count, &faces, &central)?;
-        let mut expected_clauses = vec![(1..=i32::try_from(count)?).collect::<Vec<_>>()];
-        for &(a, b) in &expected_pairs {
-            expected_clauses.push(vec![-(i32::try_from(a)? + 1), -(i32::try_from(b)? + 1)]);
-        }
-        // Julia emits one row per internal simplex face, including empty covers.
-        for line in fs::read_to_string(dir.join("face_clauses.tsv"))?.lines() {
-            let (simplex, covers) = line.split_once('\t').ok_or("invalid face clause fixture")?;
-            let mut clause = vec![-(simplex.parse::<i32>()? + 1)];
-            for label in covers.split_whitespace() {
-                clause.push(label.parse::<i32>()? + 1);
-            }
-            expected_clauses.push(clause);
-        }
-        let mut actual_clauses: Vec<Vec<i32>> = full.iter().map(<[i32]>::to_vec).collect();
-        expected_clauses.sort_unstable();
-        actual_clauses.sort_unstable();
+        let formula = cnf::compact(count, &faces, &central)?;
         ensure(
-            expected_clauses == actual_clauses,
-            "CNF/face clauses differ",
-        )?;
-        ensure(
-            points.rows() as u64 == number("points")?
-                && count as u64 == number("simplices")?
-                && pairs.len() as u64 == number("intersecting_pairs")?,
+            points.rows() as u64 == number("points")? && count as u64 == number("simplices")?,
             "metadata counts differ",
         )?;
         let mut triangulations = Vec::new();
         let expected_count = if classify {
             let count = number("triangulations")?;
             let enumeration = enumerate::serial(
-                &full,
+                &formula,
                 &options(Backend::PicoSat, Keep::All),
                 &AnyTriangulation,
             )?;
@@ -201,21 +166,15 @@ impl Case {
             )?;
             for backend in [Backend::PicoSat, Backend::Cadical] {
                 let opt = options(backend, Keep::None);
-                verify_enumeration(&enumerate::serial(&full, &opt, &AnyTriangulation)?, count)?;
                 verify_enumeration(
-                    &enumerate::parallel_split(
-                        &full,
-                        central.simplices(),
-                        &opt,
-                        &AnyTriangulation,
-                    )?,
+                    &enumerate::serial(&formula, &opt, &AnyTriangulation)?,
                     count,
                 )?;
                 verify_enumeration(
-                    &enumerate::incremental(
-                        &reduced,
-                        &points,
-                        &simplices,
+                    &enumerate::split(
+                        rayon::current_num_threads(),
+                        &formula,
+                        central.simplices(),
                         &opt,
                         &AnyTriangulation,
                     )?,
@@ -234,9 +193,7 @@ impl Case {
             simplices,
             faces,
             central,
-            pairs,
-            full,
-            reduced,
+            formula,
             triangulations,
             expected_count,
             expected_regular: if classify {
@@ -284,46 +241,24 @@ impl Case {
             "central",
             lattice::central(black_box(&self.points), &self.simplices, &self.faces)
         );
-        stage!(
-            "intersections",
-            intersect::intersecting_pairs(
-                black_box(self.points.values()),
-                self.points.columns(),
-                &self.simplices
-            )
-        );
         let count = self.simplices.len() / (self.points.columns() + 1);
         stage!(
-            "cnf_full",
-            cnf::formula(count, black_box(&self.pairs), &self.faces)
-        );
-        stage!(
-            "cnf_reduced",
-            cnf::reduced(count, black_box(&self.faces), &self.central)
+            "cnf_compact",
+            cnf::compact(count, black_box(&self.faces), &self.central)
         );
         if self.expected_count.is_some() {
             for (label, backend) in [("picosat", Backend::PicoSat), ("cadical", Backend::Cadical)] {
                 let opt = options(backend, Keep::None);
                 stage!(
                     BenchmarkId::new("enumerate_serial", label),
-                    enumerate::serial(black_box(&self.full), &opt, &AnyTriangulation)
+                    enumerate::serial(black_box(&self.formula), &opt, &AnyTriangulation)
                 );
                 stage!(
                     BenchmarkId::new("enumerate_split", label),
-                    enumerate::parallel_split(
-                        black_box(&self.full),
+                    enumerate::split(
+                        rayon::current_num_threads(),
+                        black_box(&self.formula),
                         self.central.simplices(),
-                        &opt,
-                        &AnyTriangulation
-                    )
-                );
-                // Incremental includes streamed intersection work by contract.
-                stage!(
-                    BenchmarkId::new("enumerate_incremental", label),
-                    enumerate::incremental(
-                        black_box(&self.reduced),
-                        &self.points,
-                        &self.simplices,
                         &opt,
                         &AnyTriangulation
                     )
@@ -382,11 +317,11 @@ fn pipeline_regular(vertices: &Matrix) -> Result<Enumeration> {
     let points = lattice::lattice_points(vertices, &facets)?;
     let simplices = lattice::simplices(&points, Restriction::Unimodular)?;
     let faces = lattice::faces(&points, &facets, &simplices)?;
-    let pairs = intersect::intersecting_pairs(points.values(), points.columns(), &simplices)?;
-    let full = cnf::formula(simplices.len() / (points.columns() + 1), &pairs, &faces)?;
+    let central = lattice::central(&points, &simplices, &faces)?;
+    let formula = cnf::compact(simplices.len() / (points.columns() + 1), &faces, &central)?;
     let regular = Regularity::new(&points, &simplices, &faces)?;
     Ok(enumerate::serial(
-        &full,
+        &formula,
         &options(Backend::PicoSat, Keep::None),
         &regular,
     )?)

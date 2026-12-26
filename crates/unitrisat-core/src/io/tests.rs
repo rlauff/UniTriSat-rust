@@ -95,33 +95,3 @@ fn small_buffers_do_not_change_framing() {
         .collect();
     assert_eq!(collected, ["first line", "second", "third"]);
 }
-
-fn tsv(fields: &[&str]) -> Result<Vec<u8>, TsvError> {
-    let mut out = Vec::new();
-    write_tsv_row(&mut out, fields).map(|()| out)
-}
-
-#[test]
-fn tsv_rows() {
-    assert_eq!(tsv(&["3", "v34a", "17"]).unwrap(), b"3\tv34a\t17\n");
-    assert_eq!(tsv(&["", "a", ""]).unwrap(), b"\ta\t\n");
-    assert_eq!(tsv(&[""]).unwrap(), b"\n");
-    assert_eq!(
-        tsv(&[" a ", "äöü ∑", "\\t"]).unwrap(),
-        " a \täöü ∑\t\\t\n".as_bytes()
-    );
-    assert!(matches!(tsv(&[]), Err(TsvError::EmptyRow)));
-    for (field, bad) in [("a\tb", '\t'), ("a\r", '\r'), ("\n", '\n'), ("x\0", '\0')] {
-        assert!(matches!(
-            tsv(&["ok", field]),
-            Err(TsvError::InvalidField { column: 2, character }) if character == bad
-        ));
-    }
-}
-
-#[test]
-fn tsv_checks_every_field_before_writing() {
-    let mut out = Vec::new();
-    assert!(write_tsv_row(&mut out, &["fine", "bad\n"]).is_err());
-    assert!(out.is_empty());
-}

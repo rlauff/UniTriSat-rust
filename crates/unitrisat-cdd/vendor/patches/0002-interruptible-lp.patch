@@ -1,0 +1,108 @@
+diff -ru a/cddlib/generated/cddlp_f.c b/cddlib/generated/cddlp_f.c
+--- a/cddlib/generated/cddlp_f.c
++++ b/cddlib/generated/cddlp_f.c
+@@ -20,6 +20,10 @@
+ #include <math.h>
+ #include <string.h>
+ 
++/* Defined in shim/ucdd.c: whether the caller wants the current LP to end.
++   Once true it stays true until the LP has ended. */
++int ucdd_interrupted(void);
++
+ #if defined ddf_GMPRATIONAL
+ #include "cdd_f.h"
+ #endif
+@@ -1035,6 +1039,7 @@
+ 
+   stop=ddf_FALSE;
+   do {   /* Find a LP basis */
++    if (ucdd_interrupted()) {*found=ddf_FALSE; break;}
+     ddf_SelectPivot2(m_size,d_size,A,T,ddf_MinIndex,OV,equalityset,
+       m_size,RowSelected,ColSelected,&r,&s,&chosen);
+     if (chosen) {
+@@ -1116,6 +1121,7 @@
+ 
+   stop=ddf_FALSE;
+   do {   /* Find a LP basis */
++    if (ucdd_interrupted()) {*found=ddf_FALSE; break;}
+     ddf_SelectPivot2(m_size,d_size,A,T,ddf_MinIndex,OV,equalityset, m_size,RowSelected,ColSelected,&r,&s,&chosen);
+     if (chosen) {
+       set_addelem(RowSelected,r);
+@@ -1290,6 +1296,7 @@
+ 
+     phase1=ddf_TRUE; stop=ddf_FALSE;
+     do {   /* Dual Simplex Phase I */
++      if (ucdd_interrupted()) {*err=ddf_LPCycling; goto _L99;}
+       chosen=ddf_FALSE; LPSphase1=ddf_LPSundecided;
+       if (pivots_p1>maxpivots) {
+         *err=ddf_LPCycling;
+@@ -1487,6 +1494,7 @@
+   /* Dual Simplex Method */
+   stop=ddf_FALSE;
+   do {
++    if (ucdd_interrupted()) {lp->LPS=ddf_LPSundecided; break;}
+     chosen=ddf_FALSE; lp->LPS=ddf_LPSundecided; phase1=ddf_FALSE;
+     if (pivots_ds<maxpivots) {
+       ddf_SelectDualSimplexPivot(lp->m,lp->d,phase1,lp->A,lp->B,OrderVector,nbindex_ref,lp->nbindex,bflag,
+@@ -1637,6 +1645,7 @@
+ 
+   stop=ddf_FALSE;
+   do {   /* Criss-Cross Method */
++    if (ucdd_interrupted()) {lp->LPS=ddf_LPSundecided; break;}
+ #if !defined ddf_GMPRATIONAL
+     if (pivots1>maxpivots) {
+       *err=ddf_LPCycling;
+diff -ru a/cddlib/lib-src/cddlp.c b/cddlib/lib-src/cddlp.c
+--- a/cddlib/lib-src/cddlp.c
++++ b/cddlib/lib-src/cddlp.c
+@@ -19,6 +19,10 @@
+ #include <math.h>
+ #include <string.h>
+ 
++/* Defined in shim/ucdd.c: whether the caller wants the current LP to end.
++   Once true it stays true until the LP has ended. */
++int ucdd_interrupted(void);
++
+ #if defined GMPRATIONAL
+ #include "cdd_f.h"
+ #endif
+@@ -1034,6 +1038,7 @@
+ 
+   stop=dd_FALSE;
+   do {   /* Find a LP basis */
++    if (ucdd_interrupted()) {*found=dd_FALSE; break;}
+     dd_SelectPivot2(m_size,d_size,A,T,dd_MinIndex,OV,equalityset,
+       m_size,RowSelected,ColSelected,&r,&s,&chosen);
+     if (chosen) {
+@@ -1115,6 +1120,7 @@
+ 
+   stop=dd_FALSE;
+   do {   /* Find a LP basis */
++    if (ucdd_interrupted()) {*found=dd_FALSE; break;}
+     dd_SelectPivot2(m_size,d_size,A,T,dd_MinIndex,OV,equalityset, m_size,RowSelected,ColSelected,&r,&s,&chosen);
+     if (chosen) {
+       set_addelem(RowSelected,r);
+@@ -1289,6 +1295,7 @@
+ 
+     phase1=dd_TRUE; stop=dd_FALSE;
+     do {   /* Dual Simplex Phase I */
++      if (ucdd_interrupted()) {*err=dd_LPCycling; goto _L99;}
+       chosen=dd_FALSE; LPSphase1=dd_LPSundecided;
+       if (pivots_p1>maxpivots) {
+         *err=dd_LPCycling;
+@@ -1486,6 +1493,7 @@
+   /* Dual Simplex Method */
+   stop=dd_FALSE;
+   do {
++    if (ucdd_interrupted()) {lp->LPS=dd_LPSundecided; break;}
+     chosen=dd_FALSE; lp->LPS=dd_LPSundecided; phase1=dd_FALSE;
+     if (pivots_ds<maxpivots) {
+       dd_SelectDualSimplexPivot(lp->m,lp->d,phase1,lp->A,lp->B,OrderVector,nbindex_ref,lp->nbindex,bflag,
+@@ -1636,6 +1644,7 @@
+ 
+   stop=dd_FALSE;
+   do {   /* Criss-Cross Method */
++    if (ucdd_interrupted()) {lp->LPS=dd_LPSundecided; break;}
+ #if !defined GMPRATIONAL
+     if (pivots1>maxpivots) {
+       *err=dd_LPCycling;

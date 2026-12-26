@@ -1,5 +1,9 @@
 # Validation and retained evidence
 
+This is a record of past checks. The parts about intersections, incremental
+solving and the GPU concern code that was removed on 2026-12-26 (git tag
+`pairwise-formula`).
+
 The Linux migration, CUDA module and thin Julia frontend passed focused
 independent critical-code reviews. Review scope covered exact kernels, bounds,
 concurrency, native solver boundaries, resume provenance, GPU streaming/fallback,
@@ -34,10 +38,6 @@ fallback without duplicated pairs. Headless real D3/D4 rendering was executed;
 D5/6 boundary extraction was tested. Browser interaction was not tested.
 Windows and macOS are tested in CI only. The optional
 floating-point regularity accelerator was outside this exact migration's scope.
-
-Five stage-performance exceptions remain documented because focused
-optimization found no clean solution for them; see
-[PERFORMANCE.md](PERFORMANCE.md). Correctness gates were not relaxed.
 
 ## Direct CLI, checkpoints and live counters (2026-10-21)
 

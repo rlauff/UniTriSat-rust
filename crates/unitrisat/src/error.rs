@@ -7,12 +7,10 @@ use unitrisat_core::{
     enumerate::EnumerateError,
     flag::FlagError,
     hull::HullError,
-    intersect::IntersectError,
-    lattice::{CentralError, FacesError, PointsError, ProjectionError, SimplicesError},
+    lattice::{CentralError, FacesError, NearError, PointsError, ProjectionError, SimplicesError},
     quadratic::QuadraticError,
     regular::RegularError,
     solve::SolveError,
-    symmetry::SymmetryError,
 };
 
 /// Why a search or geometry computation failed.
@@ -65,10 +63,9 @@ pub enum ErrorKind {
     /// single point, or simplex indices that are not increasing indices of
     /// the geometry's simplices.
     Input,
-    /// The input is valid but outside the supported limits: intersection
-    /// dimension 2 to 10, at most 1024 points for flag checks, the solvers'
-    /// variable limits, or coordinates too large for exact machine
-    /// arithmetic.
+    /// The input is valid but outside the supported limits: at most
+    /// 5120 points for flag checks, the solvers' variable limits, or
+    /// coordinates too large for exact machine arithmetic.
     Unsupported,
     /// A native library (a SAT solver or cddlib) or the operating system
     /// failed.
@@ -92,14 +89,12 @@ pub(crate) enum Inner {
     Points(#[from] PointsError),
     #[error("simplices")]
     Simplices(#[from] SimplicesError),
+    #[error("short simplices")]
+    Near(#[from] NearError),
     #[error("faces")]
     Faces(#[from] FacesError),
-    #[error("intersections")]
-    Intersect(#[from] IntersectError),
     #[error("formula")]
     Cnf(#[from] CnfError),
-    #[error("symmetry")]
-    Symmetry(#[from] SymmetryError),
     #[error("central simplices")]
     Central(#[from] CentralError),
     #[error("regularity")]
@@ -136,14 +131,15 @@ impl Error {
     /// # Examples
     ///
     /// ```
-    /// use unitrisat::{Matrix, Search, Settings, SettingsError};
+    /// use unitrisat::{Goal, KissatConflict, Matrix, Search, Settings, SettingsError, Solver};
     /// let square = Matrix::new(2, vec![0, 0, 1, 0, 0, 1, 1, 1])?;
-    /// let settings = Settings::default().with_regular_learn(true);
+    /// let settings = Settings::default().with_goal(Goal::All).with_solver(Solver::Kissat);
     /// let error = Search::new(&square, &settings).run().unwrap_err();
-    /// assert_eq!(error.settings(), Some(&SettingsError::RegularLearnRequiresRegular));
+    /// let conflict = SettingsError::KissatUnsupported(KissatConflict::AllTargets);
+    /// assert_eq!(error.settings(), Some(&conflict));
     /// // Fix the conflict and retry.
-    /// let report = Search::new(&square, &settings.with_regular(true)).run()?;
-    /// assert_eq!(report.counts.regular, Some(1));
+    /// let report = Search::new(&square, &settings.with_solver(Solver::Cadical)).run()?;
+    /// assert_eq!(report.counts.triangulations, 2);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     #[must_use]
@@ -200,10 +196,9 @@ impl std::error::Error for Error {
             Inner::Hull(error) => Some(error),
             Inner::Points(error) => Some(error),
             Inner::Simplices(error) => Some(error),
+            Inner::Near(error) => Some(error),
             Inner::Faces(error) => Some(error),
-            Inner::Intersect(error) => Some(error),
             Inner::Cnf(error) => Some(error),
-            Inner::Symmetry(error) => Some(error),
             Inner::Central(error) => Some(error),
             Inner::Regular(error) => Some(error),
             Inner::Flag(error) => Some(error),
@@ -236,11 +231,10 @@ impl Inner {
             Self::Hull(HullError::NotFullDimensional) => Input,
             Self::Hull(HullError::Overflow) => Unsupported,
             Self::Points(PointsError::Overflow | PointsError::TooManyPoints) => Unsupported,
-            Self::Simplices(SimplicesError::TooManyPoints(_)) => Unsupported,
+            Self::Simplices(SimplicesError::TooManyPoints(_))
+            | Self::Near(NearError::Overflow | NearError::TooManyPoints(_)) => Unsupported,
             Self::Faces(FacesError::Overflow | FacesError::TooManyFaces(_)) => Unsupported,
-            Self::Intersect(error) => intersect_kind(error),
             Self::Cnf(error) => cnf_kind(error),
-            Self::Symmetry(SymmetryError::TooManySimplices(_)) => Unsupported,
             Self::Regular(error) => regular_kind(error),
             Self::Flag(error) => flag_kind(error),
             Self::Search(error) => search_kind(error, |never| match *never {}),
@@ -256,21 +250,9 @@ impl Inner {
     }
 }
 
-fn intersect_kind(error: &IntersectError) -> ErrorKind {
-    match error {
-        IntersectError::UnsupportedDimension(_)
-        | IntersectError::CoordinateTooLarge { .. }
-        | IntersectError::TooManySimplices(_) => ErrorKind::Unsupported,
-        IntersectError::ThreadSpawn(_) => ErrorKind::Backend,
-        _ => ErrorKind::Internal,
-    }
-}
-
 fn cnf_kind(error: &CnfError) -> ErrorKind {
     match error {
-        CnfError::TooManySimplices(_)
-        | CnfError::TooManyVariables(_)
-        | CnfError::CarrierResourceLimit { .. } => ErrorKind::Unsupported,
+        CnfError::TooManySimplices(_) | CnfError::TooManyVariables(_) => ErrorKind::Unsupported,
         _ => ErrorKind::Internal,
     }
 }
@@ -307,7 +289,7 @@ fn search_kind<E: std::error::Error + 'static>(
 ) -> ErrorKind {
     match error {
         EnumerateError::Solve(error) => solve_kind(error),
-        EnumerateError::Intersect(error) => intersect_kind(error),
+        EnumerateError::Formula(error) => cnf_kind(error),
         EnumerateError::Check(error) => check(error),
         _ => ErrorKind::Internal,
     }
@@ -320,12 +302,9 @@ mod tests {
 
     #[test]
     fn kinds_messages_and_sources() {
-        let settings = Error::from(SettingsError::RegularLearnRequiresRegular);
+        let settings = Error::from(SettingsError::SimplicesMismatch);
         assert_eq!(settings.kind(), ErrorKind::Settings);
-        assert_eq!(
-            settings.settings(),
-            Some(&SettingsError::RegularLearnRequiresRegular)
-        );
+        assert_eq!(settings.settings(), Some(&SettingsError::SimplicesMismatch));
         assert!(settings.source().is_some());
         let point = Error::from(Inner::from(ProjectionError::Point));
         assert_eq!(point.kind(), ErrorKind::Input);
@@ -336,7 +315,7 @@ mod tests {
         );
         assert_eq!(settings.to_string(), "invalid settings");
         assert!(point.settings().is_none());
-        let unsupported = Error::from(Inner::from(IntersectError::UnsupportedDimension(11)));
+        let unsupported = Error::from(Inner::from(HullError::Overflow));
         assert_eq!(unsupported.kind(), ErrorKind::Unsupported);
         let search = Error::from(Inner::from(EnumerateError::<RegularError>::Solve(
             SolveError::Inconclusive,

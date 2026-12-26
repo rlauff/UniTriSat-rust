@@ -1,7 +1,7 @@
 //! Central simplices: the simplices whose interior contains one fixed generic
 //! point of the polytope.
 //!
-//! Julia's parallel split and incremental modes rest on such a point
+//! Julia's parallel split mode rests on such a point
 //! (`find_generic_point`, `compute_central_indices`). The point lies in the
 //! interior of the polytope and on no hyperplane spanned by a face of a
 //! simplex, so every triangulation by these simplices has exactly one simplex
@@ -12,8 +12,10 @@
 //! [`crate::lattice::faces`]:
 //! - every face gets the integer normal `n` of its hyperplane (the cofactors
 //!   of its edge matrix, so `n · (x - q) = det[edges; x - q]` for its first
-//!   point `q`), and every simplex slot records on which side of its face's
-//!   hyperplane the opposite vertex lies;
+//!   point `q`), and every simplex containing the face records on which side
+//!   of that hyperplane its opposite vertex lies. The value at that vertex is
+//!   the simplex's determinant up to sign, which tells whether all simplices
+//!   are unimodular;
 //! - the point is a weighted average `Σ w_i p_i / Σ w_i` of all lattice
 //!   points with positive weights. The weights are first drawn from a seeded
 //!   generator in `1..=10000` (Julia draws them unseeded), so the result is
@@ -30,11 +32,16 @@
 //! lattice points not on one facet; the faces of the simplices are the only
 //! ones that matter for the central set, so only those are tested here.
 //!
-//! Everything is exact. It runs on checked `i128` and is redone on `rug`
-//! integers if a value does not fit, or if the fallback weights are needed.
+//! Everything is exact. It runs on checked `i64`, is redone on checked `i128`
+//! and then on `rug` integers if a value does not fit, and goes to `rug`
+//! integers if the fallback weights are needed. The faces are visited once,
+//! by all threads, for a batch of weight draws; their normals are not stored.
 
 use super::Faces;
+use super::exact::{Overflow, Ring};
+use super::minors::Minors;
 use crate::matrix::Matrix;
+use rayon::prelude::*;
 use rug::Integer;
 use std::cmp::Ordering;
 
@@ -57,17 +64,17 @@ pub enum CentralError {
     Internal,
 }
 
-/// The central simplices, and the side of each simplex vertex relative to
-/// the hyperplane of the opposite face.
+/// The central simplices, and the side of the opposite vertex of every
+/// simplex at each of its faces.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Central {
-    /// Vertices per simplex, `d + 1`.
-    width: usize,
-    /// Slot `k` of simplex `s` at `s * width + k`: whether vertex `k` lies
-    /// on the positive side of the normal of the face opposite it.
+    /// For the simplices of each face, one face after the other: whether the
+    /// vertex opposite the face lies on the positive side of its normal.
     apex_positive: Vec<bool>,
     /// The central simplices, increasing.
     simplices: Vec<u32>,
+    /// Number of lattice points if every simplex has determinant `±1`.
+    unimodular_points: Option<usize>,
 }
 
 impl Central {
@@ -79,36 +86,59 @@ impl Central {
         &self.simplices
     }
 
-    /// Whether vertex `slot` of `simplex` lies on the positive side of the
-    /// hyperplane of the opposite face (face slot `slot` of
-    /// [`Faces::of_simplex`]), for an orientation of that hyperplane fixed
-    /// per face. Two simplices sharing a face overlap exactly when their
-    /// vertices opposite it lie on the same side. `None` if there is no such
-    /// slot.
-    pub fn apex_positive(&self, simplex: u32, slot: usize) -> Option<bool> {
-        if slot >= self.width {
-            return None;
-        }
-        let index = usize::try_from(simplex)
-            .ok()?
-            .checked_mul(self.width)?
-            .checked_add(slot)?;
-        self.apex_positive.get(index).copied()
+    /// For each simplex of [`Face::simplices`](super::Face::simplices) of
+    /// face number `face` of `faces`, whether its vertex opposite the face
+    /// lies on the positive side of the face's hyperplane, for an orientation
+    /// fixed per face. Two simplices sharing a face overlap exactly when
+    /// these vertices lie on the same side. `faces` must be those given to
+    /// [`central`]; `None` if there is no such face.
+    pub fn sides(&self, faces: &Faces, face: u32) -> Option<&[bool]> {
+        self.apex_positive
+            .get(faces.range(usize::try_from(face).ok()?)?)
+    }
+
+    /// The number of lattice points if every simplex is unimodular. Then
+    /// every triangulation by the simplices has all of them as vertices: a
+    /// further lattice point in a simplex would split it into smaller ones.
+    pub(crate) fn unimodular_points(&self) -> Option<usize> {
+        self.unimodular_points
     }
 }
 
 /// The central simplices of `simplices` (`d + 1` point labels each, as
 /// returned by [`crate::lattice::simplices`]) with their `faces` (as returned
 /// by [`crate::lattice::faces`] for the same simplices), for the lattice
-/// `points` of the polytope.
+/// `points` of the polytope, each given once.
 pub fn central(points: &Matrix, simplices: &[u32], faces: &Faces) -> Result<Central, CentralError> {
-    let input = Input::new(points, simplices, faces)?;
-    match compute::<i128>(&input, SEEDED_ATTEMPTS, false) {
-        Ok(result) => Ok(result),
-        Err(Failure::Error(error)) => Err(error),
+    central_until(points, simplices, faces, &|| false)?.ok_or(CentralError::Internal)
+}
+
+/// [`central`], or `None` if `interrupted` returned `true`. It is asked every
+/// few thousand faces.
+pub fn central_until(
+    points: &Matrix,
+    simplices: &[u32],
+    faces: &Faces,
+    interrupted: &(dyn Fn() -> bool + Sync),
+) -> Result<Option<Central>, CentralError> {
+    match attempt(&Input::new(points, simplices, faces, interrupted)?) {
+        Ok(central) => Ok(Some(central)),
+        Err(Failure::Interrupted) => Ok(None),
+        Err(failure) => Err(failure.into_error()),
+    }
+}
+
+/// [`central_until`] in growing integers.
+fn attempt(input: &Input<'_>) -> Result<Central, Failure> {
+    let machine = match compute::<i64>(input, SEEDED_ATTEMPTS, false) {
+        Err(Failure::Overflow) => compute::<i128>(input, SEEDED_ATTEMPTS, false),
+        other => other,
+    };
+    match machine {
         Err(Failure::Overflow | Failure::NotGeneric) => {
-            compute::<Integer>(&input, SEEDED_ATTEMPTS, true).map_err(Failure::into_error)
+            compute::<Integer>(input, SEEDED_ATTEMPTS, true)
         }
+        other => other,
     }
 }
 
@@ -116,6 +146,10 @@ pub fn central(points: &Matrix, simplices: &[u32], faces: &Faces) -> Result<Cent
 const SEED: u64 = 0x5eed_0000_c3e7_7a15;
 /// Seeded weight draws before the deterministic fallback.
 const SEEDED_ATTEMPTS: usize = 16;
+/// Weight draws tested in one pass over the faces.
+const BATCH: usize = 4;
+/// Faces per task.
+const CHUNK: usize = 4096;
 /// Seeded weights are drawn from `1..=MAX_WEIGHT`, as in Julia.
 const MAX_WEIGHT: u64 = 10_000;
 
@@ -128,6 +162,7 @@ struct Input<'a> {
     d: usize,
     /// Vertices per simplex, `d + 1`.
     width: usize,
+    interrupted: &'a (dyn Fn() -> bool + Sync),
 }
 
 impl<'a> Input<'a> {
@@ -135,6 +170,7 @@ impl<'a> Input<'a> {
         points: &'a Matrix,
         simplices: &'a [u32],
         faces: &'a Faces,
+        interrupted: &'a (dyn Fn() -> bool + Sync),
     ) -> Result<Self, CentralError> {
         let d = points.columns();
         let shape = CentralError::Shape(d);
@@ -142,14 +178,8 @@ impl<'a> Input<'a> {
         if simplices.len().checked_rem(width) != Some(0) {
             return Err(shape);
         }
-        let count =
-            u32::try_from(simplices.len().checked_div(width).ok_or(shape)?).map_err(|_| shape)?;
-        // The faces must have exactly `count` simplices of `width` slots.
-        let last = count.checked_sub(1);
-        if last.is_some_and(|s| faces.of_simplex(s).is_none_or(|slots| slots.len() != width))
-            || faces.of_simplex(count).is_some()
-            || faces.iter().any(|face| face.labels.len() != d)
-        {
+        // The faces must belong to as many simplices.
+        if simplices.len().checked_div(width) != Some(faces.simplex_count()) || faces.width() != d {
             return Err(shape);
         }
         let rows = points.rows();
@@ -167,7 +197,31 @@ impl<'a> Input<'a> {
             faces,
             d,
             width,
+            interrupted,
         })
+    }
+
+    /// The vertex of `simplex` that is not in its face with these `labels`.
+    fn apex(&self, simplex: u32, labels: &[u32]) -> Result<u32, CentralError> {
+        let vertices = usize::try_from(simplex)
+            .ok()
+            .and_then(|s| s.checked_mul(self.width))
+            .and_then(|start| self.simplices.get(start..start.checked_add(self.width)?))
+            .ok_or(CentralError::Shape(self.d))?;
+        let slot = vertices
+            .iter()
+            .zip(labels)
+            .take_while(|(a, b)| a == b)
+            .count();
+        let (before, rest) = vertices
+            .split_at_checked(slot)
+            .ok_or(CentralError::Internal)?;
+        let (&apex, after) = rest.split_first().ok_or(CentralError::Internal)?;
+        // Every vertex but this one must be in the face.
+        if labels.get(..slot) != Some(before) || labels.get(slot..) != Some(after) {
+            return Err(CentralError::Shape(self.d));
+        }
+        Ok(apex)
     }
 
     fn point(&self, label: u32) -> Result<&'a [i64], CentralError> {
@@ -191,6 +245,8 @@ enum Failure {
     Overflow,
     /// No weights tried avoid every hyperplane.
     NotGeneric,
+    /// The caller asked to give up.
+    Interrupted,
     /// The input is invalid.
     Error(CentralError),
 }
@@ -201,7 +257,7 @@ impl Failure {
     fn into_error(self) -> CentralError {
         match self {
             Self::Error(error) => error,
-            Self::Overflow | Self::NotGeneric => CentralError::Internal,
+            Self::Overflow | Self::NotGeneric | Self::Interrupted => CentralError::Internal,
         }
     }
 }
@@ -212,86 +268,9 @@ impl From<CentralError> for Failure {
     }
 }
 
-/// A value does not fit the lane's integers.
-struct Overflow;
-
 impl From<Overflow> for Failure {
     fn from(_: Overflow) -> Self {
         Self::Overflow
-    }
-}
-
-/// Exact integers: checked `i128`, or `rug` integers, which do not overflow.
-trait Ring: Clone {
-    fn from_i64(value: i64) -> Self;
-    fn from_u64(value: u64) -> Self;
-    fn sign(&self) -> Ordering;
-    fn add(&self, other: &Self) -> Result<Self, Overflow>;
-    fn sub(&self, other: &Self) -> Result<Self, Overflow>;
-    fn mul(&self, other: &Self) -> Result<Self, Overflow>;
-    /// Division that is known to be exact; `Overflow` for a zero divisor.
-    fn div_exact(&self, other: &Self) -> Result<Self, Overflow>;
-    fn neg(&self) -> Result<Self, Overflow>;
-}
-
-impl Ring for i128 {
-    fn from_i64(value: i64) -> Self {
-        Self::from(value)
-    }
-    fn from_u64(value: u64) -> Self {
-        Self::from(value)
-    }
-    fn sign(&self) -> Ordering {
-        self.cmp(&0)
-    }
-    fn add(&self, other: &Self) -> Result<Self, Overflow> {
-        self.checked_add(*other).ok_or(Overflow)
-    }
-    fn sub(&self, other: &Self) -> Result<Self, Overflow> {
-        self.checked_sub(*other).ok_or(Overflow)
-    }
-    fn mul(&self, other: &Self) -> Result<Self, Overflow> {
-        self.checked_mul(*other).ok_or(Overflow)
-    }
-    fn div_exact(&self, other: &Self) -> Result<Self, Overflow> {
-        self.checked_div(*other).ok_or(Overflow)
-    }
-    fn neg(&self) -> Result<Self, Overflow> {
-        self.checked_neg().ok_or(Overflow)
-    }
-}
-
-#[allow(
-    clippy::arithmetic_side_effects,
-    reason = "rug integers cannot overflow; the divisor is checked to be nonzero"
-)]
-impl Ring for Integer {
-    fn from_i64(value: i64) -> Self {
-        Self::from(value)
-    }
-    fn from_u64(value: u64) -> Self {
-        Self::from(value)
-    }
-    fn sign(&self) -> Ordering {
-        self.cmp0()
-    }
-    fn add(&self, other: &Self) -> Result<Self, Overflow> {
-        Ok(Self::from(self + other))
-    }
-    fn sub(&self, other: &Self) -> Result<Self, Overflow> {
-        Ok(Self::from(self - other))
-    }
-    fn mul(&self, other: &Self) -> Result<Self, Overflow> {
-        Ok(Self::from(self * other))
-    }
-    fn div_exact(&self, other: &Self) -> Result<Self, Overflow> {
-        if other.cmp0() == Ordering::Equal {
-            return Err(Overflow);
-        }
-        Ok(Self::from(self.div_exact_ref(other)))
-    }
-    fn neg(&self) -> Result<Self, Overflow> {
-        Ok(Self::from(-self))
     }
 }
 
@@ -345,144 +324,255 @@ fn determinant<R: Ring>(m: &mut [R], size: usize) -> Result<R, Failure> {
     }
 }
 
-/// The normals of all faces, `d` entries per face: entry `k` is the
-/// cofactor of column `k` in the last row of `[edges; x]`, where the edges
-/// are the face's points minus its first point.
-fn normals<R: Ring>(input: &Input<'_>) -> Result<Vec<R>, Failure> {
-    let d = input.d;
-    let rows = d.checked_sub(1).ok_or(CentralError::Internal)?;
-    let capacity = input
-        .faces
-        .len()
-        .checked_mul(d)
-        .ok_or(CentralError::Internal)?;
-    let mut normals = Vec::with_capacity(capacity);
-    let mut edges = Vec::with_capacity(rows.checked_mul(d).ok_or(CentralError::Internal)?);
-    let mut minor = Vec::with_capacity(rows.checked_mul(rows).ok_or(CentralError::Internal)?);
-    for face in input.faces.iter() {
-        let (&first, others) = face.labels.split_first().ok_or(CentralError::Internal)?;
-        let anchor = input.point(first)?;
-        edges.clear();
-        for &label in others {
-            for (&x, &q) in input.point(label)?.iter().zip(anchor) {
-                edges.push(R::from_i64(x).sub(&R::from_i64(q))?);
-            }
-        }
-        for k in 0..d {
-            minor.clear();
-            for row in edges.chunks_exact(d) {
-                minor.extend(
-                    row.iter()
-                        .enumerate()
-                        .filter(|&(c, _)| c != k)
-                        .map(|(_, x)| x.clone()),
-                );
-            }
-            let cofactor = determinant(&mut minor, rows)?;
-            // The sign of position (d - 1, k), zero-based.
-            let odd = !rows
-                .checked_add(k)
-                .ok_or(CentralError::Internal)?
-                .is_multiple_of(2);
-            normals.push(if odd { cofactor.neg()? } else { cofactor });
-        }
-    }
-    Ok(normals)
+/// Working space for one face.
+struct Scratch<R> {
+    edges: Vec<R>,
+    minors: Vec<R>,
+    next: Vec<R>,
+    normal: Vec<R>,
 }
 
-/// `normal · (x - anchor)`.
-fn side<R: Ring>(normal: &[R], x: impl Iterator<Item = R>, anchor: &[i64]) -> Result<R, Failure> {
-    let mut sum = R::from_i64(0);
-    for ((n, x), &q) in normal.iter().zip(x).zip(anchor) {
-        sum = sum.add(&n.mul(&x.sub(&R::from_i64(q))?)?)?;
-    }
-    Ok(sum)
-}
-
-/// The normal of face `face` in `normals`.
-fn normal_of<R: Ring>(normals: &[R], face: u32, d: usize) -> Result<&[R], CentralError> {
-    let start = usize::try_from(face)
-        .ok()
-        .and_then(|f| f.checked_mul(d))
-        .ok_or(CentralError::Internal)?;
-    normals
-        .get(start..start.checked_add(d).ok_or(CentralError::Internal)?)
-        .ok_or(CentralError::Internal)
-}
-
-/// For every simplex slot, whether its vertex lies on the positive side of
-/// the opposite face.
-fn apex_sides<R: Ring>(input: &Input<'_>, normals: &[R]) -> Result<Vec<bool>, Failure> {
-    let mut sides = Vec::with_capacity(input.simplices.len());
-    for (s, labels) in (0u32..).zip(input.simplices.chunks_exact(input.width)) {
-        let slots = input.faces.of_simplex(s).ok_or(CentralError::Internal)?;
-        for (&apex, &face) in labels.iter().zip(slots) {
-            let first = *input
-                .faces
-                .get(face)
-                .and_then(|f| f.labels.first())
-                .ok_or(CentralError::Internal)?;
-            let apex = input.point(apex)?.iter().map(|&x| R::from_i64(x));
-            let value = side(
-                normal_of(normals, face, input.d)?,
-                apex,
-                input.point(first)?,
-            )?;
-            match value.sign() {
-                Ordering::Greater => sides.push(true),
-                Ordering::Less => sides.push(false),
-                Ordering::Equal => return Err(CentralError::Flat(s).into()),
-            }
-        }
-    }
-    Ok(sides)
-}
-
-/// The side of the point `Σ w_i p_i / Σ w_i` for every face, or `None` if
-/// it lies on a face hyperplane.
-fn point_sides<R: Ring>(
+/// Sets `scratch.normal` to the normal of the face with these `labels`: entry
+/// `k` is the cofactor of column `k` in the last row of `[edges; x]`, where
+/// the edges are the face's points minus its first point.
+fn normal<R: Ring>(
     input: &Input<'_>,
-    normals: &[R],
-    weights: impl Iterator<Item = Result<R, Overflow>>,
-) -> Result<Option<Vec<bool>>, Failure> {
-    let mut numerator = vec![R::from_i64(0); input.d];
-    let mut denominator = R::from_i64(0);
-    let mut count = 0usize;
-    for (weight, point) in weights.zip(input.points.iter_rows()) {
-        let weight = weight?;
-        for (sum, &x) in numerator.iter_mut().zip(point) {
-            *sum = sum.add(&weight.mul(&R::from_i64(x))?)?;
+    minors: Option<&Minors>,
+    labels: &[u32],
+    scratch: &mut Scratch<R>,
+) -> Result<(), Failure> {
+    let d = input.d;
+    let (&first, others) = labels.split_first().ok_or(CentralError::Internal)?;
+    let anchor = input.point(first)?;
+    let Scratch {
+        edges,
+        minors: table,
+        next,
+        normal,
+    } = scratch;
+    edges.clear();
+    for &label in others {
+        for (&x, &q) in input.point(label)?.iter().zip(anchor) {
+            edges.push(R::from_i64(x).sub(&R::from_i64(q))?);
         }
-        denominator = denominator.add(&weight)?;
-        count = count.checked_add(1).ok_or(CentralError::Internal)?;
     }
-    if count != input.points.rows() {
-        return Err(CentralError::Internal.into());
+    if let Some(minors) = minors {
+        table.clear();
+        table.push(R::from_i64(1));
+        for (rows, row) in edges.chunks_exact(d).enumerate() {
+            minors.extend(rows, table, row, next)?;
+            std::mem::swap(table, next);
+        }
+        minors.cofactors(table, normal)?;
+        return Ok(());
     }
-    // n · (N / W - q) has the sign of n · (N - W q), as W > 0.
-    let mut sides = Vec::with_capacity(input.faces.len());
-    for (f, face) in (0u32..).zip(input.faces.iter()) {
-        let first = *face.labels.first().ok_or(CentralError::Internal)?;
-        let anchor: Vec<R> = input
-            .point(first)?
-            .iter()
-            .map(|&q| denominator.mul(&R::from_i64(q)))
-            .collect::<Result<_, _>>()?;
+    let rows = d.checked_sub(1).ok_or(CentralError::Internal)?;
+    normal.clear();
+    for k in 0..d {
+        table.clear();
+        for row in edges.chunks_exact(d) {
+            table.extend(
+                row.iter()
+                    .enumerate()
+                    .filter(|&(c, _)| c != k)
+                    .map(|(_, x)| x.clone()),
+            );
+        }
+        let cofactor = determinant(table, rows)?;
+        // The sign of position (d - 1, k), zero-based.
+        let odd = !rows
+            .checked_add(k)
+            .ok_or(CentralError::Internal)?
+            .is_multiple_of(2);
+        normal.push(if odd { cofactor.neg()? } else { cofactor });
+    }
+    Ok(())
+}
+
+/// The point `Σ w_i p_i / Σ w_i`: the numerator and the positive denominator.
+struct Average<R> {
+    numerator: Vec<R>,
+    denominator: R,
+}
+
+impl<R: Ring> Average<R> {
+    fn new(
+        input: &Input<'_>,
+        weights: impl Iterator<Item = Result<R, Overflow>>,
+    ) -> Result<Self, Failure> {
+        let mut numerator = vec![R::from_i64(0); input.d];
+        let mut denominator = R::from_i64(0);
+        let mut count = 0usize;
+        for (weight, point) in weights.zip(input.points.iter_rows()) {
+            let weight = weight?;
+            for (sum, &x) in numerator.iter_mut().zip(point) {
+                *sum = sum.add(&weight.mul(&R::from_i64(x))?)?;
+            }
+            denominator = denominator.add(&weight)?;
+            count = count.checked_add(1).ok_or(CentralError::Internal)?;
+        }
+        if count != input.points.rows() {
+            return Err(CentralError::Internal.into());
+        }
+        Ok(Self {
+            numerator,
+            denominator,
+        })
+    }
+
+    /// The side of this point: `n · (N / W - q)` has the sign of
+    /// `n · (N - W q)`, as `W > 0`.
+    fn side(&self, normal: &[R], anchor: &[i64]) -> Result<Ordering, Overflow> {
         let mut value = R::from_i64(0);
-        for ((n, x), q) in normal_of(normals, f, input.d)?
-            .iter()
-            .zip(&numerator)
-            .zip(&anchor)
-        {
-            value = value.add(&n.mul(&x.sub(q)?)?)?;
+        for ((n, x), &q) in normal.iter().zip(&self.numerator).zip(anchor) {
+            let difference = x.sub(&self.denominator.mul(&R::from_i64(q))?)?;
+            value = value.add(&n.mul(&difference)?)?;
         }
-        match value.sign() {
-            Ordering::Greater => sides.push(true),
-            Ordering::Less => sides.push(false),
-            Ordering::Equal => return Ok(None),
-        }
+        Ok(value.sign())
     }
-    Ok(Some(sides))
+}
+
+/// What a run of consecutive faces gives.
+struct Sides {
+    /// [`Central::apex_positive`] of these faces.
+    apex_positive: Vec<bool>,
+    /// For each face, the points on its positive side, as bits.
+    points: Vec<u8>,
+    /// The points on the hyperplane of some face, as bits.
+    degenerate: u8,
+    /// The first simplex with a vertex on the hyperplane of its opposite face.
+    flat: Option<u32>,
+    /// Whether all determinants are `±1`.
+    unimodular: bool,
+}
+
+/// The sides of the opposite vertices and of at most 8 `points` at the faces
+/// numbered `range`.
+fn sides<R: Ring>(
+    input: &Input<'_>,
+    minors: Option<&Minors>,
+    points: &[Average<R>],
+    range: std::ops::Range<usize>,
+) -> Result<Sides, Failure> {
+    let mut result = Sides {
+        apex_positive: Vec::new(),
+        points: Vec::with_capacity(range.len()),
+        degenerate: 0,
+        flat: None,
+        unimodular: true,
+    };
+    let mut scratch = Scratch::<R> {
+        edges: Vec::new(),
+        minors: Vec::new(),
+        next: Vec::new(),
+        normal: Vec::new(),
+    };
+    for f in range {
+        let face = u32::try_from(f)
+            .ok()
+            .and_then(|f| input.faces.get(f))
+            .ok_or(CentralError::Internal)?;
+        normal(input, minors, face.labels, &mut scratch)?;
+        let normal = &scratch.normal;
+        let anchor = input.point(*face.labels.first().ok_or(CentralError::Internal)?)?;
+        for &s in face.simplices {
+            let apex = input.point(input.apex(s, face.labels)?)?;
+            let mut value = R::from_i64(0);
+            for ((n, &x), &q) in normal.iter().zip(apex).zip(anchor) {
+                let difference = R::from_i64(x).sub(&R::from_i64(q))?;
+                value = value.add(&n.mul(&difference)?)?;
+            }
+            result.unimodular &= value.is_unit();
+            match value.sign() {
+                Ordering::Greater => result.apex_positive.push(true),
+                Ordering::Less => result.apex_positive.push(false),
+                Ordering::Equal => {
+                    result.apex_positive.push(false);
+                    result.flat = Some(result.flat.map_or(s, |flat| flat.min(s)));
+                }
+            }
+        }
+        let mut positive = 0u8;
+        for (i, point) in (0u32..).zip(points) {
+            let bit = 1u8.checked_shl(i).ok_or(CentralError::Internal)?;
+            match point.side(normal, anchor)? {
+                Ordering::Greater => positive |= bit,
+                Ordering::Less => {}
+                Ordering::Equal => result.degenerate |= bit,
+            }
+        }
+        result.points.push(positive);
+    }
+    Ok(result)
+}
+
+/// [`Central`] for the first of `points` that lies on no hyperplane of a face,
+/// or `None` if there is none.
+fn split<R: Ring>(
+    input: &Input<'_>,
+    minors: Option<&Minors>,
+    points: &[Average<R>],
+) -> Result<Option<Central>, Failure> {
+    let faces = input.faces.len();
+    let task = |start: usize| {
+        if (input.interrupted)() {
+            return Err(Failure::Interrupted);
+        }
+        let end = start.saturating_add(CHUNK).min(faces);
+        sides(input, minors, points, start..end)
+    };
+    let starts: Vec<usize> = (0..faces).step_by(CHUNK).collect();
+    // Collected before the first failure is taken, so that the outcome does
+    // not depend on the threads.
+    let parts: Vec<Result<Sides, Failure>> = if rayon::current_num_threads() <= 1 {
+        starts.into_iter().map(task).collect()
+    } else {
+        starts.into_par_iter().map(task).collect()
+    };
+    let parts: Vec<Sides> = parts.into_iter().collect::<Result<_, _>>()?;
+    if let Some(simplex) = parts.iter().filter_map(|part| part.flat).min() {
+        return Err(CentralError::Flat(simplex).into());
+    }
+    let degenerate = parts.iter().fold(0, |bits, part| bits | part.degenerate);
+    let count = u32::try_from(points.len()).map_err(|_| CentralError::Internal)?;
+    let chosen = degenerate.trailing_ones();
+    if chosen >= count {
+        return Ok(None);
+    }
+    let unimodular = parts.iter().all(|part| part.unimodular);
+
+    // A simplex is central if the point is on the side of its opposite vertex
+    // at each of its faces.
+    let mut outside = vec![false; input.faces.simplex_count()];
+    let mut apex_positive = Vec::with_capacity(input.simplices.len());
+    let mut face = 0usize;
+    for part in parts {
+        let mut apexes = part.apex_positive.iter();
+        for bits in &part.points {
+            let positive = bits.checked_shr(chosen).ok_or(CentralError::Internal)? & 1 == 1;
+            let simplices = u32::try_from(face)
+                .ok()
+                .and_then(|f| input.faces.get(f))
+                .ok_or(CentralError::Internal)?
+                .simplices;
+            for (&s, &apex) in simplices.iter().zip(&mut apexes) {
+                if apex != positive {
+                    let s = usize::try_from(s).map_err(|_| CentralError::Internal)?;
+                    *outside.get_mut(s).ok_or(CentralError::Internal)? = true;
+                }
+            }
+            face = face.checked_add(1).ok_or(CentralError::Internal)?;
+        }
+        apex_positive.extend_from_slice(&part.apex_positive);
+    }
+    Ok(Some(Central {
+        apex_positive,
+        simplices: (0u32..)
+            .zip(&outside)
+            .filter_map(|(s, &outside)| (!outside).then_some(s))
+            .collect(),
+        unimodular_points: unimodular.then_some(input.points.rows()),
+    }))
 }
 
 /// SplitMix64, the weight generator.
@@ -513,54 +603,40 @@ fn compute<R: Ring>(
     attempts: usize,
     fallback: bool,
 ) -> Result<Central, Failure> {
-    let normals = normals::<R>(input)?;
-    let apex_positive = apex_sides(input, &normals)?;
+    let minors = Minors::new(input.d);
+    let minors = minors.as_ref();
+    let rows = input.points.rows();
     let mut generator = SplitMix(SEED);
-    let mut point = None;
-    for _ in 0..attempts {
-        let weights = (0..input.points.rows()).map(|_| Ok(R::from_u64(generator.weight())));
-        point = point_sides(input, &normals, weights)?;
-        if point.is_some() {
-            break;
+    let mut left = attempts;
+    while left > 0 {
+        let batch = left.min(BATCH);
+        left = left.saturating_sub(batch);
+        let points = (0..batch)
+            .map(|_| Average::new(input, (0..rows).map(|_| R::from_u64(generator.weight()))))
+            .collect::<Result<Vec<_>, _>>()?;
+        if let Some(central) = split(input, minors, &points)? {
+            return Ok(central);
         }
     }
-    if point.is_none() && fallback {
+    if fallback {
         let faces = u64::try_from(input.faces.len()).unwrap_or(u64::MAX);
-        let degree = u64::try_from(input.points.rows().saturating_sub(1)).unwrap_or(u64::MAX);
+        let degree = u64::try_from(rows.saturating_sub(1)).unwrap_or(u64::MAX);
         let bound = faces.saturating_mul(degree).saturating_add(1);
         for t in 1..=bound {
-            let base = R::from_u64(t);
+            let base = R::from_u64(t)?;
             let mut power = R::from_i64(1);
-            let weights = (0..input.points.rows()).map(|_| {
+            let weights = (0..rows).map(|_| {
                 let weight = power.clone();
                 power = power.mul(&base)?;
                 Ok(weight)
             });
-            point = point_sides(input, &normals, weights)?;
-            if point.is_some() {
-                break;
+            let point = Average::new(input, weights)?;
+            if let Some(central) = split(input, minors, &[point])? {
+                return Ok(central);
             }
         }
     }
-    let point = point.ok_or(Failure::NotGeneric)?;
-
-    let mut simplices = Vec::new();
-    for (s, sides) in (0u32..).zip(apex_positive.chunks_exact(input.width)) {
-        let slots = input.faces.of_simplex(s).ok_or(CentralError::Internal)?;
-        let mut inside = true;
-        for (&apex, &face) in sides.iter().zip(slots) {
-            let face = usize::try_from(face).map_err(|_| CentralError::Internal)?;
-            inside &= *point.get(face).ok_or(CentralError::Internal)? == apex;
-        }
-        if inside {
-            simplices.push(s);
-        }
-    }
-    Ok(Central {
-        width: input.width,
-        apex_positive,
-        simplices,
-    })
+    Err(Failure::NotGeneric)
 }
 
 #[cfg(test)]

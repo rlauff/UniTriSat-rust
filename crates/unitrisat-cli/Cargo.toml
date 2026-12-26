@@ -28,10 +28,8 @@ workspace = true
 
 [features]
 default = []
-cuda = ["unitrisat/cuda"]
 
 [dependencies]
-ctrlc = "=3.5.2"
 tempfile = "=3.25.0"
 same-file = "=1.0.6"
 rayon = "=1.12.0"
@@ -42,3 +40,7 @@ clap = { version = "=4.6.1", features = ["derive"] }
 sha2 = { version = "=0.10.9", default-features = false }
 thiserror = "=2.0.21"
 unitrisat = { path = "../unitrisat" }
+
+# WebAssembly has neither signals nor the thread that ctrlc starts.
+[target.'cfg(not(target_os = "emscripten"))'.dependencies]
+ctrlc = "=3.5.2"

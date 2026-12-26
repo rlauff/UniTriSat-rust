@@ -1,6 +1,6 @@
 [package]
 name = "unitrisat-core"
-description = "Exact pipeline stages (lattice points, intersections, CNF, regularity, flagness) behind unitrisat"
+description = "Exact pipeline stages (lattice points, CNF, regularity, flagness) behind unitrisat"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,7 +11,7 @@ readme = "README.md"
 keywords = ["triangulation", "polytope", "lattice", "sat", "regular"]
 categories = ["mathematics", "science"]
 # benches/ (Criterion benchmark and its fixtures) stays in the repository.
-include = ["build.rs", "src/**", "LICENSE", "README.md"]
+include = ["src/**", "LICENSE", "README.md"]
 
 [package.metadata.docs.rs]
 targets = ["x86_64-unknown-linux-gnu"]
@@ -29,8 +29,9 @@ unitrisat-cdd = { workspace = true }
 unitrisat-picosat = { workspace = true }
 
 # The selected Kissat source is bundled; no build-time git checkout is needed.
-# Upstream does not support Windows, where selecting Kissat returns an error.
-[target.'cfg(not(windows))'.dependencies]
+# Upstream does not support Windows; there and in WebAssembly selecting
+# Kissat returns an error.
+[target.'cfg(not(any(windows, target_os = "emscripten")))'.dependencies]
 rustsat = { workspace = true }
 rustsat-kissat = { workspace = true }
 

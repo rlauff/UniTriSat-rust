@@ -36,7 +36,7 @@ mutable struct Config
     solver::String
     incremental_solving::Bool
     check_full_dimensionality::Bool
-    parallel_split_solving::Bool
+    parallel_split_solving::Union{Nothing,Bool}
 end
 
 mutable struct TriangulationResult

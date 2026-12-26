@@ -29,13 +29,6 @@
 //! **Hook.** As a [`Classify`] hook, [`Regularity`] makes the regular
 //! triangulations the targets: Julia's `regular = true` without the flag
 //! filter, where every triangulation is tested.
-//!
-//! **The regularity-test cap** only skips LPs together with the flag
-//! filter, so it lives in [`crate::quadratic::Quadratic`], which uses this
-//! test. Without the flag filter Julia runs every LP as well, and only
-//! `chunk_run.jl` labels the polytope `reglimit` afterwards when it has no
-//! regular triangulation among at least `max_regularity_tests`
-//! triangulations; here such a search is exact.
 
 use crate::enumerate::{Classification, Classify};
 use crate::lattice::Faces;
@@ -80,9 +73,6 @@ pub enum RegularError {
     /// cddlib's solution violates a wall inequality.
     #[error("cddlib's height vector violates a wall inequality")]
     Certificate,
-    /// The exact dual certificate did not prove infeasibility.
-    #[error("invalid exact certificate of nonregularity")]
-    ConflictCertificate,
     /// An internal invariant failed. This indicates a bug.
     #[error("internal invariant of the regularity test violated")]
     Internal,
@@ -96,7 +86,6 @@ pub struct Regularity<'a> {
     faces: &'a Faces,
     /// Dimension.
     d: usize,
-    learn: bool,
 }
 
 /// A wall inequality `Σ coefficient · w_column >= 1`: nonzero coprime
@@ -112,8 +101,6 @@ struct System {
     columns: u32,
     /// The distinct wall inequalities; empty for at most one simplex.
     rows: Vec<Row>,
-    /// The two simplices of the wall of each row.
-    sources: Vec<[u32; 2]>,
 }
 
 impl<'a> Regularity<'a> {
@@ -159,7 +146,6 @@ impl<'a> Regularity<'a> {
             simplices,
             faces,
             d,
-            learn: false,
         })
     }
 
@@ -175,19 +161,7 @@ impl<'a> Regularity<'a> {
             simplices,
             faces,
             d: points.columns(),
-            learn: false,
         }
-    }
-
-    /// Enables exact conflict extraction after a nonregularity result.
-    /// Regular candidates use the same single feasibility LP as before.
-    /// [`Classify::classify`] returns a per-call certificate-derived conflict;
-    /// direct [`Self::is_regular`] calls remain ordinary boolean tests. Dual
-    /// systems exceeding one million dense rational cells use ordinary model
-    /// blocking instead of learning, bounding this optional LP's input storage.
-    pub fn with_learning(mut self, enabled: bool) -> Self {
-        self.learn = enabled;
-        self
     }
 
     /// The labels of simplex `simplex`.
@@ -220,7 +194,7 @@ impl<'a> Regularity<'a> {
     /// Whether the triangulation made of `triangulation` (indices into the
     /// simplices) is regular. One simplex or none is regular, as in Julia.
     pub fn is_regular(&self, triangulation: &[u32]) -> Result<bool, RegularError> {
-        Ok(self.evaluate(triangulation, false)?.target)
+        Ok(self.evaluate(triangulation)?.target)
     }
 
     /// A classification that records only regularity.
@@ -231,34 +205,18 @@ impl<'a> Regularity<'a> {
         }
     }
 
-    fn evaluate(&self, triangulation: &[u32], learn: bool) -> Result<Classification, RegularError> {
+    fn evaluate(&self, triangulation: &[u32]) -> Result<Classification, RegularError> {
         if triangulation.len() <= 1 {
             for &s in triangulation {
                 self.simplex(s)?;
             }
             return Ok(Self::regular(true));
         }
-        let System {
-            rows,
-            columns,
-            sources,
-            ..
-        } = self.system(triangulation)?;
+        let System { rows, columns, .. } = self.system(triangulation)?;
         if rows.is_empty() {
             return Ok(Self::regular(true));
         }
-        let target = cone_point(&rows, columns)?.is_some();
-        let conflict = if !target && learn {
-            nonregular_conflict(&rows, columns, &sources, MAX_CERTIFICATE_CELLS)?
-        } else {
-            None
-        };
-        Ok(Classification {
-            target,
-            conflict,
-            regular: Some(target),
-            flag: None,
-        })
+        Ok(Self::regular(cone_point(&rows, columns)?.is_some()))
     }
 
     /// Heights that induce the triangulation `triangulation` (indices into
@@ -334,28 +292,24 @@ impl<'a> Regularity<'a> {
             }
         }
         slots.sort_unstable();
-        let mut walls: Vec<(Row, [u32; 2])> = Vec::new();
+        let mut rows: Vec<Row> = Vec::new();
         let mut machine = vec![0_i128; self.d.saturating_mul(self.d)];
         for group in slots.chunk_by(|a, b| a.0 == b.0) {
             match *group {
                 [_] => {} // boundary face
                 [(_, s1, _), (_, s2, k2)] if s1 != s2 => {
-                    walls.push((self.wall(s1, s2, k2, &column, &mut machine)?, [s1, s2]));
+                    rows.push(self.wall(s1, s2, k2, &column, &mut machine)?);
                 }
                 [(face, ..), ..] => return Err(RegularError::NotATriangulation(face)),
                 [] => return Err(RegularError::Internal),
             }
         }
-        // Equal inequalities need only one activating pair. Sorting the pair
-        // as a tie-breaker makes its choice deterministic.
-        walls.sort_unstable();
-        walls.dedup_by(|a, b| a.0 == b.0);
-        let (rows, sources): (Vec<Row>, Vec<[u32; 2]>) = walls.into_iter().unzip();
+        rows.sort_unstable();
+        rows.dedup();
         Ok(System {
             column,
             columns,
             rows,
-            sources,
         })
     }
 
@@ -468,109 +422,6 @@ fn cone_point(rows: &[Row], columns: u32) -> Result<Option<Vec<Rational>>, Regul
         LpStatus::Inconsistent | LpStatus::StructurallyInconsistent => Ok(None),
         status => Err(RegularError::Status(status)),
     }
-}
-
-/// Limit the optional dense dual LP to one million input rational cells.
-/// Larger systems retain ordinary full-model blocking after the primal test.
-const MAX_CERTIFICATE_CELLS: usize = 1_000_000;
-
-/// Farkas' alternative: Aw >= 1 is impossible exactly when there is
-/// y >= 0 with A^T y = 0 and sum(y) = 1. Solve this certificate LP once,
-/// then verify every equality and sign in exact rationals. Each positive
-/// row is activated by its two source simplices; any triangulation containing
-/// their union inherits this infeasible subsystem and is nonregular.
-fn nonregular_conflict(
-    rows: &[Row],
-    columns: u32,
-    sources: &[[u32; 2]],
-    cell_budget: usize,
-) -> Result<Option<Vec<u32>>, RegularError> {
-    let count = usize::try_from(columns).map_err(|_| RegularError::Internal)?;
-    let Some(width) = rows.len().checked_add(1) else {
-        return Ok(None);
-    };
-    // m nonnegativity rows, n+1 equality rows, and one objective row.
-    let cells = rows
-        .len()
-        .checked_add(count)
-        .and_then(|n| n.checked_add(2))
-        .and_then(|n| n.checked_mul(width));
-    if cells.is_none_or(|n| n > cell_budget) {
-        return Ok(None);
-    }
-    let mut inequalities = Vec::with_capacity(rows.len());
-    let mut equations = vec![vec![Rational::new(); width]; count.saturating_add(1)];
-    let normalization = equations.last_mut().ok_or(RegularError::Internal)?;
-    *normalization.first_mut().ok_or(RegularError::Internal)? = Rational::from(-1);
-    for value in normalization.iter_mut().skip(1) {
-        *value = Rational::from(1);
-    }
-    for (index, row) in (1_usize..).zip(rows) {
-        let mut nonnegative = vec![Rational::new(); width];
-        *nonnegative.get_mut(index).ok_or(RegularError::Internal)? = Rational::from(1);
-        inequalities.push(nonnegative);
-        for (column, value) in row {
-            let entry = usize::try_from(*column)
-                .ok()
-                .and_then(|c| equations.get_mut(c))
-                .and_then(|equation| equation.get_mut(index))
-                .ok_or(RegularError::Internal)?;
-            *entry = Rational::from(value);
-        }
-    }
-    let solution = solve_lp(&Lp {
-        inequalities: &inequalities,
-        equations: &equations,
-        objective: &vec![Rational::new(); width],
-        sense: Sense::Maximize,
-    })?;
-    if solution.status != LpStatus::Optimal {
-        return Err(RegularError::Status(solution.status));
-    }
-    verify_conflict(rows, columns, &solution.point)?;
-    if sources.len() != rows.len() {
-        return Err(RegularError::Internal);
-    }
-    let mut conflict: Vec<u32> = solution
-        .point
-        .iter()
-        .zip(sources)
-        .filter(|(weight, _)| **weight > 0)
-        .flat_map(|(_, pair)| pair.iter().copied())
-        .collect();
-    conflict.sort_unstable();
-    conflict.dedup();
-    if conflict.is_empty() {
-        return Err(RegularError::ConflictCertificate);
-    }
-    Ok(Some(conflict))
-}
-
-#[allow(
-    clippy::arithmetic_side_effects,
-    reason = "rug rationals cannot overflow"
-)]
-fn verify_conflict(rows: &[Row], columns: u32, weights: &[Rational]) -> Result<(), RegularError> {
-    if weights.len() != rows.len() || weights.iter().any(|weight| *weight < 0) {
-        return Err(RegularError::ConflictCertificate);
-    }
-    let mut sum = Rational::new();
-    let mut residual =
-        vec![Rational::new(); usize::try_from(columns).map_err(|_| RegularError::Internal)?];
-    for (row, weight) in rows.iter().zip(weights) {
-        sum += weight;
-        for (column, value) in row {
-            let entry = usize::try_from(*column)
-                .ok()
-                .and_then(|c| residual.get_mut(c))
-                .ok_or(RegularError::ConflictCertificate)?;
-            *entry += Rational::from(weight * value);
-        }
-    }
-    if sum != 1 || residual.iter().any(|value| !value.is_zero()) {
-        return Err(RegularError::ConflictCertificate);
-    }
-    Ok(())
 }
 
 /// Whether `row · heights >= 1`; `None` if a column has no height.
@@ -770,7 +621,7 @@ impl Classify for Regularity<'_> {
     }
 
     fn classify(&self, simplices: &[u32]) -> Result<Classification, RegularError> {
-        self.evaluate(simplices, self.learn)
+        self.evaluate(simplices)
     }
 }
 

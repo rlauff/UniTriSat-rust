@@ -24,7 +24,7 @@ unitrisat --help
 ```
 
 `--locked` builds with the repository's `Cargo.lock`. Add `--bin unitrisat` to
-skip the Julia bridge binary, or `--features cuda` for the GPU build below.
+skip the Julia bridge binary.
 `cargo install` does not apply the repository's `rust-toolchain.toml`, so the
 active toolchain must be 1.97 or newer.
 
@@ -69,9 +69,12 @@ Lines starting with `#` are comments. Prepare subsets or chunks as separate file
 ./target/release/unitrisat polytopes.txt --regular --flag-sat --parallel=4
 ```
 
-The default searches for the first unimodular triangulation of each polytope,
-using CPU intersections, PicoSAT and serial solving. Live output shows worker
-progress, counts, elapsed time and an estimated time remaining.
+The default searches for the first unimodular triangulation of each polytope.
+For all but small polytopes it first tries to build a regular one directly,
+without a SAT solver's search, and verifies it exactly; otherwise it uses
+a SAT solver and a compact formula on growing sets of simplices, at last on all of
+them. Live output shows worker progress, counts, elapsed time and an estimated
+time remaining.
 
 ## Main options
 
@@ -81,30 +84,22 @@ progress, counts, elapsed time and an estimated time remaining.
 | `--regular` | Require regularity, checked with exact linear programming. |
 | `--flag` | Check each candidate and reject non-flag triangulations (alias `--flag-triangulation`). |
 | `--flag-sat` | Encode flagness directly in SAT. With `--regular`, search for quadratic (regular and flag) triangulations. |
-| `--flag-carrier` | Add level-2/3 carrier SAT constraints and check every candidate for flagness exactly; unimodular only. See [carrier filtering](docs/FLAG_CARRIER.md). |
-| `--break-symmetries` | Prune symmetric candidates in first-target searches (ignored with `--all`); existence results are preserved, other counts become lower bounds. See [symmetry breaking](docs/SYMMETRY.md). |
-| `--regular-learn` | With `--regular`, learn clauses from nonregular candidates; optional and not always faster. |
-| `--mode=serial\|split\|incremental` | Solve the full formula, split one polytope's search, or add intersection clauses while solving. |
-| `--solver=picosat\|cadical\|kissat` | Choose the SAT solver. |
+| `--mode=auto\|split\|compact` | Default `auto`. For unimodular triangulations it first looks for a lattice point of a multiple of the polytope that is no sum of its lattice points, which proves that there is none ([short proofs](docs/PERFORMANCE.md#short-proofs-and-unimodular-facet-normals-2026-12-26)). For the first one it then tries to build a regular triangulation directly and searches growing sets of simplices with short edges, before it lists all simplices; with a flag option, two searches over heights and edges that list no simplices come first ([flag and quadratic triangulations](docs/PERFORMANCE.md#first-flag-and-quadratic-triangulations-2026-12-25)). Answers stay exact, but proving that there is none can take about twice as long as with `compact`. With `--all` it splits the search over the threads. `compact` solves a formula linear in the number of simplices with one solver, `split` shares one polytope's search among all threads. |
+| `--solver=auto\|picosat\|cadical\|kissat` | Choose the SAT solver. Default `auto`: PicoSAT, but Kissat for large formulas of plain searches for the first unimodular triangulation (not on Windows), and CaDiCaL for those with `--regular`. |
 | `--parallel[=N]` | Process multiple polytopes concurrently; bare flag uses four workers. |
-| `--backend=cpu\|gpu` | Choose intersection computation; GPU requires the CUDA build below (alias `--intersection-backend`). |
 | `--simplices=nondegenerate` | Allow any full-dimensional simplex instead of only unimodular ones. |
 | `--max-solutions N`, `--timeout SECONDS` | Limit work per polytope; incomplete counts are lower bounds. |
-| `--max-regularity-tests N` | With `--regular --flag`: stop testing regularity on non-flag triangulations after N tests; the row is then `reglimit` if no regular triangulation was seen. |
 | `--output-format=tsv --terminal-output=none` | Print machine-readable result rows without progress reports. |
 | `--print-triangulations` | Print every triangulation of the requested type that was found (the counted ones), as one JSON line per polytope. |
 | `--out=FILE` | Write the `--print-triangulations` lines to FILE instead of standard output; implies `--print-triangulations`. |
 
-Kissat supports first-solution serial/split searches, including `--flag-sat`,
-but rejects `--all`, `--mode=incremental`, `--regular`, `--flag` and
-`--flag-carrier`. Combining `--flag` and `--flag-sat` runs both checks and
-warns that the extra check is redundant.
+Kissat supports first-solution searches, including with `--flag-sat`, but rejects
+`--all`, `--regular` and `--flag`. Combining `--flag` and `--flag-sat` runs both
+checks and warns that the extra check is redundant.
 
-With `--flag-sat` or `--flag-carrier`, results show flag counts and, when
-requested, quadratic counts; they do not establish general triangulability
-counts. With `--regular-learn` or `--break-symmetries`, encountered
-triangulation/flag counts can be lower bounds even after completion. See
-`--help` for all options and limits.
+With `--flag-sat`, results show flag counts and, when requested, quadratic
+counts; they do not establish general triangulability counts. See `--help` for
+all options and limits.
 
 `--print-triangulations` writes one line per completed polytope, in
 completion order:
@@ -115,8 +110,10 @@ completion order:
 
 `index` is the input position, `points` the lattice points in the input
 coordinates (also for lower-dimensional input), and each triangulation a list
-of simplices of indices into `points`. Lines are written only when a polytope
-completes; failed polytopes get none. Both options are saved in resume
+of simplices of indices into `points`. The order of the triangulations is not
+specified. If `--timeout` ends a search while the
+lattice points are listed, `points` has only the given vertices. Lines are
+written only when a polytope completes; failed polytopes get none. Both options are saved in resume
 snapshots: a resumed run appends to the same `--out` file (dropping a line
 torn by a crash) and does not repeat polytopes completed earlier.
 
@@ -128,7 +125,7 @@ Pass that snapshot directly to resume:
 
 ```sh
 ./target/release/unitrisat polytopes.txt.resume.json
-./target/release/unitrisat polytopes.txt.resume.json --mode=incremental --solver=cadical
+./target/release/unitrisat polytopes.txt.resume.json --mode=split --solver=cadical
 ```
 
 Keep the original input file available. Completed polytopes are retained;
@@ -137,16 +134,41 @@ flags override them; use e.g. `--regular=false` to disable a saved option.
 Changing the requested properties keeps previous results but warns about mixed
 requests; those earlier results are excluded from the new request's counts.
 
-## Optional GPU build
+A later run on the same input replaces that file if it is interrupted too; it
+warns about this at the start.
 
-```sh
-cargo build --release --locked -p unitrisat-cli --bin unitrisat --features cuda
-./target/release/unitrisat polytopes.txt --backend=gpu
+## Messages and exit status
+
+Errors and warnings go to standard error, so TSV and JSON on standard output
+stay clean. The first line says what is wrong and names the file or option:
+
+```text
+error: polytopes.txt is not a valid polytope file
+  line 3, byte 1: "abc" is not an integer
+  expected: one point per line with integer coordinates and a blank line between polytopes,
+            or one polytope per line as [[0,0],[1,0],[0,1]] (see --help)
 ```
 
-GPU execution needs an NVIDIA driver and a loadable NVRTC runtime. When CUDA
-is unavailable or an input is unsupported, the search falls back to the exact
-CPU computation. See the [GPU notes](docs/GPU.md).
+A polytope that fails does not stop the run. At the end, one line lists the
+polytopes that failed and one those that `--timeout` stopped; copy them to a new file
+to rerun them. Colour is used only on a terminal and not if `NO_COLOR` is set.
+
+| Exit status | Meaning |
+| --- | --- |
+| 0 | The run finished. Searches may have hit a limit (row status `capped`). |
+| 1 | A polytope failed, or the run could not go on. |
+| 2 | Usage error: unknown, invalid or conflicting options. |
+| 130 | Ctrl+C stopped the run and the results were saved. |
+
+## Browser build
+
+`web/build-web.sh` compiles the command-line tool to WebAssembly (it downloads
+a pinned Emscripten SDK, about 1.6 GB, on first use) and writes
+`unitrisat.wasm`, `unitrisat.js`, `worker.js` and `LICENSES.txt` to `web/dist`.
+A page starts `worker.js` as a web worker and exchanges the messages described
+in `web/CONTRACT.md`; the files are static. The browser version runs on one
+thread with at most 4 GB of memory, without Kissat,
+`--parallel` and resuming.
 
 ## Rust library
 

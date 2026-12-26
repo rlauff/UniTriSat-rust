@@ -24,14 +24,13 @@
 //! is a triangulation; the requested properties are then checked exactly, or
 //! encoded in the formula itself.
 //!
-//! Every decision is exact: simplex intersections use bounded integer
-//! arithmetic (`i64`, widened to `i128`), convex hulls and regularity linear
-//! programs use GMP rationals through cddlib, and no floating-point result
-//! decides an answer.
+//! Every decision is exact: volumes and the sides of facets use integers,
+//! convex hulls and regularity linear programs use GMP rationals through
+//! cddlib, and no floating-point result decides an answer.
 //!
 //! Give the vertices as a [`Matrix`] (one vertex per row, any number of
-//! columns; the vertices may span a lower-dimensional affine subspace, of
-//! dimension 2 to 10), describe the target in [`Settings`], and run a
+//! columns; the vertices may span a lower-dimensional affine subspace),
+//! describe the target in [`Settings`], and run a
 //! [`Search`]. The [`Report`]
 //! says how the search ended ([`Outcome`]) and what it counted ([`Counts`]).
 //!
@@ -130,21 +129,17 @@
 //! - With both `regular` and `flag`, non-flag triangulations are no longer
 //!   tested for regularity once a regular one is seen, so
 //!   [`Counts::regular`] is a lower bound. The flag and quadratic counts stay
-//!   exact. [`Settings::max_regularity_tests`] caps those extra tests; if it
-//!   skipped one before any regular triangulation was seen,
-//!   [`Counts::regularity_limited`] is set.
-//! - [`Settings::regular_learn`] skips every candidate that contains a
-//!   learned nonregular configuration, so [`Counts::triangulations`] and
-//!   [`Counts::flag`] cover only the triangulations encountered. The regular
-//!   count is unaffected.
+//!   exact.
 //! - [`Settings::flag_sat`] restricts the SAT search to flag
-//!   triangulations, and [`Settings::flag_carrier`] excludes many non-flag
-//!   ones: [`Counts::triangulations`] then counts only those that remain,
+//!   triangulations: [`Counts::triangulations`] then counts only those,
 //!   and [`Counts::regular`] is `None` (regular flag triangulations are
 //!   counted in [`Counts::quadratic`]).
-//! - [`Settings::break_symmetries`] removes symmetric copies in
-//!   first-target searches. It preserves whether a target exists; counts are
-//!   lower bounds, not orbit counts.
+//! - [`Mode::Auto`], the default, restricts the candidate simplices of a
+//!   search for the first unimodular target.
+//!   [`Outcome::Complete`] still means that no target exists, since the last
+//!   set has all simplices; the counts are those of the last set searched. A
+//!   search for a flag or quadratic triangulation can also be complete
+//!   without any candidate set: all counts are then zero.
 //!
 //! Errors are separate from incomplete results: [`Search::run`] returns
 //! `Err` only when a stage fails (see [`ErrorKind`]); stopping early is
@@ -152,34 +147,45 @@
 //!
 //! # Solvers and modes
 //!
-//! [`Settings::solver`] picks the SAT solver; all three are compiled from
-//! vendored sources:
+//! [`Settings::solver`] picks the SAT solver; PicoSAT, CaDiCaL and Kissat are
+//! compiled from vendored sources:
 //!
 //! | [`Solver`] | Notes |
 //! |---|---|
-//! | [`Solver::PicoSat`] (default) | Supports every option. |
+//! | [`Solver::Auto`] (default) | PicoSAT, but Kissat or CaDiCaL for some searches for the first unimodular triangulation. |
+//! | [`Solver::PicoSat`] | Supports every option. |
 //! | [`Solver::Cadical`] | Supports every option. |
-//! | [`Solver::Kissat`] | First-target searches without `regular`, `flag` or `flag_carrier`, in serial or split mode: it cannot take clauses after its first solve. Not available on Windows. |
+//! | [`Solver::Kissat`] | First-target searches without `regular` or `flag`: it cannot take clauses after its first solve. Not available on Windows. |
 //!
 //! [`Settings::mode`] picks how the formula is solved:
 //!
 //! | [`Mode`] | How |
 //! |---|---|
-//! | [`Mode::Serial`] (default) | One solver on the full formula. |
-//! | [`Mode::Split`] | The full formula, split by which simplex contains a fixed generic interior point: one solver per group of these simplices, on the rayon threads. |
-//! | [`Mode::Incremental`] | One solver on a reduced formula; intersection clauses are computed on the other threads and added while it solves. |
+//! | [`Mode::Auto`] (default) | [`Mode::Compact`], with small candidate sets first for the first unimodular target; with [`Goal::All`] on several threads mostly [`Mode::Split`]. |
+//! | [`Mode::Split`] | The formula of [`Mode::Compact`], split by which simplex contains a fixed generic interior point: one solver per group of these simplices, on the rayon threads. |
+//! | [`Mode::Compact`] | One solver on a formula linear in the number of simplices, with auxiliary variables. [`Solver::Kissat`] is usually the fastest solver for the first triangulation of a large polytope. |
 //!
-//! [`Settings::flag_sat`] encodes flagness in the formula,
-//! [`Settings::flag_carrier`] adds carrier constraints and an exact flag
-//! check, and [`Settings::break_symmetries`] adds symmetry-breaking clauses.
+//! [`Settings::flag_sat`] encodes flagness in the formula.
+//! In [`Mode::Auto`], a search for unimodular triangulations first looks for a
+//! lattice point of a multiple of the polytope that is no sum of its lattice
+//! points, which proves that there is none. A search for the first one then tries to build a regular triangulation directly
+//! (then [`Report::heights`] proves its regularity) and searches growing sets
+//! of simplices with short edges, instead of listing all simplices first. This
+//! can find a triangulation where the complete formula does not fit in memory.
+//! Before that, a search for a flag or quadratic triangulation tries two
+//! methods that need no simplices: the height search of D. Corey and S. Payne
+//! ([arXiv 2612.09770](https://arxiv.org/abs/2612.09770)) with the
+//! projections of the same paper, and a SAT search
+//! over the edges and the sums of two and three lattice points, a view taken
+//! from them and from J. A. De Loera, L. Ferroni, A. H. Morales and J. Rambau
+//! ([arXiv 2606.11014](https://arxiv.org/abs/2606.11014)), which can also show
+//! that there is none.
 //! The background, measurements and trade-offs are documented on GitHub:
-//! [performance], [flag encoding], [carrier filtering], [symmetry breaking],
-//! [regularity learning] and [incremental solving].
+//! [performance] and [flag encoding].
 //!
 //! # Threads and progress
 //!
-//! A search runs on the threads of the current [rayon] pool (in incremental
-//! mode, on as many threads as it has): the global pool by default, or your
+//! A search runs on the threads of the current [rayon] pool: the global pool by default, or your
 //! own when the search is built and run inside `pool.install`. A [`Search`]
 //! stays on the thread that built it (it is not `Send`); its [`Report`] and
 //! [`Error`] can go anywhere. Visitors may run concurrently on several
@@ -204,7 +210,6 @@
 //!
 //! | Feature | Default | Effect |
 //! |---|---|---|
-//! | `cuda` | off | [`IntersectionBackend::Gpu`] computes simplex intersections with CUDA. The driver and NVRTC are loaded at run time, so building needs no CUDA toolkit. Without the feature, or when no usable device is found, the search falls back to the exact CPU path. |
 //! | `unstable` | off | Enables `low_level`, the pipeline stages behind [`Search`]. **No stability promise:** it may change in any release, including patch releases. |
 //!
 //! # Building
@@ -263,10 +268,6 @@
 //! [`examples/`]: https://github.com/rlauff/UniTriSat-rust/tree/main/crates/unitrisat/examples
 //! [performance]: https://github.com/rlauff/UniTriSat-rust/blob/main/docs/PERFORMANCE.md
 //! [flag encoding]: https://github.com/rlauff/UniTriSat-rust/blob/main/docs/FLAG_SAT.md
-//! [carrier filtering]: https://github.com/rlauff/UniTriSat-rust/blob/main/docs/FLAG_CARRIER.md
-//! [symmetry breaking]: https://github.com/rlauff/UniTriSat-rust/blob/main/docs/SYMMETRY.md
-//! [regularity learning]: https://github.com/rlauff/UniTriSat-rust/blob/main/docs/REGULAR_LEARNING.md
-//! [incremental solving]: https://github.com/rlauff/UniTriSat-rust/blob/main/docs/INCREMENTAL.md
 //! [rayon]: https://docs.rs/rayon
 //! [repository README]: https://github.com/rlauff/UniTriSat-rust#readme
 //! [`CITATION.cff`]: https://github.com/rlauff/UniTriSat-rust/blob/main/CITATION.cff
@@ -415,8 +416,7 @@ pub use search::{
     Candidate, Counts, Outcome, Progress, Report, Retain, Search, StageTimes, StopToken,
 };
 pub use settings::{
-    Goal, IntersectionBackend, KissatConflict, Mode, ParseValueError, Settings, SettingsError,
-    Simplices, Solver,
+    Goal, KissatConflict, Mode, ParseValueError, Settings, SettingsError, Simplices, Solver,
 };
 
 /// Searches the polytope with these vertices and retains every target found.

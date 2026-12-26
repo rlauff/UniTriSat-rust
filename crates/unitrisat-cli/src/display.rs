@@ -1,7 +1,7 @@
 //! Human-readable run output, updated only at coarse computation boundaries.
 
 use crate::cli::{Tally, hms};
-use crate::job::{IntersectionBackend, Mode, Progress, Row, Settings, StageTimes, Status};
+use crate::job::{Progress, Row, Settings, StageTimes, Status};
 use std::{
     fmt::Write as _,
     io::{self, Write},
@@ -21,6 +21,33 @@ pub struct TerminalOutput {
     pub table: bool,
     /// Final result counts.
     pub final_summary: bool,
+}
+
+/// What a finished row without targets shows to be absent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Negative {
+    /// Any triangulation.
+    Any,
+    /// Flag ones; there may be others.
+    Flag,
+    /// Regular flag ones; there may be others, also flag ones.
+    Quadratic,
+}
+
+/// A search for the first flag or quadratic triangulation may show that there
+/// is none without having seen, or excluded, any other triangulation.
+fn negative(settings: &Settings) -> Negative {
+    if settings.flag_sat {
+        Negative::Flag
+    } else if settings.flag && settings.goal == Goal::First {
+        if settings.regular {
+            Negative::Quadratic
+        } else {
+            Negative::Flag
+        }
+    } else {
+        Negative::Any
+    }
 }
 
 impl TerminalOutput {
@@ -43,7 +70,7 @@ impl TerminalOutput {
                 "running" => output.running = true,
                 "table" => output.table = true,
                 "final" => output.final_summary = true,
-                _ => return Err("expected initial,running,table,final, or all/none".into()),
+                _ => return Err("expected all, none, or a comma-separated list of initial, running, table and final".into()),
             }
         }
         Ok(output)
@@ -77,6 +104,7 @@ struct ClassificationCounts {
 pub(crate) struct Reporter {
     sections: TerminalOutput,
     terminal: bool,
+    colour: bool,
     total: u64,
     settings: Settings,
     started: Instant,
@@ -88,9 +116,6 @@ pub(crate) struct Reporter {
     points: Option<usize>,
     simplices: Option<usize>,
     solving: bool,
-    clauses_added: usize,
-    interruptions: u64,
-    incremental_available: bool,
     classification: Option<ClassificationCounts>,
     tally: Tally,
     no_triangulation: u64,
@@ -110,6 +135,7 @@ impl Reporter {
         Self {
             sections,
             terminal,
+            colour: terminal && !crate::message::no_color(),
             total,
             settings,
             started: Instant::now(),
@@ -123,9 +149,6 @@ impl Reporter {
             points: None,
             simplices: None,
             solving: false,
-            clauses_added: 0,
-            interruptions: 0,
-            incremental_available: false,
             classification: None,
             tally: Tally::default(),
             no_triangulation: 0,
@@ -192,15 +215,11 @@ impl Reporter {
         }
         let s = self.settings;
         let solver = match s.solver {
+            Solver::Auto => "auto",
             Solver::PicoSat => "picosat",
             Solver::Cadical => "cadical",
             Solver::Kissat => "kissat",
             _ => s.solver.as_str(),
-        };
-        let backend = match s.intersection_backend {
-            IntersectionBackend::Cpu => "cpu",
-            IntersectionBackend::Gpu => "gpu (automatic CPU fallback)",
-            _ => s.intersection_backend.as_str(),
         };
         let mut text = String::new();
         for (label, value) in [
@@ -223,12 +242,11 @@ impl Reporter {
                 .into(),
             ),
             ("Solver:", solver.into()),
-            ("Split Solving:", (s.mode == Mode::Split).to_string()),
+            ("Mode:", s.mode.as_str().into()),
             (
-                "Incremental Solving:",
-                (s.mode == Mode::Incremental).to_string(),
+                "Small candidate sets first:",
+                s.small_sets_first().to_string(),
             ),
-            ("Intersection backend selected:", backend.into()),
             ("Number of polytopes found:", self.total.to_string()),
             (
                 "Restricting to unimodular simplices:",
@@ -236,34 +254,10 @@ impl Reporter {
             ),
             ("Looking for regular triangulations:", s.regular.to_string()),
             (
-                "Learning regularity conflicts:",
-                s.regular_learn.to_string(),
-            ),
-            (
                 "Looking for flag triangulations:",
-                (s.checks_flag() || s.restricts_to_flag()).to_string(),
+                (s.flag || s.flag_sat).to_string(),
             ),
             ("Encoding flagness in SAT:", s.flag_sat.to_string()),
-            (
-                "Flag carrier filtering:",
-                if s.flag_carrier {
-                    "carrier SAT + exact check"
-                } else {
-                    "disabled"
-                }
-                .into(),
-            ),
-            (
-                "Breaking symmetries:",
-                if !s.break_symmetries {
-                    "disabled"
-                } else if s.goal == Goal::All {
-                    "disabled (ignored with --all)"
-                } else {
-                    "active (verified symmetries only)"
-                }
-                .into(),
-            ),
         ] {
             let _ = writeln!(text, "{label:<37}{value}");
         }
@@ -278,9 +272,6 @@ impl Reporter {
         self.points = None;
         self.simplices = None;
         self.solving = false;
-        self.clauses_added = 0;
-        self.interruptions = 0;
-        self.incremental_available = false;
         self.classification = None;
         self.running(out, false)
     }
@@ -295,18 +286,7 @@ impl Reporter {
             Progress::Simplices { count } => self.simplices = Some(count),
             Progress::Solving => {
                 self.solving = true;
-                self.incremental_available = true;
                 self.classification = Some(ClassificationCounts::default());
-            }
-            Progress::Incremental {
-                clauses_added,
-                interruptions,
-            } => {
-                entering_search = self.settings.mode == Mode::Incremental
-                    && (self.clauses_added != clauses_added || self.interruptions != interruptions);
-                self.incremental_available = true;
-                self.clauses_added = clauses_added;
-                self.interruptions = interruptions;
             }
             Progress::Classification {
                 triangulations,
@@ -329,7 +309,7 @@ impl Reporter {
                 // The final classification snapshot precedes this event. Do
                 // not lose a short job's rejection counts when the next job
                 // resets its per-polytope state inside the redraw interval.
-                entering_search = self.settings.regular || self.settings.checks_flag();
+                entering_search = self.settings.regular || self.settings.flag;
                 self.add_timings(timings);
             }
         }
@@ -337,17 +317,17 @@ impl Reporter {
     }
 
     pub(crate) fn row(&mut self, row: &Row) {
-        let no_requested_triangulation = if self.settings.restricts_to_flag() {
-            row.flag == 0
-        } else {
-            row.triangulations == 0
+        let no_requested_triangulation = match negative(&self.settings) {
+            Negative::Any => row.triangulations == 0,
+            Negative::Flag => row.flag == 0,
+            Negative::Quadratic => row.quadratic == 0,
         };
         if row.status == Status::Ok && no_requested_triangulation {
             self.no_triangulation = self.no_triangulation.saturating_add(1);
         }
         let targets = match (
             self.settings.regular,
-            self.settings.checks_flag() || self.settings.restricts_to_flag(),
+            self.settings.flag || self.settings.flag_sat,
         ) {
             (true, true) => row.quadratic,
             (true, false) => row.regular,
@@ -378,7 +358,7 @@ impl Reporter {
     }
 
     fn number(&self, count: u64, positive: bool) -> String {
-        if self.terminal {
+        if self.colour {
             format!("\x1b[{}m{count}\x1b[0m", if positive { 32 } else { 31 })
         } else {
             count.to_string()
@@ -387,14 +367,19 @@ impl Reporter {
 
     fn counts(&self, text: &mut String) {
         let t = self.tally;
-        let negative_label = match (self.settings.restricts_to_flag(), self.settings.simplices) {
-            (true, Simplices::Unimodular) => "No unimodular flag triangulation:",
-            (true, _) => "No flag triangulation:",
-            (false, Simplices::Unimodular) => "No unimodular triangulation:",
-            (false, _) => "Non-Triangulatable:",
+        let negative = negative(&self.settings);
+        let negative_label = match (negative, self.settings.simplices) {
+            (Negative::Quadratic, Simplices::Unimodular) => "No quadratic triangulation:",
+            (Negative::Quadratic, _) => "No regular flag triangulation:",
+            (Negative::Flag, Simplices::Unimodular) => "No unimodular flag triangulation:",
+            (Negative::Flag, _) => "No flag triangulation:",
+            (Negative::Any, Simplices::Unimodular) => "No unimodular triangulation:",
+            (Negative::Any, _) => "Non-Triangulatable:",
         };
+        // Lines that the search for a first target only bounds from below.
+        let general = negative == Negative::Any;
         let width = negative_label.len().saturating_add(1).max(30);
-        if !self.settings.restricts_to_flag() {
+        if general {
             let _ = writeln!(
                 text,
                 "{:<width$}{}",
@@ -402,7 +387,7 @@ impl Reporter {
                 self.number(t.triangulatable, true)
             );
         }
-        if self.settings.regular && !self.settings.restricts_to_flag() {
+        if self.settings.regular && general {
             let _ = writeln!(
                 text,
                 "{:<width$}{}",
@@ -410,7 +395,9 @@ impl Reporter {
                 self.number(t.regular, true)
             );
         }
-        if self.settings.checks_flag() || self.settings.restricts_to_flag() {
+        if (self.settings.flag || self.settings.flag_sat)
+            && (negative != Negative::Quadratic || self.settings.flag_sat)
+        {
             let _ = writeln!(
                 text,
                 "{:<width$}{}",
@@ -418,9 +405,7 @@ impl Reporter {
                 self.number(t.flag, true)
             );
         }
-        if self.settings.regular
-            && (self.settings.checks_flag() || self.settings.restricts_to_flag())
-        {
+        if self.settings.regular && (self.settings.flag || self.settings.flag_sat) {
             let _ = writeln!(
                 text,
                 "{:<width$}{}",
@@ -437,10 +422,10 @@ impl Reporter {
         if t.historical > 0 {
             let _ = writeln!(text, "{:<width$}{}", "Other-request results:", t.historical);
         }
-        let known = if self.settings.restricts_to_flag() {
-            t.flag
-        } else {
-            t.triangulatable
+        let known = match negative {
+            Negative::Any => t.triangulatable,
+            Negative::Flag => t.flag,
+            Negative::Quadratic => t.quadratic,
         };
         let unknown = t
             .polytopes
@@ -455,13 +440,6 @@ impl Reporter {
                 text,
                 "{:<width$}{} (lower bounds)",
                 "Capped or timed out:", t.capped
-            );
-        }
-        if t.reglimited > 0 {
-            let _ = writeln!(
-                text,
-                "{:<width$}{} (regularity unknown)",
-                "Regularity limited:", t.reglimited
             );
         }
         if t.failed > 0 {
@@ -496,18 +474,6 @@ impl Reporter {
             hms(elapsed),
             eta
         );
-        if self.settings.mode == Mode::Incremental && self.incremental_available {
-            let _ = writeln!(
-                text,
-                "{:<30}{}",
-                "Intersection clauses added:", self.clauses_added
-            );
-            let _ = writeln!(
-                text,
-                "{:<30}{}",
-                "Solver interruptions:", self.interruptions
-            );
-        }
         if let Some(c) = self.classification {
             for (enabled, rejected_label, pending_label, positive, negative) in [
                 (
@@ -518,7 +484,7 @@ impl Reporter {
                     c.non_regular,
                 ),
                 (
-                    self.settings.checks_flag(),
+                    self.settings.flag,
                     "Non-flag triangulations:",
                     "Flagness pending/untested:",
                     c.flag,
@@ -587,13 +553,9 @@ impl Reporter {
                 "\nTiming Summary (completed jobs; restored stages included)\n{:<34} {:>12} {:>12} {:>12} {:>8}",
                 "Stage", "Total (s)", "Mean (s)", "Max (s)", "Calls"
             );
-            for (label, stat) in [
-                "Lattice geometry",
-                "Formula and intersections",
-                "Search and classification",
-            ]
-            .into_iter()
-            .zip(self.timings)
+            for (label, stat) in ["Lattice geometry", "Formula", "Search and classification"]
+                .into_iter()
+                .zip(self.timings)
             {
                 let mean = if stat.count == 0 {
                     0.0
@@ -633,7 +595,6 @@ pub(crate) struct WorkerSnapshot {
     stage: WorkerStage,
     points: Option<usize>,
     simplices: Option<usize>,
-    incremental: Option<(usize, u64)>,
     classification: Option<ClassificationCounts>,
 }
 
@@ -659,13 +620,8 @@ impl WorkerSnapshot {
             }
             Progress::Solving => {
                 self.stage = WorkerStage::Search;
-                self.incremental = Some((0, 0));
                 self.classification = Some(ClassificationCounts::default());
             }
-            Progress::Incremental {
-                clauses_added,
-                interruptions,
-            } => self.incremental = Some((clauses_added, interruptions)),
             Progress::Classification {
                 triangulations,
                 regular,
@@ -700,8 +656,6 @@ impl WorkerSnapshot {
 /// Preserve inline labels/order with a stable stage width and compact numeric columns.
 fn worker_rows(workers: &[WorkerSnapshot], count: usize, total: u64, settings: Settings) -> String {
     let has_class = workers.iter().any(|w| w.classification.is_some());
-    let has_incremental =
-        settings.mode == Mode::Incremental && workers.iter().any(|w| w.incremental.is_some());
     let pending = |c: ClassificationCounts, regular: bool| {
         let (positive, negative) = if regular {
             (c.regular, c.non_regular)
@@ -717,7 +671,7 @@ fn worker_rows(workers: &[WorkerSnapshot], count: usize, total: u64, settings: S
             .iter()
             .filter_map(|w| w.classification)
             .any(|c| pending(c, true) > 0);
-    let fp = settings.checks_flag()
+    let fp = settings.flag
         && workers
             .iter()
             .filter_map(|w| w.classification)
@@ -775,18 +729,10 @@ fn worker_rows(workers: &[WorkerSnapshot], count: usize, total: u64, settings: S
                 state.classification.map(|c| c.non_regular),
             ),
             (
-                settings.checks_flag() && has_class,
+                settings.flag && has_class,
                 "NF=",
                 state.classification.map(|c| c.non_flag),
             ),
-            (
-                has_incremental,
-                "C=",
-                state
-                    .incremental
-                    .map(|v| u64::try_from(v.0).unwrap_or(u64::MAX)),
-            ),
-            (has_incremental, "I=", state.incremental.map(|v| v.1)),
             (
                 rp,
                 "RP=",
@@ -955,13 +901,8 @@ impl ParallelReporter {
             report.settings,
         ));
         text.push('\n');
-        if report.settings.regular
-            || report.settings.checks_flag()
-            || report.settings.mode == Mode::Incremental
-        {
-            text.push_str(
-                "NR/NF: non-regular/non-flag; RP/FP: pending/untested; C: intersections; I: stops\n",
-            );
+        if report.settings.regular || report.settings.flag {
+            text.push_str("NR/NF: non-regular/non-flag; RP/FP: pending/untested\n");
         }
         let elapsed = report.elapsed();
         let eta = report.eta(

@@ -54,7 +54,11 @@ unsafe extern "C" {
     fn ucdd_matrix_set_objective(m: *mut CddMatrix, sense: c_int);
     fn ucdd_matrix_set_objective_entry(m: *mut CddMatrix, col: c_long, value: *const mpq_t);
     fn ucdd_inequalities(generators: *mut CddMatrix, err: *mut c_int) -> *mut CddMatrix;
-    fn ucdd_lp_solve(m: *mut CddMatrix, err: *mut c_int) -> *mut CddLp;
+    fn ucdd_lp_solve(
+        m: *mut CddMatrix,
+        poll: Option<extern "C" fn() -> c_int>,
+        err: *mut c_int,
+    ) -> *mut CddLp;
     fn ucdd_lp_free(lp: *mut CddLp);
     fn ucdd_lp_status(lp: *mut CddLp) -> c_int;
     fn ucdd_lp_cols(lp: *mut CddLp) -> c_long;
@@ -99,10 +103,20 @@ pub(crate) fn ready() -> Ready {
     Ready { _private: () }
 }
 
+/// `UCDD_INTERRUPTED` of the shim.
+const INTERRUPTED: c_int = -1;
+
+/// Whether the LP of this thread has to end ([`crate::limited`]).
+extern "C" fn poll() -> c_int {
+    c_int::from(crate::limits::reached())
+}
+
 /// The error for a call that returned nothing: cddlib's code, or
 /// [`CddError::NoResult`] if cddlib reported none.
 fn failure(err: c_int) -> CddError {
-    if err == NO_ERROR {
+    if err == INTERRUPTED {
+        CddError::Interrupted
+    } else if err == NO_ERROR {
         CddError::NoResult
     } else {
         CddError::Cdd(err)
@@ -257,8 +271,9 @@ impl<'r> Matrix<'r> {
     pub(crate) fn solve_lp(&mut self) -> Result<Lp<'r>, CddError> {
         let mut err: c_int = NO_ERROR;
         // SAFETY: cddlib is initialized; we own the live inequality matrix;
-        // `err` is writable.
-        let raw = unsafe { ucdd_lp_solve(self.ptr.as_ptr(), &raw mut err) };
+        // `err` is writable; `poll` is safe to call at any time on this thread
+        // and does not call cddlib.
+        let raw = unsafe { ucdd_lp_solve(self.ptr.as_ptr(), Some(poll), &raw mut err) };
         // Own the result before looking at `err`, so it is freed either way.
         let lp = NonNull::new(raw).map(|ptr| Lp {
             ptr,

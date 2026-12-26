@@ -239,3 +239,103 @@ fn cddlib_and_rug_share_one_gmp() {
     assert_eq!(solution.value, q);
     assert_eq!(solution.point, [q]);
 }
+
+/// `x_1 >= 1`, `x_{i+1} >= 2 x_i`, which takes a pivot per variable, and with
+/// `top` also `x_n <= top`.
+fn chain(n: usize, top: Option<i64>) -> Vec<Vec<Rational>> {
+    let mut rows = Vec::new();
+    for i in 0..n {
+        let mut row = vec![Rational::new(); n + 1];
+        row[i + 1] = Rational::from(1);
+        if i == 0 {
+            row[0] = Rational::from(-1);
+        } else {
+            row[i] = Rational::from(-2);
+        }
+        rows.push(row);
+    }
+    if let Some(top) = top {
+        let mut row = vec![Rational::new(); n + 1];
+        row[0] = Rational::from(top);
+        row[n] = Rational::from(-1);
+        rows.push(row);
+    }
+    rows
+}
+
+#[test]
+fn limits_end_a_linear_program_without_an_answer() {
+    use std::{
+        sync::{Arc, atomic::AtomicBool},
+        time::{Duration, Instant},
+    };
+    let solve = |rows: &[Vec<Rational>]| {
+        solve_lp(&Lp {
+            inequalities: rows,
+            equations: &[],
+            objective: &vec![Rational::new(); rows[0].len()],
+            sense: Sense::Maximize,
+        })
+        .map(|solution| solution.status)
+    };
+    let (feasible, infeasible) = (chain(12, None), chain(12, Some(5)));
+    let past = Limits {
+        deadline: Some(Instant::now()),
+        stop: None,
+    };
+    let stopped = Limits {
+        deadline: None,
+        stop: Some(Arc::new(AtomicBool::new(true))),
+    };
+    let later = Limits {
+        deadline: Instant::now().checked_add(Duration::from_secs(3600)),
+        stop: Some(Arc::default()),
+    };
+    for rows in [&feasible, &infeasible] {
+        let answer = solve(rows).unwrap();
+        for limits in [&past, &stopped] {
+            // Never a status, in particular not "inconsistent".
+            let (found, reached) = limited(limits.clone(), || solve(rows));
+            assert_eq!((found, reached), (Err(CddError::Interrupted), true));
+            // Limits end with their scope, and the next LP is not affected.
+            assert_eq!(solve(rows), Ok(answer));
+            let ((outer, inner), reached) = limited(later.clone(), || {
+                (solve(rows), limited(limits.clone(), || solve(rows)))
+            });
+            assert_eq!((outer, reached), (Ok(answer), false));
+            assert_eq!(inner, (Err(CddError::Interrupted), true));
+            let (found, reached) = limited(limits.clone(), || unlimited(|| solve(rows)));
+            assert_eq!((found, reached), (Ok(answer), false));
+        }
+    }
+}
+
+#[test]
+fn an_interruption_at_any_pivot_is_never_an_answer() {
+    use std::time::{Duration, Instant};
+    // Long enough that the deadlines fall into every phase.
+    for top in [None, Some(5)] {
+        let rows = chain(60, top);
+        let lp = Lp {
+            inequalities: &rows,
+            equations: &[],
+            objective: &vec![Rational::new(); 61],
+            sense: Sense::Maximize,
+        };
+        let start = Instant::now();
+        let answer = solve_lp(&lp).unwrap();
+        let time = start.elapsed();
+        let mut interrupted = 0;
+        for step in 0..40u32 {
+            let limits = Limits {
+                deadline: Instant::now().checked_add(time * step / 30),
+                stop: None,
+            };
+            match limited(limits, || solve_lp(&lp)) {
+                (Err(CddError::Interrupted), true) => interrupted += 1,
+                (found, reached) => assert_eq!((found, reached), (Ok(answer.clone()), false)),
+            }
+        }
+        assert!(interrupted > 0 && time < Duration::from_secs(60));
+    }
+}

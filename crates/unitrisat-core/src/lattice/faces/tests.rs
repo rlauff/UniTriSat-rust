@@ -206,12 +206,12 @@ fn reports_overflow() {
 }
 
 #[test]
-fn packed_and_slice_sorts_agree() {
-    // Pseudo-random slots of 4 labels below 100, with repeats.
+fn keys_and_slices_give_the_same_order() {
+    // Pseudo-random simplices of 4 labels below 100, with repeated faces.
     let mut x = 12345u64;
     let mut labels = Vec::new();
     for _ in 0..500 {
-        let mut slot: Vec<u32> = (0..4)
+        let mut simplex: Vec<u32> = (0..4)
             .map(|_| {
                 x = x
                     .wrapping_mul(6364136223846793005)
@@ -219,15 +219,108 @@ fn packed_and_slice_sorts_agree() {
                 ((x >> 33) % 7) as u32 * 14 + ((x >> 20) % 3) as u32
             })
             .collect();
-        slot.sort_unstable();
-        labels.extend(slot);
+        simplex.sort_unstable();
+        labels.extend(simplex);
     }
-    let count = 500;
-    // 100 points: 7 bits per label, packed. 2^30 points: 120 bits, slices.
-    let packed = sorted_slots(&labels, 4, count, 100).unwrap();
-    let sliced = sorted_slots(&labels, 4, count, 1 << 30).unwrap();
-    assert_eq!(packed, sliced);
+    let slots = Slots {
+        simplices: &labels,
+        per_simplex: 4,
+    };
+    let count = 2000;
+    let face = |s: u32| slots.get(s).unwrap().1.collect::<Vec<u32>>();
     let mut expected: Vec<u32> = (0..count).collect();
-    expected.sort_by_key(|&s| (labels[s as usize * 4..s as usize * 4 + 4].to_vec(), s));
-    assert_eq!(packed, expected);
+    expected.sort_by_key(|&s| (face(s), s));
+    assert_eq!(slots.order(count), expected);
+    let low = |k: Option<(u64, u32)>| k.unwrap().1;
+    let narrow: Vec<u64> = slots.keys(7, 11, &|| false).unwrap().unwrap();
+    assert_eq!(
+        narrow.iter().map(|k| low(k.split(11))).collect::<Vec<_>>(),
+        expected
+    );
+    let wide: Vec<u128> = slots.keys(30, 32, &|| false).unwrap().unwrap();
+    assert_eq!(
+        wide.iter()
+            .map(|k| k.split(32).unwrap().1)
+            .collect::<Vec<_>>(),
+        expected
+    );
+}
+
+#[test]
+fn slots_on_demand_equal_the_faces_without_each_vertex() {
+    // Increasing labels fill the slots on demand, others at once.
+    let points = Matrix::new(2, vec![0, 0, 0, 1, 1, 0, 1, 1]).unwrap();
+    let facets = crate::hull::facets(&points).unwrap();
+    for simplices in [[0u32, 1, 2, 1, 2, 3], [2, 0, 1, 3, 1, 2]] {
+        let faces = faces(&points, &facets, &simplices).unwrap();
+        assert_eq!(faces.simplex_count(), 2);
+        for (s, simplex) in simplices.chunks(3).enumerate() {
+            let slots = faces.of_simplex(s as u32).unwrap();
+            for (k, &f) in slots.iter().enumerate() {
+                let mut expected = simplex.to_vec();
+                expected.remove(k);
+                assert_eq!(faces.get(f).unwrap().labels, expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn interrupted_faces_are_none() {
+    let points = Matrix::new(2, vec![0, 0, 0, 1, 1, 0, 1, 1]).unwrap();
+    let facets = crate::hull::facets(&points).unwrap();
+    let simplices = [0u32, 1, 2, 1, 2, 3];
+    for allowed in 0..2 {
+        let asked = std::sync::atomic::AtomicUsize::new(0);
+        let after = || asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= allowed;
+        assert_eq!(faces_until(&points, &facets, &simplices, &after), Ok(None));
+    }
+    assert_eq!(
+        faces_until(&points, &facets, &simplices, &|| false),
+        faces(&points, &facets, &simplices).map(Some)
+    );
+}
+
+#[test]
+fn a_long_sort_is_a_sort_and_can_be_interrupted_everywhere() {
+    let mut state = 1u64;
+    let mut random = || {
+        state = state.wrapping_mul(0x5851_F42D_4C95_7F2D).wrapping_add(1);
+        state >> 32
+    };
+    for (count, bits) in [
+        (0usize, 4),
+        (63, 4),
+        (64, 12),
+        (5000, 12),
+        (5000, 3),
+        (3000, 1),
+    ] {
+        // Uneven parts, distinct keys: the low 16 bits are the position.
+        let keys: Vec<u64> = (0..count as u64)
+            .map(|i| {
+                let digit = (random() % (1 << bits)).min(random() % (1 << bits));
+                (digit << 32) | ((random() & 0xffff) << 16) | i
+            })
+            .collect();
+        let mut expected = keys.clone();
+        expected.sort_unstable();
+        let polls = std::sync::atomic::AtomicUsize::new(0);
+        let mut limit = 0;
+        loop {
+            polls.store(0, std::sync::atomic::Ordering::Relaxed);
+            let stop = || polls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == limit;
+            let mut sorted = keys.clone();
+            if sort_until(&mut sorted, 32, bits, &stop) {
+                assert_eq!(sorted, expected);
+                let wide: Vec<u128> = keys.iter().map(|&k| u128::from(k) << 60).collect();
+                let mut sorted = wide.clone();
+                assert!(sort_until(&mut sorted, 92, bits, &|| false));
+                assert!(sorted.iter().map(|k| (k >> 60) as u64).eq(expected));
+                break;
+            }
+            limit += 1;
+        }
+        assert_eq!(limit > 0, count >= 64);
+    }
 }

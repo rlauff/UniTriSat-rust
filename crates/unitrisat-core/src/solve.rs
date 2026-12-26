@@ -2,7 +2,7 @@
 //!
 //! [`Solver`] is the single interface the enumeration modes drive. It runs
 //! PicoSAT (Julia's default, `PicoSAT.itersolve`), CaDiCaL (Julia's
-//! `solve_cadical_standard` and incremental mode), or one-shot Kissat:
+//! `solve_cadical_standard`), or one-shot Kissat:
 //! - [`Solver::add_clause`] adds a clause, also between solves;
 //! - [`Solver::solve`] solves under assumptions that hold for that solve only,
 //!   and stops when the [`Control`]'s flag is set or its deadline passes;
@@ -22,7 +22,7 @@ use std::{
 use unitrisat_cadical as cadical;
 use unitrisat_picosat as picosat;
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "emscripten")))]
 mod kissat;
 
 /// Portable variable limit shared by PicoSAT and CaDiCaL.
@@ -43,7 +43,7 @@ pub enum Backend {
     /// CaDiCaL 2.2.1.
     Cadical,
     /// Kissat 4.0.4: one solve, without assumptions or model enumeration.
-    /// Unavailable on Windows in the upstream RustSAT binding.
+    /// Unavailable on Windows (upstream RustSAT binding) and in WebAssembly.
     Kissat,
 }
 
@@ -122,7 +122,7 @@ enum Engine {
         solver: cadical::Solver,
         literals: Vec<cadical::Literal>,
     },
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "emscripten")))]
     Kissat {
         solver: kissat::Solver,
         literals: Vec<i32>,
@@ -166,13 +166,13 @@ impl Solver {
                 solver: cadical::Solver::new()?,
                 literals: Vec::new(),
             },
-            #[cfg(not(windows))]
+            #[cfg(not(any(windows, target_os = "emscripten")))]
             Backend::Kissat => Engine::Kissat {
                 solver: kissat::Solver::new(),
                 literals: Vec::new(),
             },
-            #[cfg(windows)]
-            Backend::Kissat => return Err(SolveError::KissatUnsupported("Windows")),
+            #[cfg(any(windows, target_os = "emscripten"))]
+            Backend::Kissat => return Err(SolveError::KissatUnsupported("this platform")),
         };
         Ok(Self {
             engine,
@@ -227,7 +227,7 @@ impl Solver {
                 self.has_model = false;
                 solver.add_clause(buffer)?;
             }
-            #[cfg(not(windows))]
+            #[cfg(not(any(windows, target_os = "emscripten")))]
             Engine::Kissat {
                 solver,
                 literals: buffer,
@@ -245,7 +245,7 @@ impl Solver {
     /// solve only. Kissat accepts only empty assumptions and one solve call.
     pub fn solve(&mut self, assumptions: &[i32], control: &Control) -> Result<Status, SolveError> {
         let variables = self.variables;
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "emscripten")))]
         let has_assumptions = !assumptions.is_empty();
         let assumptions = assumptions.iter().map(|&literal| i64::from(literal));
         let result = match &mut self.engine {
@@ -287,7 +287,7 @@ impl Solver {
                     interrupts.deadline,
                 )
             }
-            #[cfg(not(windows))]
+            #[cfg(not(any(windows, target_os = "emscripten")))]
             Engine::Kissat { solver, .. } => {
                 solver.check_solve(has_assumptions)?;
                 self.has_model = false;
@@ -324,7 +324,7 @@ impl Solver {
             return Err(match &self.engine {
                 Engine::PicoSat { .. } => picosat::Error::NoModel.into(),
                 Engine::Cadical { .. } => cadical::Error::NoModel.into(),
-                #[cfg(not(windows))]
+                #[cfg(not(any(windows, target_os = "emscripten")))]
                 Engine::Kissat { .. } => SolveError::KissatNoModel,
             });
         }
@@ -349,7 +349,7 @@ impl Solver {
                     }
                 }
             }
-            #[cfg(not(windows))]
+            #[cfg(not(any(windows, target_os = "emscripten")))]
             Engine::Kissat { solver, .. } => {
                 for variable in 1..=variables {
                     if solver.value(variable)? {

@@ -29,7 +29,7 @@ pub enum PointsError {
     #[error("a facet value on the bounding box does not fit a 128-bit integer")]
     Overflow,
     /// The polytope has more lattice points than a [`Matrix`] holds.
-    #[error("more than {MAX_VALUES} lattice point coordinates")]
+    #[error("too many lattice points: they have more than {MAX_VALUES} coordinates")]
     TooManyPoints,
     /// No point of the bounding box satisfies every facet, so the facets do
     /// not belong to these vertices.
@@ -53,6 +53,44 @@ struct Coefficients {
 /// Julia's order: the box from the smallest to the largest vertex
 /// coordinates, the first coordinate varying fastest.
 pub fn lattice_points(vertices: &Matrix, facets: &[Facet]) -> Result<Matrix, PointsError> {
+    // Without an interruption there is always an answer.
+    lattice_points_until(vertices, facets, &|| false)?.ok_or(PointsError::Empty)
+}
+
+/// [`lattice_points`], or `None` if `interrupted` returned `true`. It is asked
+/// after every 4096 lines of the box: a thin polytope with huge coordinates has
+/// few lattice points on billions of lines.
+pub fn lattice_points_until(
+    vertices: &Matrix,
+    facets: &[Facet],
+    interrupted: &dyn Fn() -> bool,
+) -> Result<Option<Matrix>, PointsError> {
+    let mut values = Vec::new();
+    let ended = lines_until(vertices, facets, interrupted, &mut |lo, hi, outer| {
+        push_line(lo, hi, outer, &mut values).map(|()| true)
+    })?;
+    if !ended {
+        return Ok(None);
+    }
+    Matrix::new(vertices.columns(), values)
+        .map(Some)
+        .map_err(|_| PointsError::Empty)
+}
+
+/// What [`lines_until`] does with a line: the smallest and the largest first
+/// coordinate, and the others. It returns whether to go on.
+type Visit<'a> = dyn FnMut(i64, i64, &[i64]) -> Result<bool, PointsError> + 'a;
+
+/// Calls `visit` for every line along the first coordinate that has lattice
+/// points of the polytope, in the order of [`lattice_points`]. Whether all
+/// were visited: `false` if `visit` or, after 4096 lines, `interrupted` ended
+/// the scan.
+pub(crate) fn lines_until(
+    vertices: &Matrix,
+    facets: &[Facet],
+    interrupted: &dyn Fn() -> bool,
+    visit: &mut Visit<'_>,
+) -> Result<bool, PointsError> {
     let dimension = vertices.columns();
     if let Some(facet) = facets.iter().find(|f| f.normal.len() != dimension) {
         return Err(PointsError::Dimension {
@@ -83,9 +121,17 @@ pub fn lattice_points(vertices: &Matrix, facets: &[Facet]) -> Result<Matrix, Poi
         })
         .collect::<Result<_, _>>()?;
     let mut outer = outer_low.to_vec();
-    let mut values = Vec::new();
+    let mut lines: u32 = 0;
     loop {
-        push_line(&coefficients, (first_low, first_high), &outer, &mut values)?;
+        lines = lines.wrapping_add(1) % POLL;
+        if lines == 0 && interrupted() {
+            return Ok(false);
+        }
+        if let Some((lo, hi)) = line(&coefficients, (first_low, first_high))?
+            && !visit(lo, hi, &outer)?
+        {
+            return Ok(false);
+        }
         // Next outer coordinates in Julia's order: increment the first one
         // below its maximum, and reset the ones before it to their minimum.
         let Some(level) = outer.iter().zip(outer_high).position(|(x, hi)| x < hi) else {
@@ -106,8 +152,11 @@ pub fn lattice_points(vertices: &Matrix, facets: &[Facet]) -> Result<Matrix, Poi
             *r = r.checked_sub(a).ok_or(PointsError::Overflow)?;
         }
     }
-    Matrix::new(dimension, values).map_err(|_| PointsError::Empty)
+    Ok(true)
 }
+
+/// Lines of the box between two questions to `interrupted`.
+const POLL: u32 = 1 << 12;
 
 /// Smallest and largest vertex coordinate in each column.
 fn bounding_box(vertices: &Matrix) -> (Vec<i64>, Vec<i64>) {
@@ -149,15 +198,13 @@ fn coefficients(facets: &[Facet], outer_low: &[i64]) -> Result<Coefficients, Poi
     Ok(Coefficients { first, outer, rest })
 }
 
-/// Appends the lattice points with these outer coordinates: the first
-/// coordinate runs over `first_low..=first_high`, restricted by every facet
-/// `a x_0 <= rest`.
-fn push_line(
+/// The first and the last lattice point with the outer coordinates of
+/// `coefficients`: the first coordinate runs over `first_low..=first_high`,
+/// restricted by every facet `a x_0 <= rest`.
+fn line(
     coefficients: &Coefficients,
     (first_low, first_high): (i64, i64),
-    outer: &[i64],
-    values: &mut Vec<i64>,
-) -> Result<(), PointsError> {
+) -> Result<Option<(i64, i64)>, PointsError> {
     let (mut lo, mut hi) = (i128::from(first_low), i128::from(first_high));
     for (&a, &r) in coefficients.first.iter().zip(&coefficients.rest) {
         if a > 0 {
@@ -172,15 +219,20 @@ fn push_line(
                 .ok_or(PointsError::Overflow)?;
             lo = lo.max(floor);
         } else if r < 0 {
-            return Ok(());
+            return Ok(None);
         }
         if lo > hi {
-            return Ok(());
+            return Ok(None);
         }
     }
     let (Ok(lo), Ok(hi)) = (i64::try_from(lo), i64::try_from(hi)) else {
         return Err(PointsError::Overflow);
     };
+    Ok(Some((lo, hi)))
+}
+
+/// Appends the lattice points of one line.
+fn push_line(lo: i64, hi: i64, outer: &[i64], values: &mut Vec<i64>) -> Result<(), PointsError> {
     let count = hi
         .abs_diff(lo)
         .checked_add(1)

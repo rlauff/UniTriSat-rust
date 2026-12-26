@@ -12,8 +12,8 @@ triangulations of lattice polytopes.
 UniTriSat encodes "these lattice simplices triangulate `P`" as a SAT formula,
 solves it with a vendored solver (PicoSAT, CaDiCaL or Kissat), and checks
 regularity and flagness exactly. It finds one triangulation, counts them, or
-streams them to your code. Every decision uses exact arithmetic: integer
-intersection tests and GMP-rational linear programs.
+streams them to your code. Every decision uses exact arithmetic: integers and
+GMP-rational linear programs.
 
 ## Example
 
@@ -61,8 +61,6 @@ link another copy of them (for example through `rustsat-cadical`).
 
 Optional features:
 
-- `cuda`: GPU intersections, with an exact CPU fallback. The CUDA libraries
-  are loaded at run time, so the build needs no toolkit.
 - `unstable`: the low-level pipeline stages. They have no stability promise.
 
 ## Command-line tool

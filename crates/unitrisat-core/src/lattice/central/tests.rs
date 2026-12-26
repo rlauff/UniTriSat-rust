@@ -1,8 +1,8 @@
 use super::*;
 use crate::families::{cross_polytope, hypercube, scaled_simplex};
 use crate::hull::facets;
-use crate::intersect::intersecting_pairs;
 use crate::lattice::{Restriction, faces, lattice_points, simplices};
+use crate::oracle::Oracle;
 use std::collections::BTreeSet;
 
 struct Case {
@@ -17,8 +17,8 @@ fn case(vertices: &Matrix, restriction: Restriction) -> Case {
     let points = lattice_points(vertices, &facets).unwrap();
     let labels = simplices(&points, restriction).unwrap();
     let faces = faces(&points, &facets, &labels).unwrap();
-    let pairs = intersecting_pairs(points.values(), points.columns(), &labels)
-        .unwrap()
+    let pairs = Oracle::new(points.values(), points.columns())
+        .overlapping_pairs(&labels)
         .into_iter()
         .collect();
     Case {
@@ -45,26 +45,17 @@ fn cases() -> Vec<Case> {
     cases
 }
 
-fn slot(faces: &Faces, simplex: u32, face: u32) -> usize {
-    faces
-        .of_simplex(simplex)
-        .unwrap()
-        .iter()
-        .position(|&f| f == face)
-        .unwrap()
-}
-
 #[test]
 fn vertices_opposite_a_shared_face_are_on_one_side_exactly_when_the_simplices_overlap() {
     for case in cases() {
         let central = central(&case.points, &case.labels, &case.faces).unwrap();
         let mut shared = 0;
         for (f, face) in (0u32..).zip(case.faces.iter()) {
+            let sides = central.sides(&case.faces, f).unwrap();
+            assert_eq!(sides.len(), face.simplices.len());
             for (a, &s) in face.simplices.iter().enumerate() {
-                for &t in &face.simplices[a + 1..] {
-                    let side_s = central.apex_positive(s, slot(&case.faces, s, f)).unwrap();
-                    let side_t = central.apex_positive(t, slot(&case.faces, t, f)).unwrap();
-                    assert_eq!(side_s == side_t, case.pairs.contains(&(s, t)));
+                for (b, &t) in face.simplices.iter().enumerate().skip(a + 1) {
+                    assert_eq!(sides[a] == sides[b], case.pairs.contains(&(s, t)));
                     shared += 1;
                 }
             }
@@ -85,7 +76,9 @@ fn central_simplices_overlap_pairwise_in_every_lane() {
                 assert!(case.pairs.contains(&(s, t)), "{s} and {t} are disjoint");
             }
         }
-        let input = Input::new(&case.points, &case.labels, &case.faces).unwrap();
+        let input = Input::new(&case.points, &case.labels, &case.faces, &|| false).unwrap();
+        let small = compute::<i64>(&input, SEEDED_ATTEMPTS, false).ok().unwrap();
+        assert_eq!(small, result);
         let narrow = compute::<i128>(&input, SEEDED_ATTEMPTS, false)
             .ok()
             .unwrap();
@@ -139,7 +132,7 @@ fn large_coordinates_fall_back_to_big_integers() {
     let points = Matrix::new(2, vec![-big, 0, big, 1, 0, big]).unwrap();
     let labels = vec![0, 1, 2];
     let faces = faces(&points, &[], &labels).unwrap();
-    let input = Input::new(&points, &labels, &faces).unwrap();
+    let input = Input::new(&points, &labels, &faces, &|| false).unwrap();
     assert!(matches!(
         compute::<i128>(&input, SEEDED_ATTEMPTS, false),
         Err(Failure::Overflow)
@@ -175,4 +168,18 @@ fn rejects_mismatched_and_flat_input() {
         central(&points, &[], &none).unwrap().simplices(),
         &[] as &[u32]
     );
+}
+
+#[test]
+fn an_interruption_gives_no_set() {
+    for case in cases() {
+        let run = |stop: bool| {
+            central_until(&case.points, &case.labels, &case.faces, &|| stop)
+                .unwrap()
+                .map(|central| central.simplices().to_vec())
+        };
+        assert_eq!(run(true), None);
+        let whole = central(&case.points, &case.labels, &case.faces).unwrap();
+        assert_eq!(run(false), Some(whole.simplices().to_vec()));
+    }
 }

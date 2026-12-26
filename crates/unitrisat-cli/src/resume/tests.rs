@@ -1,5 +1,5 @@
 use super::*;
-use unitrisat::{IntersectionBackend, Mode};
+use unitrisat::Mode;
 
 const INPUT: &str = "[[0,0],[1,0],[0,1]]\n[[0,0],[1,0],[1,1],[0,1]]\n";
 
@@ -27,19 +27,14 @@ fn row(index: u64, status: Status) -> Row {
 fn completed_rows_restored_interrupted_job_restarts() {
     let (_dir, input, checkpoint) = fixture();
     let settings = Settings::default()
-        .with_mode(Mode::Incremental)
+        .with_mode(Mode::Split)
         .with_solver(unitrisat::Solver::Cadical)
-        .with_intersection_backend(IntersectionBackend::Gpu)
         .with_simplices(unitrisat::Simplices::Nondegenerate)
         .with_goal(Goal::All)
         .with_regular(true)
-        .with_regular_learn(true)
         .with_flag(true)
         .with_flag_sat(true)
-        .with_flag_carrier(false)
-        .with_break_symmetries(true)
         .with_max_solutions(NonZeroU64::new(15))
-        .with_max_regularity_tests(NonZeroU64::new(4))
         .with_timeout(Some(Duration::new(60, 123)));
     let session = Session::open(Some(&input), None, Some(&checkpoint), Some(settings)).unwrap();
     assert_eq!(session.total(), 2);
@@ -56,12 +51,12 @@ fn completed_rows_restored_interrupted_job_restarts() {
     assert_eq!(resumed.completed(1).unwrap(), Some(row(1, Status::Capped)));
     assert!(resumed.completed(2).unwrap().is_none());
     resumed.begin(2).unwrap();
-    resumed.finish(row(2, Status::RegLimit)).unwrap();
+    resumed.finish(row(2, Status::Capped)).unwrap();
     resumed.save().unwrap();
     let final_run = Session::open(None, Some(&checkpoint), None, None).unwrap();
     let completed = final_run.completed(2).unwrap().unwrap();
-    assert_eq!(completed.status, Status::RegLimit);
-    assert!(completed.seconds >= row(2, Status::RegLimit).seconds);
+    assert_eq!(completed.status, Status::Capped);
+    assert!(completed.seconds >= row(2, Status::Capped).seconds);
 }
 
 #[test]
@@ -296,16 +291,13 @@ fn sparse_checkpoint_keeps_later_completed_work_and_all_active_jobs() {
     for index in [6, 2, 5, 1] {
         session.begin(index).unwrap();
     }
-    session.finish(row(5, Status::RegLimit)).unwrap();
+    session.finish(row(5, Status::Capped)).unwrap();
     session.finish(row(2, Status::Capped)).unwrap();
     let saved = saved_value(&session, &checkpoint);
     assert_eq!(saved["active"], serde_json::json!([1, 6]));
     assert_eq!(saved["attempts"].as_array().unwrap().len(), 2);
     let resumed = Session::open(None, Some(&checkpoint), None, None).unwrap();
-    assert_eq!(
-        resumed.completed(5).unwrap(),
-        Some(row(5, Status::RegLimit))
-    );
+    assert_eq!(resumed.completed(5).unwrap(), Some(row(5, Status::Capped)));
     assert_eq!(resumed.completed(2).unwrap(), Some(row(2, Status::Capped)));
     for index in [1, 3, 4, 6] {
         assert_eq!(resumed.completed(index).unwrap(), None);
@@ -556,6 +548,44 @@ fn concurrent_workers_publish_checkpoint_results_before_result_notifications() {
     });
 }
 
+/// Otherwise `--out` has the result twice after a resumed run.
+#[test]
+fn nothing_is_written_after_the_last_snapshot() {
+    let (_dir, input, checkpoint) = fixture();
+    let session = Session::open(
+        Some(&input),
+        None,
+        Some(&checkpoint),
+        Some(Settings::default()),
+    )
+    .unwrap();
+    session.begin(1).unwrap();
+    let (send, receive) = std::sync::mpsc::channel();
+    let session = &session;
+    std::thread::scope(|scope| {
+        save_last(&session.state, &checkpoint, |result, _| {
+            result.unwrap();
+            scope.spawn(move || {
+                let emit = |_: &Row| {
+                    send.send(()).unwrap();
+                    Ok::<_, ResumeError>(())
+                };
+                session
+                    .finish_timed_then(row(1, Status::Ok), None, emit)
+                    .unwrap();
+            });
+            // The snapshot lacks the result, so it must not be written before
+            // the process has ended.
+            let early = receive.recv_timeout(Duration::from_millis(200));
+            assert!(early.is_err());
+        });
+    });
+    assert!(receive.try_recv().is_ok());
+    let value: serde_json::Value = serde_json::from_slice(&fs::read(&checkpoint).unwrap()).unwrap();
+    assert_eq!(value["active"], serde_json::json!([1]));
+    assert_eq!(value["attempts"], serde_json::json!([]));
+}
+
 #[test]
 fn invalid_worker_transitions_leave_active_state_and_rows_unchanged() {
     let (_dir, input, checkpoint) = fixture();
@@ -591,7 +621,6 @@ fn kissat_checkpoint_versions_round_trip_and_reject_invalid_saved_settings() {
     let settings = Settings::default()
         .with_solver(unitrisat::Solver::Kissat)
         .with_mode(Mode::Split)
-        .with_intersection_backend(IntersectionBackend::Gpu)
         .with_timeout(Some(Duration::from_secs(3)));
     let session = Session::open(Some(&input), None, Some(&checkpoint), Some(settings)).unwrap();
     session.save().unwrap();
@@ -614,7 +643,6 @@ fn kissat_checkpoint_versions_round_trip_and_reject_invalid_saved_settings() {
             settings
         );
         for (key, value) in [
-            ("mode", serde_json::json!("incremental")),
             ("all", serde_json::json!(true)),
             ("regular", serde_json::json!(true)),
             ("flag", serde_json::json!(true)),
@@ -836,83 +864,113 @@ fn snapshots_without_flag_sat_field_keep_the_original_semantics() {
     assert_eq!(restored.settings(), Settings::default());
 }
 
-#[test]
-fn snapshots_without_regular_learning_field_disable_learning() {
-    let (_dir, input, checkpoint) = fixture();
-    let session = Session::open(
-        Some(&input),
-        None,
-        Some(&checkpoint),
-        Some(Settings::default()),
-    )
-    .unwrap();
+/// A checkpoint with one completed row, whose saved settings are changed by
+/// `edit` in the current settings and the first entry of the history.
+fn edited(checkpoint: &Path, input: &Path, edit: &dyn Fn(&mut serde_json::Value)) {
+    let settings = Settings::default().with_goal(Goal::All).with_regular(true);
+    let _ = fs::remove_file(checkpoint);
+    let session = Session::open(Some(input), None, Some(checkpoint), Some(settings)).unwrap();
+    session.begin(1).unwrap();
+    session.finish(row(1, Status::Ok)).unwrap();
     session.save().unwrap();
+    drop(session);
     let mut value: serde_json::Value =
-        serde_json::from_slice(&fs::read(&checkpoint).unwrap()).unwrap();
-    value["settings"]
-        .as_object_mut()
-        .unwrap()
-        .remove("regular_learn");
-    for settings in value["settings_history"].as_array_mut().unwrap() {
-        settings.as_object_mut().unwrap().remove("regular_learn");
-    }
-    fs::write(&checkpoint, serde_json::to_vec(&value).unwrap()).unwrap();
-    let restored = Session::open(None, Some(&checkpoint), None, None).unwrap();
-    assert_eq!(restored.settings(), Settings::default());
+        serde_json::from_slice(&fs::read(checkpoint).unwrap()).unwrap();
+    edit(&mut value["settings"]);
+    edit(&mut value["settings_history"][0]);
+    fs::write(checkpoint, serde_json::to_vec(&value).unwrap()).unwrap();
 }
 
 #[test]
-fn snapshots_without_symmetry_field_disable_symmetry_breaking() {
+fn rows_with_the_removed_status_are_lower_bounds() {
     let (_dir, input, checkpoint) = fixture();
-    let session = Session::open(
-        Some(&input),
-        None,
-        Some(&checkpoint),
-        Some(Settings::default()),
-    )
-    .unwrap();
-    session.save().unwrap();
-    let mut value: serde_json::Value =
-        serde_json::from_slice(&fs::read(&checkpoint).unwrap()).unwrap();
-    value["settings"]
-        .as_object_mut()
-        .unwrap()
-        .remove("break_symmetries");
-    for settings in value["settings_history"].as_array_mut().unwrap() {
-        settings.as_object_mut().unwrap().remove("break_symmetries");
-    }
-    fs::write(&checkpoint, serde_json::to_vec(&value).unwrap()).unwrap();
-    let restored = Session::open(None, Some(&checkpoint), None, None).unwrap();
-    assert_eq!(restored.settings(), Settings::default());
+    edited(&checkpoint, &input, &|_| {});
+    let text = fs::read_to_string(&checkpoint).unwrap();
+    assert_eq!(text.matches("\\tok\\t").count(), 1);
+    fs::write(&checkpoint, text.replace("\\tok\\t", "\\treglimit\\t")).unwrap();
+    let session = Session::open(None, Some(&checkpoint), None, None).unwrap();
+    assert_eq!(session.completed(1).unwrap(), Some(row(1, Status::Capped)));
 }
 
 #[test]
-fn snapshots_without_carrier_field_disable_carrier_filtering() {
+fn short_first_of_old_checkpoints_becomes_a_mode() {
     let (_dir, input, checkpoint) = fixture();
-    let session = Session::open(
-        Some(&input),
-        None,
-        Some(&checkpoint),
-        Some(Settings::default()),
-    )
-    .unwrap();
-    session.save().unwrap();
-    let mut value: serde_json::Value =
-        serde_json::from_slice(&fs::read(&checkpoint).unwrap()).unwrap();
-    value["settings"]
-        .as_object_mut()
-        .unwrap()
-        .remove("flag_carrier");
-    for settings in value["settings_history"].as_array_mut().unwrap() {
-        settings.as_object_mut().unwrap().remove("flag_carrier");
+    for (all, mode, short_first, expected) in [
+        (false, "auto", Some(true), Mode::Auto),
+        (false, "split", Some(true), Mode::Auto),
+        (false, "auto", Some(false), Mode::Compact),
+        (false, "split", Some(false), Mode::Split),
+        (false, "auto", None, Mode::Auto),
+        (true, "auto", Some(false), Mode::Auto),
+    ] {
+        edited(&checkpoint, &input, &|s| {
+            s["all"] = all.into();
+            s["mode"] = mode.into();
+            s["short_first"] = short_first.into();
+        });
+        let session = Session::open(None, Some(&checkpoint), None, None).unwrap();
+        assert_eq!(session.settings().mode, expected, "{mode} {short_first:?}");
+        assert!(session.result_matches_request(1).unwrap());
     }
-    fs::write(&checkpoint, serde_json::to_vec(&value).unwrap()).unwrap();
-    let restored = Session::open(None, Some(&checkpoint), None, None).unwrap();
-    assert_eq!(restored.settings(), Settings::default());
 }
 
 #[test]
-fn snapshots_written_with_carrier_and_symmetry_fields_load() {
+fn checkpoints_with_a_removed_option_on_are_refused_by_name() {
+    let (_dir, input, checkpoint) = fixture();
+    // The field, its value when it is on and off, the option, and whether
+    // results found with it still answer the request without it.
+    let (yes, no) = (serde_json::json!(true), serde_json::json!(false));
+    let (five, null) = (serde_json::json!(5), serde_json::Value::Null);
+    for (field, on, off, option, same) in [
+        ("regular_learn", &yes, &no, "--regular-learn", false),
+        ("flag_carrier", &yes, &no, "--flag-carrier", false),
+        (
+            "max_regularity_tests",
+            &five,
+            &null,
+            "--max-regularity-tests",
+            false,
+        ),
+        ("break_symmetries", &yes, &no, "--break-symmetries", true),
+    ] {
+        edited(&checkpoint, &input, &|s| s[field] = on.clone());
+        let error = Session::open(None, Some(&checkpoint), None, None)
+            .err()
+            .unwrap()
+            .to_string();
+        for part in [option, "was removed", "pairwise-formula"] {
+            assert!(error.contains(part), "{field}: {error}");
+        }
+        for value in [Some(off), None] {
+            edited(&checkpoint, &input, &|s| match value {
+                Some(value) => s[field] = value.clone(),
+                None => {
+                    s.as_object_mut().unwrap().remove(field);
+                }
+            });
+            let session = Session::open(None, Some(&checkpoint), None, None).unwrap();
+            assert!(session.result_matches_request(1).unwrap(), "{field}");
+        }
+        // The option was on for an earlier part of the run only.
+        edited(&checkpoint, &input, &|_| {});
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&fs::read(&checkpoint).unwrap()).unwrap();
+        let mut earlier = value["settings"].clone();
+        earlier[field] = on.clone();
+        value["settings_history"] = serde_json::json!([earlier, value["settings"]]);
+        fs::write(&checkpoint, serde_json::to_vec(&value).unwrap()).unwrap();
+        // Also after the history was written again.
+        for _ in 0..2 {
+            let session = Session::open(None, Some(&checkpoint), None, None).unwrap();
+            assert_eq!(session.completed(1).unwrap(), Some(row(1, Status::Ok)));
+            assert_eq!(session.result_matches_request(1).unwrap(), same, "{field}");
+            session.save().unwrap();
+        }
+    }
+}
+
+#[test]
+fn snapshots_with_removed_options_off_load() {
     // The settings and runtime layout written by the binary that first
     // shipped `--flag-carrier` and `--break-symmetries`.
     let (_dir, input, checkpoint) = fixture();
@@ -927,7 +985,7 @@ fn snapshots_written_with_carrier_and_symmetry_fields_load() {
     let mut value: serde_json::Value =
         serde_json::from_slice(&fs::read(&checkpoint).unwrap()).unwrap();
     let saved = serde_json::json!({
-        "backend": "cpu",
+        "backend": "gpu",
         "simplices": "unimodular",
         "mode": "incremental",
         "solver": "picosat",
@@ -936,8 +994,8 @@ fn snapshots_written_with_carrier_and_symmetry_fields_load() {
         "regular_learn": false,
         "flag": false,
         "flag_sat": false,
-        "flag_carrier": true,
-        "break_symmetries": true,
+        "flag_carrier": false,
+        "break_symmetries": false,
         "max_solutions": null,
         "max_regularity_tests": null,
         "timeout": null
@@ -958,11 +1016,12 @@ fn snapshots_written_with_carrier_and_symmetry_fields_load() {
     let restored = Session::open(None, Some(&checkpoint), None, None).unwrap();
     assert_eq!(
         restored.settings(),
+        // The former GPU backend is ignored, and the former
+        // incremental mode resumes in compact mode.
         Settings::default()
-            .with_mode(Mode::Incremental)
+            .with_mode(Mode::Compact)
+            .with_solver(unitrisat::Solver::PicoSat)
             .with_regular(true)
-            .with_flag_carrier(true)
-            .with_break_symmetries(true)
     );
 }
 
@@ -975,20 +1034,11 @@ fn saved_settings_round_trip_every_field_and_value() {
     variants.extend(Simplices::ALL.iter().map(|&v| base.with_simplices(v)));
     variants.extend(Mode::ALL.iter().map(|&v| base.with_mode(v)));
     variants.extend(Solver::ALL.iter().map(|&v| base.with_solver(v)));
-    variants.extend(
-        IntersectionBackend::ALL
-            .iter()
-            .map(|&v| base.with_intersection_backend(v)),
-    );
     variants.extend([
         base.with_regular(true),
         base.with_flag(true),
-        base.with_regular_learn(true),
         base.with_flag_sat(true),
-        base.with_flag_carrier(true),
-        base.with_break_symmetries(true),
         base.with_max_solutions(NonZeroU64::new(9)),
-        base.with_max_regularity_tests(NonZeroU64::new(5)),
         base.with_timeout(Some(Duration::new(7, 11))),
     ]);
     for settings in variants {
@@ -1002,17 +1052,15 @@ fn saved_settings_round_trip_every_field_and_value() {
     let saved = SavedSettings::from(
         Settings::default()
             .with_simplices(Simplices::Nondegenerate)
-            .with_mode(Mode::Incremental)
-            .with_solver(Solver::Cadical)
-            .with_intersection_backend(IntersectionBackend::Gpu),
+            .with_mode(Mode::Split)
+            .with_solver(Solver::Cadical),
     );
     assert_eq!(
         (
-            saved.backend.as_str(),
             saved.simplices.as_str(),
             saved.mode.as_str(),
             saved.solver.as_str()
         ),
-        ("gpu", "nondegenerate", "incremental", "cadical")
+        ("nondegenerate", "split", "cadical")
     );
 }

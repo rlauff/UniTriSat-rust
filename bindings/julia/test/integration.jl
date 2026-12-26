@@ -4,11 +4,11 @@
     vertices = [0 0 0; 1 0 0; 0 1 0; 0 0 1]
     expected_vertices = Set(Tuple.(eachrow(vertices)))
     withenv("UNITRISAT_MAX_SOLUTIONS" => "", "UNITRISAT_MAX_REGULARITY_TESTS" => "") do
-        for solver in ("picosat", "cadical"), mode in (:serial, :split, :incremental),
+        for solver in ("picosat", "cadical"), mode in (:auto, :compact, :split),
             (regular, flag) in ((false, false), (true, false), (false, true), (true, true))
             result = triangulate(vertices; solver=solver, find_all=true,
                 regular=regular, flag_triangulation=flag, terminal_output="",
-                parallel_split_solving=mode == :split, incremental_solving=mode == :incremental,
+                parallel_split_solving=mode == :auto ? nothing : mode == :split,
                 return_triangulations="all")
             @test result.total_number_of_triangulations_found == 1
             @test result.total_number_of_regular_triangulations_found == Int(regular)
@@ -46,17 +46,6 @@
             @test result.total_number_of_triangulations_found == (flag_SAT ? 64 : 72)
             @test result.total_number_of_flag_triangulations_found == 64
             @test result.total_number_of_quadratic_triangulations_found == (regular ? 64 : 0)
-        end
-        if get(ENV, "UNITRISAT_ADAPTER_GPU", "0") == "1"
-            cube = reduce(vcat, [reshape([x, y, z], 1, 3) for x in 0:1 for y in 0:1 for z in 0:1])
-            cpu = triangulate(cube; solver="cadical", incremental_solving=true,
-                find_all=true, return_triangulations="all", terminal_output="")
-            gpu = triangulate(cube; solver="cadical", incremental_solving=true,
-                intersection_backend="gpu", find_all=true, return_triangulations="all", terminal_output="")
-            @test cpu.total_number_of_triangulations_found == gpu.total_number_of_triangulations_found == 72
-            canonical(result) = Set(Tuple(sort([Tuple(sort(Tuple.(eachrow(simplex)))) for simplex in triangulation]))
-                for triangulation in only(result.triangulation_results).solution_simplices)
-            @test canonical(cpu) == canonical(gpu)
         end
         mktempdir() do directory
             path = joinpath(directory, "input with spaces.txt")

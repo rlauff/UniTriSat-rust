@@ -1,16 +1,20 @@
 # Performance
 
-Measured on Linux with Rust 1.97.0, Julia 1.10.11 and an NVIDIA GeForce RTX 5060
-Laptop GPU (8GiB, driver 610.57.04, CUDA13.3). Overall CPU runs are roughly **2×
+Measured on Linux with Rust 1.97.0 and Julia 1.10.11. Overall CPU runs are roughly **2×
 faster** on the measured workloads. This is a descriptive estimate, not a
 universal input-by-input guarantee. Compilation, cold startup, warm execution
 and Julia subprocess overhead are distinct costs.
+
+The sections dated before 2026-12-26 measured the older formula with one clause
+per intersecting pair of simplices, which was removed with its serial,
+incremental and GPU parts (git tag `pairwise-formula`). They remain for the
+comparisons that do not depend on it.
 
 ## Kissat comparison (2026-10-21)
 
 Kissat improved the SAT search stage on the two largest completed inputs, but
 geometry dominated their total runtime. PicoSAT remains the default: Kissat
-cannot serve incremental, full-enumeration or regular/flag searches, and smaller
+cannot serve full-enumeration or regular/flag searches, and smaller
 cases showed regressions. No automatic solver-selection policy was added.
 
 The table shows median prepared-formula search times, including solver creation,
@@ -54,7 +58,6 @@ platform profile. Other large computations were stopped; ordinary desktop
 services and a transient package-cache update remained. No concurrent builds or
 benchmarks ran. CPU frequency and temperature were not controlled. Process RSS
 was recorded per whole case, not per solver, and cannot rank solver memory use.
-No GPU or incremental solver comparison was performed.
 
 Big3D's first record exceeded the 20-second pilot preparation limit before any
 solver ran; it has no solver result in this comparison. `OhsugiHibiExample1`
@@ -65,7 +68,7 @@ pilots were not treated as fast successes. Raw observations, spreads, harnesses,
 source identities and reviews are preserved beside the repository in
 `UniTriSat-kissat-benchmarks-2026-10-21`.
 
-## CPU stages and known exceptions
+## CPU stages
 
 Criterion recorded 168 measurements (84 identifiers at 1 and 16 threads,20 samples
 each). All 56 matching historical Julia observations were slower than the upper
@@ -73,54 +76,6 @@ endpoint of Rust's 95% mean interval. Julia's historical observations were not
 jointly sampled confidence bounds, and some stage boundaries differ: Rust's
 face stage also constructs incidence information that Julia builds later.
 These results do not imply every later input or isolated stage is faster.
-
-Fresh repeated measurements identified five CPU intersection exceptions:
-
-| Input | Julia mean ms | Rust mean ms | Rust slower |
-|---|---:|---:|---:|
-| 2D simplex, volume 25, row 1 | 0.798 | 0.938 | 17.4% |
-| 2D polytope, volume 25, row 1 | 0.189 | 0.245 | 29.3% |
-| Known 3D, volume 16, row 2 | 8.856 | 11.088 | 25.2% |
-| Known 3D, volume 29, row 69782 | 8.034 | 10.352 | 28.9% |
-| 3D polytope, volume 36a, row 1 | 1.207 | 1.552 | 28.5% |
-
-These are complete intersection-stage calls, not complete triangulation searches.
-The excess is about 0.055–2.318ms per call. All exact pair sets matched. Both
-languages used bounded fixed-width integer arithmetic; these cases fit Rust's
-i64 lane. Arbitrary precision does not explain the gap.
-
-Measurements used one thread, identical point/simplex order, five actual-case
-warmups and ABBA process order with 15 measured calls per block (30 per side).
-Samples share process/cache state; substantial block drift occurred in some
-cases. Means are recorded without selecting favorable minima. Actual power
-telemetry reported external power, despite the earlier travel/battery expectation.
-
-The applied, independently reviewed 2D witness bypass improves the previous Rust
-baseline by about 1.31–1.52× on those two cases. Serial collection reuse,
-3D witness reduction, cached facet projections, facet endpoint shortcuts and GPU
-buffer reuse were tested and rejected for regressions or insignificant gains.
-The remaining stage exceptions are documented because focused optimization
-found no clean measured solution for them. Correctness and exactness
-were not relaxed. Raw distributions, unsuccessful experiments and review reports
-are preserved in the separate migration evidence bundle described in
-[VALIDATION.md](VALIDATION.md).
-
-## GPU
-
-All timings below include complete preparation, transfers, search, collection
-and sorting. Warm numbers are the minimum of three complete calls; they are
-bounded observations, not universal performance guarantees. Cold calls include
-NVRTC/module setup and the first case's context initialization.
-
-| Workload | Cold GPU seconds | Warm GPU seconds | CPU 16 seconds | CPU / warm GPU |
-|---|---:|---:|---:|---:|
-| 4-cube, unimodular | 0.310160 | 0.062395 | 0.293482 | 4.704× |
-| 5D volume 10 row 1, nondegenerate | 0.013433 | 0.000966 | 0.004620 | 4.781× |
-| 6D volume 11 row 2, nondegenerate | 0.020848 | 0.002402 | 0.020496 | 8.533× |
-
-Each call asserted real CUDA execution and exact CPU/reference pair equality.
-Small jobs can lose to CPU because of startup overhead. GPU-requested incremental
-search uses GPU intersections when supported and exact CPU fallback otherwise.
 
 ## Julia frontend overhead
 
@@ -312,13 +267,12 @@ numeric fields use the minimum shared padding needed in each frame.
 Raw checks and review receipts are retained beside the repository in
 `UniTriSat-eta-validation-2026-10-21`.
 
-## Flag SAT and regularity learning (2026-10-23)
+## Flag SAT (2026-10-23)
 
-Both features remain opt-in. Flag SAT helps some inputs and costs more on small
-controls. Exact regularity conflict learning did **not** provide a meaningful
-speedup on these tested inputs: its certificate cost outweighed the few
-candidates skipped. This is evidence about these workloads, not a claim that
-learning can never help a larger search.
+Flag SAT is opt-in: it helps some inputs and costs more on small controls. The
+same runs compared a learning of exact nonregularity conflicts
+(`--regular-learn`), which was never faster and up to 2.1× slower. It was removed
+on 2026-12-26.
 
 The release binary used CPU intersections, serial PicoSAT, one Rayon thread,
 `--all`, and quiet TSV output. Benchmark children were pinned to CPU 10 on an
@@ -331,41 +285,322 @@ exact accepted sets across modes and solvers.
 
 Median milliseconds per polytope:
 
-| Input | `--flag` | `--flag-sat` | `--regular` | `--regular --regular-learn` |
-|---|---:|---:|---:|---:|
-| Unit 3-cube | 1.080 | 1.813 | 8.001 | 7.975 |
-| 2 × standard 3-simplex | 2.955 | 4.795 | 36.590 | 36.163 |
-| v16-r6 | 1.940 | 0.854 | 101.633 | 193.455 |
-| v16-r16 | 13.498 | 12.476 | 817.866 | 822.445 |
+| Input | `--flag` | `--flag-sat` | `--regular` |
+|---|---:|---:|---:|
+| Unit 3-cube | 1.080 | 1.813 | 8.001 |
+| 2 × standard 3-simplex | 2.955 | 4.795 | 36.590 |
+| v16-r6 | 1.940 | 0.854 | 101.633 |
+| v16-r16 | 13.498 | 12.476 | 817.866 |
 
 Flag SAT was **2.27× faster** on v16-r6 and **1.08× faster** on v16-r16, but
 **1.68× slower** on the cube and **1.62× slower** on the dilated simplex.
 Its visited candidate counts changed respectively from 256 to 9, 998 to 654,
 72 to 64, and 192 to 180; accepted flag counts agreed exactly.
 
-Regular learning on v16-r6 was **1.90× slower**, visiting 255 instead of 256
-candidates while finding the same 158 regular triangulations. The complete
-baseline has 98 nonregular candidates, but the learned clauses happened to
-exclude little work still ahead of this solver. v16-r16 retained 998 visits and
-992 regular results; its ~0.6% timing change is small. The all-regular controls
-had no certificate solves and differed by roughly 1% or less.
-
-For combined regular/flag searches on v16-r6, enabling regular learning changed
-5.665 to 10.066 ms with the independent flag checker, and 4.160 to 8.662 ms with
-flag SAT: **1.78× and 2.08× slower**, respectively, with no further candidate
-reduction. The three regular flag target triangulations remained unchanged.
-
-A supplementary three-repeat paired CaDiCaL check gave the same conclusion:
-v16-r6 changed 109.783 to 196.189 ms (**1.79× slower**, 256 to 253 visits, 158
-regular results); v16-r16 changed 866.736 to 875.843 ms (~1.1% overhead, unchanged
-998 visits and 992 regular results). Thus changing solver order did not produce
-a performance win on these fixtures.
-
 These are small complete-enumeration cases, not hard first-solution searches.
 Desktop background activity and CPU frequency were not isolated. Small
 percentage differences should not be treated as established improvements.
-For example, the three PicoSAT v16-r6 regular runs ranged from 101.356–103.251 ms
-without learning and 190.672–198.555 ms with it. All raw timings, commands, batch
+All raw timings, commands, batch
 sizes, CPU affinity, binary hashes, target checks and supplementary results are
 retained outside the crate in
 `UniTriSat-regular-learn-validation-2026-10-23/benchmark`.
+
+## First flag and quadratic triangulations (2026-12-25)
+
+A search for the first flag or quadratic (regular and flag) triangulation
+without `--mode` starts with two searches that list no simplices:
+
+- A height search for quadratic triangulations, after D. Corey and S. Payne,
+  "Quadratic triangulations of smooth reflexive polytopes" (arXiv 2612.09770).
+  It starts from the squared norm of the points or from a sum of weighted
+  squares of facet normals and of their sums and differences, in alternation;
+  the weights of the second start come from a descent of their own, which
+  moves all translates of a circuit at once (up to 5000 lattice points). A result counts only after an exact check
+  from its heights: a unimodular triangulation, regular, flag. It never shows
+  that there is none.
+- For up to 100 lattice points, a SAT search over the edges, with exactly one
+  pair per sum of two points and one clique per sum of three, exact height
+  conflicts and symmetry breaking. For quadratic triangulations, further variables
+  say which of two pairs with equal sum has the smaller sum of heights, with a
+  clause for every three such comparisons that contradict each other. Several
+  solvers take turns: without symmetry breaking (better at finding), with it and
+  with the facets searched as well (better at showing that there is none), and
+  one without the comparisons, which make some inputs much harder. The view through these sums is that of Corey
+  and Payne and of J. A. De Loera, L. Ferroni, A. H. Morales and J. Rambau
+  (arXiv 2606.11014). Its "none" is complete for the requested type.
+
+They start with one second for the heights and, up to 100 points, 30 seconds for
+the SAT search (120 seconds for a quadratic triangulation), but at most half of
+`--timeout`. Then they alternate with the
+candidate sets of the default mode: these get turns of 2 seconds (30 seconds up to
+100 points), 4 times that, and so on; the heights get 4 times the last
+turn (up to 100 points, both searches together get the last turn once more). All
+keep their state between turns, except that an interrupted SAT search in a candidate
+set starts again. So an answer of either side is delayed by a bounded factor
+instead of being lost at a fixed limit. By this schedule a candidate-set search
+that needs a long time takes up to about 8 times as long above 100 points and
+about 4 times up to 100, plus the start; no measured input came near that.
+
+EPYC 7302, one thread, limit 300 s, PicoSAT, wall time of the whole program,
+"before" being the build without these two searches. The 48 held-out inputs (11
+to 260 points, dimension up to 5, of which 16 have neither a flag nor a quadratic
+triangulation by all these runs)
+were not used while developing the searches, but two of them showed that
+small inputs must not skip them; each ran in three vertex orders.
+
+| Options | Inputs | Answered runs, new | Answered runs, before | Sum of medians, new | Sum of medians, before | Slowest run, new |
+| --- | --- | --- | --- | --- | --- | --- |
+| `--regular --flag` | 48 | 144 of 144 | 109 of 120 | 2.4 s | 2179 s | 0.48 s |
+| `--flag` | 48 | 144 of 144 | 105 of 125 | 2.3 s | 2036 s | 0.46 s |
+| `--flag-sat` | 48 | 144 of 144 | 128 of 128 | 2.5 s | 107 s | 0.46 s |
+| `--regular` (unchanged) | 10 | 30 of 30 | 26 of 26 | 0.4 s | 0.7 s | 0.26 s |
+| none (unchanged) | 10 | 30 of 30 | 26 of 26 | 0.2 s | 0.3 s | 0.04 s |
+
+Runs without an answer count as 300 s, so the sums before are lower bounds;
+some runs of the old build were not made. No pair of answers disagreed, and
+every triangulation passed a separate check (for the flag options also of
+flagness). The largest loss of a median
+was 0.19 s in an earlier run of the same comparison.
+
+The Fano matroid polytope (28 points, dimension 6) has no quadratic
+triangulation (De Loera et al.): `--regular --flag` says so in 3.4–5.5 s over
+three orders of vertices and coordinates; before, it had no answer after 300 s.
+A flag triangulation takes 0.1–2.2 s. Two 5-dimensional facets with 150 and 152
+points, each in three orders, have a quadratic triangulation after 0.3–9.6 s;
+with a fixed limit of one second for the heights, five of the six runs had no
+answer in 300 s. With `--flag-sat` the turns can also cost time there: 5.4
+instead of 0.7 s in the worst of four runs.
+
+The table and the facets were measured before the comparison variables, the
+facets and the growing turns of the SAT solvers were added. The new build and the
+one before that change answer all 144 held-out runs each for `--regular --flag` and
+`--flag` (sums of medians 1.5 instead of 2.1 s, and 2.2 instead of 2.1 s; slowest
+run 1.9 s instead of 0.5 s for the former) and take the same time on the two
+facets. They differ on matroid polytopes with 8 or 9 elements, below in three
+orders each, with 6 GB of memory and a limit of 300 s:
+
+| `--regular --flag` | New | Without the change |
+| --- | --- | --- |
+| Four matroids that extend the Fano matroid by one or two elements: none | 5.5–10.2 s, 12 of 12 runs | 0 of 12 runs |
+| Six of rank 4 with 8 elements: found | 1.7–35.8 s, 18 of 18 runs | 4 of 18 runs, 0.8–77 s |
+| One more of these: found | 1.6, 7.7, 24.3 s | 1.7, 2.6, 81.2 s |
+| Another one: found | 27.6, 95.2 s, one run without answer | 0 of 3 runs |
+| AG(2,3) without a point: found | 31.6, 115.6 s, one run without answer | 0 of 3 runs |
+
+Runs without an answer ended when a candidate set needed more than the memory,
+after 41–160 s, so with more memory either build might answer more of them. For
+the first group a facet settles the question.
+
+Two 6-dimensional polytopes (`--flag`, `--flag-sat`, `--regular --flag`) and two
+other matroid polytopes with 8 elements (`--regular --flag`, out of memory with
+6 GB, and with 14 GB before the change)
+stay without an answer in 300 s, with the turns as without. On the
+facets, the 6-dimensional inputs and these matroid polytopes, `--timeout`
+5, 30 and 300 now ends the program at most 0.5, 0.5 and 1.2 s late; before, some
+runs went on for more than 100 s.
+
+## Direct construction on large polytopes (2026-12-25)
+
+The direct construction of the default mode grows a regular triangulation from
+random heights, simplex by simplex across its interior ridges, and then proves
+it with an exact certificate. Since this section it looks for the next point
+among the points sorted along the normal of the ridge, computes in `i64`
+where a bound shows that nothing overflows, passes over all points only for the
+first 4096 simplices and every 16th after (the certificate decides in any
+case), and accepts a floating-point inverse only after an exact product check.
+Front and certificate run on the threads of the current rayon pool, with the
+same triangulation for every number of threads. A triangulation that the
+certificate accepts is returned without formula and SAT solver. One front may
+now have 40 million simplices instead of 3 million.
+
+EPYC 7302, limit 300 s, PicoSAT, wall time of the whole program with `--out`,
+one thread, median of three sheared copies of each input (a different vertex
+order repeats the same run). "Before" is the build without these changes.
+
+| Input | Points | Simplices | Before | New | Memory before, new |
+| --- | --- | --- | --- | --- | --- |
+| 6-dimensional smooth reflexive | 424 | 25.6k | 1.98 s | 0.42 s | 47, 26 MB |
+| box 3^5 | 1024 | 29k | 2.94 s | 0.36 s | 45, 26 MB |
+| box 8^4 | 6561 | 98k | 35.9 s | 1.28 s | 124, 45 MB |
+| box 30^3 | 29791 | 162k | 189 s | 2.33 s | 158, 46 MB |
+| 5 times the 8-simplex | 1287 | 391k | 94.3 s | 10.3 s | 888, 261 MB |
+| box 3^6 | 4096 | 525k | 203 s | 12.6 s | 844, 258 MB |
+| box 2^7 | 2187 | 645k | 189 s | 17.6 s | 1196, 236 MB |
+| box 12^4 | 28561 | 498k | none | 14.9 s | –, 157 MB |
+| box 6^5 | 16807 | 933k | none | 35.4 s | –, 266 MB |
+| 6 times the 8-simplex | 3003 | 1.68M | none | 59.6 s | –, 901 MB |
+
+Over 27 inputs in three copies each, every pair in which at least one build had
+an answer was faster with the new one, by a factor of 2.9 at least; both builds
+returned the same triangulation in all 384 pairs that both solved. Each result
+passed a separate check in floating point (determinants, ridges paired on
+opposite sides, random points covered once, the volume where it is known),
+which does not test regularity. On 48 held-out inputs up to 260 points no run
+lost more than 7 ms, except two inputs without a triangulation of the requested
+type, which took 8 to 13 s and were 0.2 to 0.3 s slower.
+
+Threads, one copy, wall time (CPU time) in seconds on 16 allocated cores:
+
+| Input | 1 | 2 | 4 | 8 | 16 |
+| --- | --- | --- | --- | --- | --- |
+| box 3^6 | 12.2 (12) | 7.6 (14) | 4.6 (15) | 3.4 (18) | 2.8 (24) |
+| box 2^7 | 18.2 (18) | 11.0 (20) | 7.0 (22) | 4.4 (23) | 4.3 (38) |
+| 5 times the 8-simplex | 11.0 (11) | 6.7 (12) | 6.3 (19) | 4.9 (26) | 3.0 (23) |
+| product of two 6-dimensional smooth reflexive | 70 (69) | 40 (73) | 22 (74) | 13.8 (83) | 9.5 (91) |
+
+The box 2^8 (10.3 million simplices) took 84 to 135 s and 3.5 GB with 16
+threads, and more than 300 s with one. Whether a front succeeds depends on the
+random heights: the 8-dimensional T(3,5) (3391 points, 5,128,095 simplices) was
+built in 96 and 113 s with 16 threads in two sheared copies, but not in its
+original coordinates by an earlier build of these changes. Random 5-dimensional
+polytopes of large volume still reach the cap or 20 GB.
+
+## Quadratic triangulations of large smooth polytopes (2026-12-26)
+
+The height search has a second start, `heights::Start::Facets`: a sum of
+weighted squares of the facet normals and of their sums and differences, with a
+descent over the weights before single heights change. It alternates with the
+start from the squared norm up to 500 lattice points and runs alone up to 5000.
+
+EPYC 7302, one thread, 6 GB, `--regular --flag`, wall time of the whole
+program; random smooth reflexive polytopes in two sheared copies each, limit
+60 s. "Before" is the build without this start.
+
+| Inputs | Runs | Answered, new | Answered, before | Median, new | Median, before |
+| --- | --- | --- | --- | --- | --- |
+| 30 of dimension 5 | 60 | 60 | 52 | 0.69 s | 1.51 s |
+| 30 of dimension 6 | 60 | 59 | 12 | 6.5 s | 60 s (limit) |
+| 22 hard matroid polytopes on 8 elements, six copies each | 132 | 91 | 78 and 83 | 21.4 s | 23.3 and 21.7 s |
+
+Of the 48 runs of dimension 6 without an answer before, 46 ended with an error:
+the flag check took at most 1024 lattice points (now 5120), or the memory limit
+was reached. On the matroid polytopes the start does not help; "before" has two
+numbers there, from two builds with the same search, which shows the spread
+between equal programs. For 115 random polytopes of dimension 5, 115 of
+dimension 6 and 18 larger ones of dimension 6 (595 to 4292 lattice points), a
+separate program that shares no code with the library rebuilt the triangulation
+from the heights of the report and confirmed that it is unimodular, regular and
+flag; of four more of the larger ones, three ran out of memory (12 GB) and one
+had no answer in 900 s.
+
+A search for the first unimodular or regular unimodular triangulation tries
+this height search once, with at most 50,000 changes, if it could not build a
+regular triangulation directly, in dimension 5 or more and from 100 lattice
+points. On seven smooth polytopes of dimension 5 and 6 (182 to 2941 lattice
+points, three copies each, limit 300 s) on which the direct construction
+fails, 15 of 21 runs without options and 15 of 21 with `--regular` had an
+answer, instead of 9 and 7 of 21; the other runs of both builds ended at the
+limit or without memory. In dimension 3 the attempt cost 2.3 s on a polytope
+whose candidate sets take 3.4 s, without finding anything, hence the limit to
+dimension 5. Where neither helps, the search ends later: an 8-dimensional
+input on which every direct construction failed ran to the limit of 300 s
+instead of running out of memory after 63 s.
+
+## Repeated projection (2026-12-26)
+
+Before the other searches, polytopes are projected along lattice directions
+`w` with `|a . w| <= 1` for all facet normals `a`, down to a segment if
+possible, and a triangulation is lifted back (`heights::Projection`). There is
+nothing to search for then: nearly all of the time goes into the exact
+certificate.
+
+EPYC 7302, one thread, 12 GB, limit 120 s, whole program; answered runs and
+median seconds before and after, for the first quadratic triangulation
+(`--regular --flag`) and the first one of any kind (no options).
+
+| Inputs | Lattice points | Runs | Quadratic, before | after | Any, before | after |
+| --- | --- | --- | --- | --- | --- | --- |
+| Smooth reflexive, dimension 6 | 0-1000 | 32 | 31, 4.7 s | 32, 0.4 s | 32, 0.8 s | 32, 0.3 s |
+| | 1000-2000 | 16 | 16, 8.3 s | 16, 0.6 s | 16, 1.7 s | 16, 0.5 s |
+| | 2000-5000 | 16 | 12, 34 s | 16, 1.0 s | 16, 3.6 s | 16, 0.9 s |
+| Smooth reflexive, dimension 7 | 1000-2000 | 6 | 4, 101 s | 6, 4.0 s | 6, 15 s | 6, 3.6 s |
+| | 2000-5000 | 62 | 5, limit | 62, 7.4 s | 62, 36 s | 62, 6.8 s |
+| | over 5000 | 12 | 0 | 12, 15 s | 8, 95 s | 12, 14 s |
+| Smooth reflexive, dimension 8 | 4000-28,000 | 40 | 0 | 19, limit | 0 | 19, limit |
+| Smooth reflexive, dimension 9 | 14,000-42,000 | 30 | 0 | 0 | 0 | 0 |
+
+In dimension 8 there are up to 21 million simplices. The projections take 2 to
+14 s, the rest is verification; with 900 s and 32 GB, four of the polytopes took
+110 to 223 s. Polytopes of 3 x 4 transportation matrices need the search
+after one inexact projection (0.3 s; before, none in 120 s). It does not help
+for some larger transportation polytopes.
+
+The search along a ray now computes when each fibre changes and rescans only
+those that do. The states are the same; a fixed number of rays from the
+squared norm takes 1.6 to 8.5 times less time. With both changes, the 132 runs
+with matroid polytopes from above have 101 answers instead of 89 in 60 s, median
+1.5 s instead of 21.4 s.
+
+## Complete enumeration with the compact formula (2026-12-26)
+
+`--all` used the formula with one clause per intersecting pair of simplices
+(git tag `pairwise-formula`) and now uses the compact one, split over the
+threads. Seconds on an AMD EPYC 7302 (one run each, whole program):
+
+| Input | Solver | Old, 1 thread | New, 1 thread | 4 threads | 16 threads |
+|---|---|---:|---:|---:|---:|
+| 1000 polytopes of dimension 2 | PicoSAT | 3.08 | 3.08 | 1.06 | 0.74 |
+| 1000 polytopes of dimension 3 | PicoSAT | 1.75 | 1.77 | 0.82 | 0.51 |
+| 1000 polytopes of dimension 4 | PicoSAT | 1.14 | 0.60 | 0.51 | 0.39 |
+| 1000 polytopes of dimension 5 | PicoSAT | 7.87 | 1.05 | 0.67 | 0.49 |
+| 1000 polytopes of dimension 2 | CaDiCaL | 15.96 | 21.00 | 6.35 | 3.46 |
+| 1000 polytopes of dimension 3 | CaDiCaL | 9.97 | 15.15 | 4.17 | 1.36 |
+| 1000 polytopes of dimension 4 | CaDiCaL | 3.01 | 3.96 | 1.22 | 0.56 |
+| 1000 polytopes of dimension 5 | CaDiCaL | 11.51 | 8.32 | 2.36 | 0.84 |
+| `2dv24_5` | PicoSAT | 24.50 | 9.70 | 3.90 | 0.76 |
+| `2dv24_5`, `--flag` | PicoSAT | 24.95 | 9.78 | 4.01 | 0.85 |
+| `2dv30_1` | PicoSAT | 9.42 | 10.37 | 1.44 | 1.15 |
+
+The small polytopes ran with `--max-solutions=2000`. With one thread CaDiCaL is
+slower than before in dimensions 2 to 4.
+
+Every part of a split search holds the whole formula. The largest formulas
+measured have 2.2 million variables and 14.9 million clauses and take 0.8 GB
+with PicoSAT or 1.2 GB with CaDiCaL for one part, 6.0 and 8.8 GB for eight.
+Without `--mode` the number of parts therefore falls with the size of the
+formula; `--mode=split` always uses all threads.
+
+## Short proofs and unimodular facet normals (2026-12-26)
+
+If a lattice polytope `P` has a unimodular triangulation, every lattice point of
+`k P` is a sum of `k` lattice points of `P`, for all `k`. One point without such
+a sum therefore proves that there is none, also with `--regular`, `--flag` and
+`--all`. Searches without `--mode` look for such a point first, within a bound
+on the work (2^20 evaluations of a facet at a point, 2^24 before steps that
+need more), and check it again before it is used.
+
+If all facet normals are unimodular, the hyperplanes parallel to the facets cut
+`P` into cells with unimodular triangulations. A search for the first
+unimodular or regular unimodular triangulation builds it from heights if the
+random heights failed. It then passes the exact certificate of every directly
+built triangulation.
+
+EPYC 7302, one thread, 6 GB, limit 60 s; "before" is the build without both.
+
+| Inputs | Options | Runs | Answered, new | Answered, before | Time, new | Time, before |
+| --- | --- | --- | --- | --- | --- | --- |
+| 226 polytopes, most without a unimodular triangulation | none | 226 | 226 | 181 | 10.0 s | 3340 s |
+| the same | `--regular` | 226 | 225 | 173 | 69.7 s | 3834 s |
+| the same | `--regular --flag` | 226 | 226 | 185 | 3.9 s | 2590 s |
+| 348 with unimodular facet normals, dimension 6 to 10 | none | 348 | 281 | 248 | 5250 s | 6660 s |
+| 48 held-out polytopes, three copies each | none | 144 | 144 | 144 | 1.2 s | 30.0 s |
+| the same | `--regular` | 144 | 144 | 144 | 3.8 s | 60.5 s |
+
+The first inputs are Reeve simplices, also dilated and in boxes, and random
+simplices and polytopes of dimension 3 to 7; those of the fourth row are random
+cographic, graphic, order and transportation polytopes. In all runs of the first
+row without a unimodular triangulation (209 of 226) such a point was found, in
+0.6 s or less; nearly always it is one of `2 P`. A polytope can have none of
+these points and still no unimodular triangulation, and then the search goes on
+as before. Hard simplices and matroid polytopes with a triangulation do not gain
+either.
+
+In the fourth row 34 polytopes gained an answer, 20 of them in less than a second
+(for 19 of these the search ran out of memory before), and one lost it. In
+dimension 9 to 12 all direct constructions now also use the fast test for
+points below a simplex that was limited to dimension 8.
+
+Losses: the facet normals can take longer than what the search did before. Of the
+247 polytopes of the fourth row that both builds solve, 28 are faster and 14
+slower, by a factor of at most 2.5. One of dimension 10 takes 70 s instead of
+35 s and so misses the limit.

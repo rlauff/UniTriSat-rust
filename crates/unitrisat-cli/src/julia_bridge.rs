@@ -1,7 +1,10 @@
 //! Strict version-one file protocol used by the Julia compatibility package.
 //! Mathematical work is delegated to [`job::run_detailed`].
 
-use crate::job::{self, IntersectionBackend, Mode, Settings};
+use crate::{
+    job::{self, Mode, Settings},
+    message,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::File,
@@ -16,23 +19,58 @@ use unitrisat::{Goal, Matrix, Retain, Simplices, input};
 #[derive(Debug, thiserror::Error)]
 pub enum BridgeError {
     /// File access failed.
-    #[error("bridge I/O: {0}")]
+    #[error("I/O failed: {}", message::io_text(.0))]
     Io(#[from] std::io::Error),
+    /// The request or response file could not be used.
+    #[error(
+        "cannot {action} {}: {}",
+        message::shown(path),
+        message::io_text(source)
+    )]
+    File {
+        /// What was tried, for example `read the request`.
+        action: &'static str,
+        /// The file.
+        path: PathBuf,
+        /// The I/O error.
+        source: std::io::Error,
+    },
     /// JSON was malformed or did not match the strict protocol.
-    #[error("bridge JSON: {0}")]
+    #[error("the request is not valid\n{0}")]
     Json(#[from] serde_json::Error),
     /// A value was invalid.
-    #[error("bridge request: {0}")]
+    #[error("invalid request: {0}")]
     Invalid(String),
     /// A polytope file could not be read.
     #[error(transparent)]
     Input(#[from] input::InputError),
+    /// The polytope file of the request is malformed or unreadable.
+    #[error("{}", polytope_file(path, source))]
+    PolytopeFile {
+        /// The file.
+        path: PathBuf,
+        /// What is wrong, and where.
+        source: input::InputError,
+    },
+    /// The computation of one polytope of the batch failed.
+    #[error("polytope {index} failed: {source}")]
+    Polytope {
+        /// The one-based position in the batch.
+        index: u64,
+        /// The failure.
+        source: job::JobError,
+    },
     /// A polytope computation failed.
     #[error(transparent)]
     Job(#[from] job::JobError),
     /// The requested worker pool could not start.
-    #[error("bridge workers: {0}")]
+    #[error("cannot start the worker threads: {0}")]
     Workers(#[from] rayon::ThreadPoolBuildError),
+}
+
+/// The CLI's message, without its reference to the CLI's help.
+fn polytope_file(path: &Path, error: &input::InputError) -> String {
+    message::input_text(path, error).replace(" (see --help)", "")
 }
 
 #[derive(Deserialize)]
@@ -53,13 +91,6 @@ enum Input {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Device {
-    Cpu,
-    Gpu,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
 enum Retention {
     None,
     First,
@@ -69,6 +100,7 @@ enum Retention {
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Solver {
+    Auto,
     Picosat,
     Cadical,
     Kissat,
@@ -77,15 +109,19 @@ enum Solver {
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum SearchMode {
-    Serial,
+    Auto,
     Split,
-    Incremental,
+    // Older adapters ask for modes that the compact formula replaced.
+    #[serde(alias = "serial", alias = "incremental")]
+    Compact,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RequestSettings {
-    backend: Device,
+    /// Older adapters say where to compute intersections, which are gone.
+    #[serde(default, rename = "backend")]
+    _backend: serde::de::IgnoredAny,
     unimodular: bool,
     regular: bool,
     flag: bool,
@@ -97,10 +133,12 @@ struct RequestSettings {
     keep: Retention,
     solver: Solver,
     mode: SearchMode,
-    // `deserialize_with` requires these fields to be present, even for null.
+    // `deserialize_with` requires this field to be present, even for null.
     #[serde(deserialize_with = "required_option")]
     max_solutions: Option<String>,
-    #[serde(deserialize_with = "required_option")]
+    /// Older adapters send the cap on the regularity tests, which is gone;
+    /// null unless the user set it.
+    #[serde(default)]
     max_regularity_tests: Option<String>,
 }
 
@@ -145,23 +183,25 @@ impl RequestSettings {
             // alongside its per-triangulation flag check.
             return Err(invalid("flag_SAT=true requires flag_triangulation=true"));
         }
+        if self.max_regularity_tests.is_some() {
+            return Err(invalid(
+                "the cap on regularity tests (UNITRISAT_MAX_REGULARITY_TESTS) was removed",
+            ));
+        }
         Ok((
             Settings::default()
-                .with_intersection_backend(match self.backend {
-                    Device::Cpu => IntersectionBackend::Cpu,
-                    Device::Gpu => IntersectionBackend::Gpu,
-                })
                 .with_simplices(if self.unimodular {
                     Simplices::Unimodular
                 } else {
                     Simplices::Nondegenerate
                 })
                 .with_mode(match self.mode {
-                    SearchMode::Serial => Mode::Serial,
+                    SearchMode::Auto => Mode::Auto,
                     SearchMode::Split => Mode::Split,
-                    SearchMode::Incremental => Mode::Incremental,
+                    SearchMode::Compact => Mode::Compact,
                 })
                 .with_solver(match self.solver {
+                    Solver::Auto => unitrisat::Solver::Auto,
                     Solver::Picosat => unitrisat::Solver::PicoSat,
                     Solver::Cadical => unitrisat::Solver::Cadical,
                     Solver::Kissat => unitrisat::Solver::Kissat,
@@ -174,8 +214,7 @@ impl RequestSettings {
                 .with_regular(self.regular)
                 .with_flag(self.flag)
                 .with_flag_sat(self.flag_sat)
-                .with_max_solutions(cap(self.max_solutions.as_deref())?)
-                .with_max_regularity_tests(cap(self.max_regularity_tests.as_deref())?),
+                .with_max_solutions(cap(self.max_solutions.as_deref())?),
             match self.keep {
                 Retention::None => Retain::None,
                 Retention::First => Retain::First,
@@ -207,12 +246,13 @@ impl Input {
                 if !path.is_absolute() {
                     return Err(invalid("input file path must be absolute"));
                 }
-                input::open_points(&path)?
-                    .map(|record| {
-                        record
-                            .map(|record| record.vertices)
-                            .map_err(BridgeError::from)
-                    })
+                let failed = |source| BridgeError::PolytopeFile {
+                    path: path.clone(),
+                    source,
+                };
+                input::open_points(&path)
+                    .map_err(failed)?
+                    .map(|record| record.map(|record| record.vertices).map_err(failed))
                     .collect()
             }
         }
@@ -345,9 +385,13 @@ fn execute(request: Request) -> Result<Response, BridgeError> {
         .num_threads(request.threads)
         .build()?;
     let results = pool.install(|| {
-        matrices
-            .iter()
-            .map(|vertices| result(job::run_detailed(1, vertices, &settings, keep)?))
+        (1_u64..)
+            .zip(&matrices)
+            .map(|(index, vertices)| {
+                let detailed = job::run_detailed(1, vertices, &settings, keep)
+                    .map_err(|source| BridgeError::Polytope { index, source })?;
+                result(detailed)
+            })
             .collect::<Result<Vec<_>, BridgeError>>()
     })?;
     Ok(Response {
@@ -361,14 +405,26 @@ fn execute(request: Request) -> Result<Response, BridgeError> {
 /// succeeds. The response path must not exist, preventing stale-success reuse.
 /// Failure always propagates to a nonzero process exit in the bridge executable.
 pub fn execute_file(request_path: &Path, response_path: &Path) -> Result<(), BridgeError> {
-    let request: Request = serde_json::from_reader(BufReader::new(File::open(request_path)?))?;
+    let failed = |action, path: &Path| {
+        let path = path.to_owned();
+        move |source| BridgeError::File {
+            action,
+            path,
+            source,
+        }
+    };
+    let request =
+        File::open(request_path).map_err(failed("read the request file", request_path))?;
+    let request: Request = serde_json::from_reader(BufReader::new(request))?;
     let response = execute(request)?;
     let bytes = serde_json::to_vec(&response)?;
-    let mut output = File::create_new(response_path)?;
-    output.write_all(&bytes)?;
-    output.write_all(b"\n")?;
-    output.flush()?;
-    Ok(())
+    let write = || {
+        let mut output = File::create_new(response_path)?;
+        output.write_all(&bytes)?;
+        output.write_all(b"\n")?;
+        output.flush()
+    };
+    write().map_err(failed("write the response file", response_path))
 }
 
 #[cfg(test)]
@@ -423,7 +479,6 @@ mod tests {
             json!({"kind":"file","path":"/missing-kissat-input"}),
         ] {
             for (key, option) in [
-                ("mode", json!("incremental")),
                 ("find_all", json!(true)),
                 ("regular", json!(true)),
                 ("flag", json!(true)),
@@ -445,7 +500,7 @@ mod tests {
     #[test]
     #[cfg(not(windows))]
     fn kissat_bridge_retains_first_unfiltered_triangulation() {
-        for mode in ["serial", "split"] {
+        for mode in ["auto", "serial", "split", "compact", "incremental"] {
             let mut value = request();
             value["settings"]["solver"] = json!("kissat");
             value["settings"]["find_all"] = json!(false);

@@ -1,6 +1,7 @@
 //! Optional, bounded progress transport. Native solver flags make observer
 //! failures interruptible; callbacks themselves always run on the job caller.
 use super::{Classify, EnumerateError, Enumeration, Progress};
+use send_wrapper::SendWrapper;
 use std::{
     cell::RefCell,
     panic::{self, AssertUnwindSafe},
@@ -8,7 +9,7 @@ use std::{
         Arc, Condvar, Mutex, PoisonError,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use unitrisat_core::enumerate::Classification;
@@ -34,6 +35,13 @@ fn execution_pool(width: usize) -> Result<Arc<rayon::ThreadPool>, rayon::ThreadP
         *cached = Some((width, Arc::clone(&pool)));
         Ok(pool)
     })
+}
+
+/// Whether a pool could not start because the platform has no threads.
+fn no_threads(error: &rayon::ThreadPoolBuildError) -> bool {
+    std::error::Error::source(error)
+        .and_then(|source| source.downcast_ref::<std::io::Error>())
+        .is_some_and(|error| error.kind() == std::io::ErrorKind::Unsupported)
 }
 
 #[derive(Default)]
@@ -113,8 +121,12 @@ impl Cancellation {
     }
 }
 
+/// Reports the counts from inside a search that runs on the caller.
+type Tick<'a> = &'a (dyn Fn(u64, u64) + Sync);
+
 pub(crate) struct Tracked<'a, C> {
     inner: &'a C,
+    tick: Option<Tick<'a>>,
     seen: AtomicU64,
     targets: AtomicU64,
     cancellation: Cancellation,
@@ -139,6 +151,12 @@ impl<C: Classify> Classify for Tracked<'_, C> {
         if target.target {
             self.targets.fetch_add(1, Ordering::Release);
         }
+        if let Some(tick) = self.tick {
+            tick(
+                self.seen.load(Ordering::Relaxed),
+                self.targets.load(Ordering::Relaxed),
+            );
+        }
         Ok(target)
     }
 
@@ -155,47 +173,97 @@ impl<C: Classify> Classify for Tracked<'_, C> {
     }
 }
 
+/// Whether the search has ended.
 #[derive(Default)]
 struct Transport {
-    state: Mutex<State>,
+    done: Mutex<bool>,
     changed: Condvar,
-}
-
-#[derive(Default)]
-struct State {
-    incremental: Option<Progress>,
-    done: bool,
 }
 
 struct Finish<'a>(&'a Transport);
 impl Drop for Finish<'_> {
     fn drop(&mut self) {
-        self.0
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .done = true;
+        *self.0.done.lock().unwrap_or_else(PoisonError::into_inner) = true;
         self.0.changed.notify_one();
     }
+}
+
+impl Tests<'_> {
+    /// The counts so far, with `targets` read before the test counts.
+    fn progress(self, triangulations: impl FnOnce() -> u64, targets: u64) -> Progress {
+        let counts = |tally: Option<&Tally>| {
+            tally.map_or((0, 0), |t| {
+                (t.yes.load(Ordering::Acquire), t.no.load(Ordering::Acquire))
+            })
+        };
+        let quadratic = if self.regular.is_some() && self.flag.is_some() {
+            targets
+        } else {
+            0
+        };
+        let (regular, non_regular) = counts(self.regular);
+        let (flag, non_flag) = counts(self.flag);
+        Progress::Classification {
+            triangulations: triangulations(),
+            regular,
+            non_regular,
+            flag,
+            non_flag,
+            quadratic,
+        }
+    }
+}
+
+/// [`observe`] without threads (WebAssembly): the search runs on the caller
+/// and reports between two triangulations. A panic of the observer unwinds
+/// through the search.
+fn observe_inline<C: Classify>(
+    classify: &C,
+    tests: Tests<'_>,
+    observer: &mut impl FnMut(Progress),
+    search: impl FnOnce(&Tracked<'_, C>) -> Result<Enumeration, EnumerateError<C::Error>>,
+) -> Result<Enumeration, EnumerateError<C::Error>> {
+    // `Classify` must be `Sync`, but nothing here leaves this thread.
+    let shared = SendWrapper::new(RefCell::new((observer, Instant::now())));
+    let tick = |seen, targets| {
+        let (observer, last) = &mut *shared.borrow_mut();
+        if last.elapsed() >= INTERVAL {
+            observer(tests.progress(|| seen, targets));
+            *last = Instant::now();
+        }
+    };
+    let tracked = Tracked {
+        inner: classify,
+        tick: Some(&tick),
+        seen: AtomicU64::new(0),
+        targets: AtomicU64::new(0),
+        cancellation: Cancellation::default(),
+    };
+    let result = search(&tracked);
+    let targets = tracked.targets.load(Ordering::Acquire);
+    (shared.borrow_mut().0)(tests.progress(|| tracked.seen.load(Ordering::Relaxed), targets));
+    result
 }
 
 pub(crate) fn observe<C: Classify>(
     classify: &C,
     tests: Tests<'_>,
     observer: &mut impl FnMut(Progress),
-    search: impl FnOnce(
-        &Tracked<'_, C>,
-        &mut dyn FnMut(Progress),
-    ) -> Result<Enumeration, EnumerateError<C::Error>>
-    + Send,
+    search: impl FnOnce(&Tracked<'_, C>) -> Result<Enumeration, EnumerateError<C::Error>> + Send,
 ) -> Result<Enumeration, EnumerateError<C::Error>> {
     // Preserve the caller's parallelism, but run native classification on
     // persistent execution threads even when the caller is outside Rayon.
     // The scoped transport worker must never own cddlib's per-thread scratch.
-    let pool =
-        execution_pool(rayon::current_num_threads()).map_err(|_| EnumerateError::Internal)?;
+    let pool = match execution_pool(rayon::current_num_threads()) {
+        Ok(pool) => pool,
+        Err(error) if no_threads(&error) => {
+            return observe_inline(classify, tests, observer, search);
+        }
+        Err(_) => return Err(EnumerateError::Internal),
+    };
     let tracked = Tracked {
         inner: classify,
+        tick: None,
         seen: AtomicU64::new(0),
         targets: AtomicU64::new(0),
         cancellation: Cancellation::default(),
@@ -204,68 +272,34 @@ pub(crate) fn observe<C: Classify>(
     std::thread::scope(|scope| {
         let worker = scope.spawn(|| {
             let _finish = Finish(&transport);
-            let run = || {
-                search(&tracked, &mut |event| {
-                    tracked.cancellation.check();
-                    transport
-                        .state
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .incremental = Some(event);
-                })
-            };
-            pool.install(run)
+            pool.install(|| search(&tracked))
         });
         let mut observer_panic = None;
         loop {
-            let mut state = transport
-                .state
+            let mut ended = transport
+                .done
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            if !state.done {
-                state = transport
+            if !*ended {
+                ended = transport
                     .changed
-                    .wait_timeout(state, INTERVAL)
+                    .wait_timeout(ended, INTERVAL)
                     .unwrap_or_else(PoisonError::into_inner)
                     .0;
             }
-            let done = state.done;
-            let incremental = state.incremental.take();
-            drop(state);
+            let done = *ended;
+            drop(ended);
             if observer_panic.is_none() {
                 let result = panic::catch_unwind(AssertUnwindSafe(|| {
-                    if let Some(event) = incremental {
-                        observer(event);
-                    }
                     // Read the most restrictive completed count first. Its
                     // release/acquire ordering publishes the inner test counts,
                     // so every snapshot preserves quadratic <= regular, flag.
-                    let quadratic = if tests.regular.is_some() && tests.flag.is_some() {
-                        tracked.targets.load(Ordering::Acquire)
-                    } else {
-                        0
-                    };
-                    let counts = |tally: Option<&Tally>| {
-                        tally.map_or((0, 0), |t| {
-                            (t.yes.load(Ordering::Acquire), t.no.load(Ordering::Acquire))
-                        })
-                    };
-                    let (regular, non_regular) = counts(tests.regular);
-                    let (flag, non_flag) = counts(tests.flag);
-                    observer(Progress::Classification {
-                        triangulations: tracked.seen.load(Ordering::Relaxed),
-                        regular,
-                        non_regular,
-                        flag,
-                        non_flag,
-                        quadratic,
-                    });
+                    let targets = tracked.targets.load(Ordering::Acquire);
+                    observer(tests.progress(|| tracked.seen.load(Ordering::Relaxed), targets));
                 }));
                 observer_panic = result.err();
             }
             if observer_panic.is_some() {
-                // Incremental solvers reset their pause flag when resuming.
-                // Keep interrupting until their callback sees cancellation.
                 tracked.cancellation.interrupt();
             }
             if done {
@@ -328,7 +362,7 @@ mod tests {
         let caller = std::thread::current().id();
         let vertices = families::hypercube(3).unwrap();
         let geometry = Geometry::new(&vertices, Simplices::Unimodular).unwrap();
-        for mode in [Mode::Serial, Mode::Split, Mode::Incremental] {
+        for mode in [Mode::Split, Mode::Compact] {
             let formula = Formula::new(&geometry, &Settings::default().with_mode(mode)).unwrap();
             for backend in [Backend::PicoSat, Backend::Cadical] {
                 for _ in 0..3 {
@@ -352,7 +386,6 @@ mod tests {
                     };
                     let result = formula
                         .search::<true, _>(
-                            &geometry,
                             &options,
                             &classify,
                             Tests {
@@ -392,6 +425,46 @@ mod tests {
             .build()
             .unwrap();
         caller_pool.install(repeated_native_jobs_reuse_pool);
+    }
+
+    #[test]
+    fn inline_observation_reports_every_triangulation_and_the_final_counts() {
+        struct Slow;
+        impl Classify for Slow {
+            type Error = std::convert::Infallible;
+            fn is_target(&self, _: &[u32]) -> Result<bool, Self::Error> {
+                std::thread::sleep(INTERVAL);
+                Ok(true)
+            }
+        }
+        let classify = Counted::<_, true>::new(Slow);
+        let mut seen = Vec::new();
+        let tests = Tests {
+            regular: Some(&classify.tally),
+            flag: None,
+        };
+        let result = observe_inline(
+            &classify,
+            tests,
+            &mut |event| {
+                if let Progress::Classification {
+                    triangulations,
+                    regular,
+                    ..
+                } = event
+                {
+                    seen.push((triangulations, regular));
+                }
+            },
+            |tracked| {
+                for _ in 0..2 {
+                    tracked.classify(&[]).unwrap();
+                }
+                Err(EnumerateError::Internal)
+            },
+        );
+        assert!(matches!(result, Err(EnumerateError::Internal)));
+        assert_eq!(seen, [(1, 1), (2, 2), (2, 2)]);
     }
 
     #[test]

@@ -20,6 +20,10 @@
 #include <math.h>
 #include <string.h>
 
+/* Defined in shim/ucdd.c: whether the caller wants the current LP to end.
+   Once true it stays true until the LP has ended. */
+int ucdd_interrupted(void);
+
 #if defined ddf_GMPRATIONAL
 #include "cdd_f.h"
 #endif
@@ -1035,6 +1039,7 @@ void ddf_FindLPBasis(ddf_rowrange m_size,ddf_colrange d_size,
 
   stop=ddf_FALSE;
   do {   /* Find a LP basis */
+    if (ucdd_interrupted()) {*found=ddf_FALSE; break;}
     ddf_SelectPivot2(m_size,d_size,A,T,ddf_MinIndex,OV,equalityset,
       m_size,RowSelected,ColSelected,&r,&s,&chosen);
     if (chosen) {
@@ -1116,6 +1121,7 @@ void ddf_FindLPBasis2(ddf_rowrange m_size,ddf_colrange d_size,
 
   stop=ddf_FALSE;
   do {   /* Find a LP basis */
+    if (ucdd_interrupted()) {*found=ddf_FALSE; break;}
     ddf_SelectPivot2(m_size,d_size,A,T,ddf_MinIndex,OV,equalityset, m_size,RowSelected,ColSelected,&r,&s,&chosen);
     if (chosen) {
       set_addelem(RowSelected,r);
@@ -1290,6 +1296,7 @@ void ddf_FindDualFeasibleBasis(ddf_rowrange m_size,ddf_colrange d_size,
 
     phase1=ddf_TRUE; stop=ddf_FALSE;
     do {   /* Dual Simplex Phase I */
+      if (ucdd_interrupted()) {*err=ddf_LPCycling; goto _L99;}
       chosen=ddf_FALSE; LPSphase1=ddf_LPSundecided;
       if (pivots_p1>maxpivots) {
         *err=ddf_LPCycling;
@@ -1487,6 +1494,7 @@ When LP is dual-inconsistent then lp->se returns the evidence column.
   /* Dual Simplex Method */
   stop=ddf_FALSE;
   do {
+    if (ucdd_interrupted()) {lp->LPS=ddf_LPSundecided; break;}
     chosen=ddf_FALSE; lp->LPS=ddf_LPSundecided; phase1=ddf_FALSE;
     if (pivots_ds<maxpivots) {
       ddf_SelectDualSimplexPivot(lp->m,lp->d,phase1,lp->A,lp->B,OrderVector,nbindex_ref,lp->nbindex,bflag,
@@ -1637,6 +1645,7 @@ When LP is dual-inconsistent then lp->se returns the evidence column.
 
   stop=ddf_FALSE;
   do {   /* Criss-Cross Method */
+    if (ucdd_interrupted()) {lp->LPS=ddf_LPSundecided; break;}
 #if !defined ddf_GMPRATIONAL
     if (pivots1>maxpivots) {
       *err=ddf_LPCycling;

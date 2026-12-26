@@ -51,14 +51,14 @@ function _triangulate(input;
     regular::Bool=false, flag_triangulation::Bool=false, flag_SAT::Bool=false,
     find_all::Bool=false, log_file::String="", terminal_output::String="final",
     validate::Bool=false, plot::Bool=false, use_normaliz::Bool=false,
-    return_triangulations::String="first", solver::String="picosat",
+    return_triangulations::String="first", solver::String="auto",
     incremental_solving::Bool=false, check_full_dimensionality::Bool=false,
-    parallel_split_solving::Bool=true)
+    parallel_split_solving::Union{Nothing,Bool}=nothing)
 
     intersection_backend in ("cpu", "gpu") || throw(ArgumentError("intersection_backend must be cpu or gpu"))
-    solver in ("picosat", "cadical", "kissat") || throw(ArgumentError("solver must be picosat, cadical, or kissat"))
+    solver in ("auto", "picosat", "cadical", "kissat") || throw(ArgumentError("solver must be auto, picosat, cadical, or kissat"))
     if solver == "kissat"
-        option = incremental_solving ? "incremental_solving" : regular ? "regular" :
+        option = regular ? "regular" :
                  flag_triangulation ? "flag_triangulation" : find_all ? "find_all" : nothing
         isnothing(option) || throw(ArgumentError("Kissat is incompatible with $option: it cannot add clauses after solving; use PicoSAT or CaDiCaL"))
         Sys.iswindows() && throw(ArgumentError("Kissat is unavailable on Windows; use PicoSAT or CaDiCaL"))
@@ -74,16 +74,22 @@ function _triangulate(input;
         @warn "Unknown return_triangulations; falling back to first" return_triangulations
         return_triangulations = "first"
     end
-    if incremental_solving && solver != "cadical"
-        @warn "Incremental solving switches the Julia interface to CaDiCaL"
-        solver = "cadical"
+    if intersection_backend == "gpu"
+        @warn "intersection_backend=\"gpu\" has no effect: the GPU backend was removed, and the search no longer computes intersections"
     end
-    mode = incremental_solving ? "incremental" : parallel_split_solving ? "split" : "serial"
+    if incremental_solving
+        @warn "incremental_solving has no effect: this mode was removed, and the default search replaces it"
+    end
+    if !isnothing(_environment_limit("UNITRISAT_MAX_REGULARITY_TESTS"))
+        @warn "UNITRISAT_MAX_REGULARITY_TESTS has no effect: the cap was removed, and every regularity test that is needed runs"
+    end
+    # The default lets the Rust library choose. One solver or one per thread on
+    # the complete formula can be asked for.
+    mode = isnothing(parallel_split_solving) ? "auto" : parallel_split_solving ? "split" : "compact"
     settings = (
-        backend=intersection_backend, unimodular=unimodular, regular=regular,
+        unimodular=unimodular, regular=regular,
         flag=flag_triangulation, find_all=find_all, keep=return_triangulations, solver=solver, mode=mode,
-        max_solutions=_environment_limit("UNITRISAT_MAX_SOLUTIONS"),
-        max_regularity_tests=_environment_limit("UNITRISAT_MAX_REGULARITY_TESTS"))
+        max_solutions=_environment_limit("UNITRISAT_MAX_SOLUTIONS"))
     # The optional protocol field is sent only when set, so requests without
     # flag_SAT stay valid for bridge executables that predate it.
     flag_SAT && (settings = merge(settings, (flag_sat=true,)))

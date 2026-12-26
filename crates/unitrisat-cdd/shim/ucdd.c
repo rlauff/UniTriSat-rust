@@ -77,9 +77,27 @@ dd_MatrixPtr ucdd_inequalities(dd_MatrixPtr generators, int *err)
   return result;
 }
 
+/* The caller's wish to end the LP that runs on this thread, and whether it was
+ * ever expressed. */
+static _Thread_local int (*ucdd_poll)(void);
+static _Thread_local int ucdd_stopped;
+
+/* Called by cddlp.c and cddlp_f.c before each pivot
+ * (vendor/patches/0002-interruptible-lp.patch). */
+int ucdd_interrupted(void)
+{
+  if (!ucdd_stopped && ucdd_poll != NULL && ucdd_poll()) {
+    ucdd_stopped = 1;
+  }
+  return ucdd_stopped;
+}
+
 /* Solves the LP of an inequality matrix with its objective. Returns NULL and
- * sets *err on failure. */
-dd_LPPtr ucdd_lp_solve(dd_MatrixPtr m, int *err)
+ * sets *err on failure. If poll is not NULL, it is called before each pivot;
+ * once it returns nonzero the LP ends, its state is discarded, and *err is
+ * UCDD_INTERRUPTED (cddlib's own codes are not negative). */
+#define UCDD_INTERRUPTED (-1)
+dd_LPPtr ucdd_lp_solve(dd_MatrixPtr m, int (*poll)(void), int *err)
 {
   dd_ErrorType e = dd_NoError;
   dd_LPPtr lp = dd_Matrix2LP(m, &e);
@@ -90,7 +108,17 @@ dd_LPPtr ucdd_lp_solve(dd_MatrixPtr m, int *err)
     *err = (int)e;
     return NULL;
   }
+  ucdd_poll = poll;
+  ucdd_stopped = 0;
   dd_LPSolve(lp, dd_DualSimplex, &e);
+  ucdd_poll = NULL;
+  if (ucdd_stopped) {
+    /* The status is meaningless. */
+    ucdd_stopped = 0;
+    dd_FreeLPData(lp);
+    *err = UCDD_INTERRUPTED;
+    return NULL;
+  }
   *err = (int)e;
   if (e != dd_NoError) {
     dd_FreeLPData(lp);

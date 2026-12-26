@@ -32,6 +32,7 @@ pub mod display;
 mod eta;
 pub mod job;
 pub mod julia_bridge;
+pub mod message;
 mod parallel;
 mod triangulations;
 

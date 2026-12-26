@@ -14,7 +14,6 @@ use unitrisat_core::{families, flag::Flag, quadratic::Quadratic};
 enum Status {
     Ok,
     Capped,
-    RegLimit,
 }
 
 /// The counts of a search as a result row (0 for unclassified counts).
@@ -35,7 +34,6 @@ impl Row {
         Self {
             index,
             status: match report.outcome {
-                Outcome::Complete | Outcome::Found if counts.regularity_limited => Status::RegLimit,
                 Outcome::Complete | Outcome::Found => Status::Ok,
                 _ => Status::Capped,
             },
@@ -181,19 +179,14 @@ fn panicked_any<T>(result: &Result<T, Error>) -> bool {
 
 fn settings() -> Settings {
     Settings {
-        intersection_backend: IntersectionBackend::Cpu,
         simplices: Simplices::Unimodular,
-        mode: Mode::Serial,
+        mode: Mode::Compact,
         solver: Solver::PicoSat,
         goal: Goal::All,
         regular: false,
-        regular_learn: false,
         flag: false,
         flag_sat: false,
-        flag_carrier: false,
-        break_symmetries: false,
         max_solutions: None,
-        max_regularity_tests: None,
         timeout: None,
     }
 }
@@ -295,7 +288,7 @@ fn julia_cases() -> Vec<Case> {
 #[test]
 fn families_match_julia_in_every_mode() {
     for (name, vertices, restriction, (regular, flag), julia) in julia_cases() {
-        for mode in [Mode::Serial, Mode::Split, Mode::Incremental] {
+        for mode in [Mode::Split, Mode::Compact] {
             for backend in [Solver::PicoSat, Solver::Cadical] {
                 let settings = Settings {
                     simplices: restriction,
@@ -357,7 +350,7 @@ fn caps_and_timeouts_are_capped() {
     let cube = families::hypercube(3).unwrap();
     // Julia (serial, UNITRISAT_MAX_SOLUTIONS = 5): 5 triangulations, and
     // chunk_run.jl writes "capped".
-    for mode in [Mode::Serial, Mode::Split, Mode::Incremental] {
+    for mode in [Mode::Split, Mode::Compact] {
         let capped = Settings {
             mode,
             max_solutions: NonZeroU64::new(5),
@@ -387,7 +380,7 @@ fn a_polytope_without_simplices_has_no_triangulation() {
     // The Reeve tetrahedron with height 2: four lattice points, normalized
     // volume 2, no unimodular simplex.
     let reeve = Matrix::new(3, vec![0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 2]).unwrap();
-    for mode in [Mode::Serial, Mode::Split, Mode::Incremental] {
+    for mode in [Mode::Split, Mode::Compact] {
         let settings = Settings {
             mode,
             regular: true,
@@ -440,42 +433,9 @@ fn panic_messages_are_kept() {
 }
 
 #[test]
-fn gpu_selection_matches_cpu_in_serial_split_and_incremental_modes() {
-    let vertices = unitrisat_core::families::hypercube(3).unwrap();
-    for mode in [Mode::Serial, Mode::Split, Mode::Incremental] {
-        for backend in [Solver::PicoSat, Solver::Cadical] {
-            let settings = Settings {
-                mode,
-                solver: backend,
-                goal: Goal::All,
-                regular: true,
-                flag: false,
-                ..settings()
-            };
-            let cpu = run(1, &vertices, &settings).unwrap();
-            let gpu = run(
-                1,
-                &vertices,
-                &Settings {
-                    intersection_backend: IntersectionBackend::Gpu,
-                    ..settings
-                },
-            )
-            .unwrap();
-            assert_eq!(gpu.status, cpu.status, "{mode:?} {backend:?}");
-            assert_eq!(
-                (gpu.triangulations, gpu.regular, gpu.flag, gpu.quadratic),
-                (cpu.triangulations, cpu.regular, cpu.flag, cpu.quadratic),
-                "{mode:?} {backend:?}"
-            );
-        }
-    }
-}
-
-#[test]
 fn detailed_retention_preserves_count_pipeline_in_every_mode() {
     let square = families::hypercube(2).unwrap();
-    for mode in [Mode::Serial, Mode::Split, Mode::Incremental] {
+    for mode in [Mode::Split, Mode::Compact] {
         for backend in [Solver::PicoSat, Solver::Cadical] {
             for (regular, flag) in [(false, false), (true, false), (false, true), (true, true)] {
                 let options = Settings {
@@ -541,109 +501,10 @@ fn detailed_retains_only_target_triangulations_on_cube_three() {
     }
 }
 
-#[cfg(feature = "cuda")]
-#[test]
-#[ignore = "requires CUDA and NVRTC; GPU availability is asserted before detailed incremental parity"]
-fn detailed_gpu_incremental_matches_retained_cpu_targets() {
-    let vertices = families::hypercube(3).unwrap();
-    for backend in [Solver::PicoSat, Solver::Cadical] {
-        let options = Settings {
-            mode: Mode::Incremental,
-            solver: backend,
-            regular: true,
-            flag: true,
-            ..settings()
-        };
-        let cpu = run_detailed(1, &vertices, &options, Keep::All).unwrap();
-        let hardware = unitrisat_gpu::search(cpu.points.values(), 3, &cpu.simplices).unwrap();
-        assert!(matches!(hardware.backend, unitrisat_gpu::Backend::Cuda(_)));
-        let gpu = run_detailed(
-            1,
-            &vertices,
-            &Settings {
-                intersection_backend: IntersectionBackend::Gpu,
-                ..options
-            },
-            Keep::All,
-        )
-        .unwrap();
-        for row in [&cpu.row, &gpu.row] {
-            assert_eq!(
-                (row.status, row.triangulations, row.flag, row.quadratic),
-                (Status::Ok, 72, 64, 64)
-            );
-            assert!((64..=72).contains(&row.regular));
-        }
-        assert_eq!(gpu.points, cpu.points);
-        assert_eq!(gpu.simplices, cpu.simplices);
-        assert_eq!(gpu.triangulations, cpu.triangulations);
-        let mut last = None;
-        let mut counters = Vec::new();
-        let observed = run_with_progress(
-            1,
-            &vertices,
-            &Settings {
-                intersection_backend: IntersectionBackend::Gpu,
-                ..options
-            },
-            &mut |event| match event {
-                Progress::Classification { .. } => last = Some(event),
-                Progress::Incremental {
-                    clauses_added,
-                    interruptions,
-                } => counters.push((clauses_added, interruptions)),
-                _ => {}
-            },
-        )
-        .unwrap();
-        assert_eq!(
-            (
-                observed.status,
-                observed.triangulations,
-                observed.flag,
-                observed.quadratic
-            ),
-            (Status::Ok, 72, 64, 64)
-        );
-        assert!((64..=72).contains(&observed.regular));
-        let Some(Progress::Classification {
-            triangulations,
-            regular,
-            non_regular,
-            flag,
-            non_flag,
-            quadratic,
-        }) = last
-        else {
-            panic!("missing GPU classification counts");
-        };
-        assert_eq!(
-            (
-                triangulations,
-                regular,
-                non_regular,
-                flag,
-                non_flag,
-                quadratic
-            ),
-            (72, observed.regular, 0, 64, 8, 64)
-        );
-        assert_eq!(counters.first(), Some(&(0, 0)));
-        // The reduced solver may finish before CUDA produces its first batch;
-        // zero inserted clauses is then a valid final snapshot.
-        assert!(counters.len() >= 2);
-        assert!(
-            counters
-                .windows(2)
-                .all(|pair| pair[0].0 <= pair[1].0 && pair[0].1 <= pair[1].1)
-        );
-    }
-}
-
 #[test]
 fn progress_preserves_results_and_reports_stage_order() {
     let square = families::hypercube(2).unwrap();
-    for mode in [Mode::Serial, Mode::Split, Mode::Incremental] {
+    for mode in [Mode::Split, Mode::Compact] {
         for backend in [Solver::PicoSat, Solver::Cadical] {
             for (regular, flag) in [(false, false), (true, false), (false, true), (true, true)] {
                 let options = Settings {
@@ -661,32 +522,7 @@ fn progress_preserves_results_and_reports_stage_order() {
                 .unwrap();
                 assert_eq!(observed.index, ordinary.index);
                 assert_eq!(counts_of(&observed), counts_of(&ordinary));
-                let counters: Vec<_> = events
-                    .iter()
-                    .filter_map(|event| match event {
-                        Progress::Incremental {
-                            clauses_added,
-                            interruptions,
-                        } => Some((*clauses_added, *interruptions)),
-                        _ => None,
-                    })
-                    .collect();
-                if mode == Mode::Incremental {
-                    assert_eq!(counters.first(), Some(&(0, 0)));
-                    assert!(
-                        counters
-                            .windows(2)
-                            .all(|pair| pair[0].0 <= pair[1].0 && pair[0].1 <= pair[1].1)
-                    );
-                } else {
-                    assert!(counters.is_empty());
-                }
-                events.retain(|event| {
-                    !matches!(
-                        event,
-                        Progress::Incremental { .. } | Progress::Classification { .. }
-                    )
-                });
+                events.retain(|event| !matches!(event, Progress::Classification { .. }));
                 let [
                     Progress::Points { count: 4 },
                     Progress::Simplices { count: 4 },
@@ -746,7 +582,7 @@ fn progress_disabled_path_never_calls_observer() {
 #[test]
 fn progress_classification_cube_counts_are_exact_in_every_mode() {
     let cube = families::hypercube(3).unwrap();
-    for mode in [Mode::Serial, Mode::Split, Mode::Incremental] {
+    for mode in [Mode::Split, Mode::Compact] {
         for backend in [Solver::PicoSat, Solver::Cadical] {
             for (regular, flag) in [(true, false), (false, true), (true, true)] {
                 let options = Settings {
@@ -777,14 +613,11 @@ fn progress_classification_cube_counts_are_exact_in_every_mode() {
                     panic!("missing final classification snapshot");
                 };
                 assert_eq!(triangulations, 72);
-                assert_eq!(
-                    (positives, flags, quadratic),
-                    (row.regular, row.flag, row.quadratic)
-                );
+                assert_eq!((flags, quadratic), (row.flag, row.quadratic));
                 assert_eq!(non_regular, 0);
                 assert_eq!(non_flag, if flag { 8 } else { 0 });
                 if regular && !flag {
-                    assert_eq!(positives, 72);
+                    assert_eq!((positives, row.regular), (72, 72));
                 }
                 if flag {
                     assert_eq!(flags, 64);
@@ -811,7 +644,7 @@ fn progress_skipped_regularity_tests_never_count_as_negative() {
     }
     let cube = families::hypercube(3).unwrap();
     let geometry = Geometry::new(&cube, Simplices::Unimodular).unwrap();
-    for mode in [Mode::Serial, Mode::Split, Mode::Incremental] {
+    for mode in [Mode::Split, Mode::Compact] {
         let formula = Formula::new(&geometry, &Settings::default().with_mode(mode)).unwrap();
         for backend in [Solver::PicoSat, Solver::Cadical] {
             let options = Options {
@@ -824,11 +657,10 @@ fn progress_skipped_regularity_tests_never_count_as_negative() {
             };
             let regular = Counted::<_, true>::new(NeverRegular);
             let flag = Counted::<_, true>::new(Flag::new(geometry.labels(), 4, 8).unwrap());
-            let quadratic = Quadratic::new(flag, &regular, NonZeroU64::new(1));
+            let quadratic = Quadratic::new(flag, &regular);
             let mut last = None;
             let found = formula
                 .search::<true, _>(
-                    &geometry,
                     &options,
                     &quadratic,
                     Tests {
@@ -858,8 +690,8 @@ fn progress_skipped_regularity_tests_never_count_as_negative() {
                 (72, 0, 64, 8, 0)
             );
             assert_eq!(non_regular, quadratic.counts().tests);
-            assert!((64..=65).contains(&non_regular));
-            assert!(quadratic.counts().limited);
+            // Without a regular one, the non-flag ones are tested as well.
+            assert_eq!(non_regular, 72);
             assert_eq!(found.outcome, enumerate::Outcome::Complete);
         }
     }
@@ -890,7 +722,7 @@ fn progress_live_observer_panic_cancels_and_joins_every_mode() {
         .build()
         .unwrap();
     pool.install(|| {
-        for mode in [Mode::Serial, Mode::Split, Mode::Incremental] {
+        for mode in [Mode::Split, Mode::Compact] {
             let formula = Formula::new(&geometry, &Settings::default().with_mode(mode)).unwrap();
             for backend in [Solver::PicoSat, Solver::Cadical] {
                 let options = Options {
@@ -908,7 +740,6 @@ fn progress_live_observer_panic_cancels_and_joins_every_mode() {
                 let mut live = false;
                 let result = panic::catch_unwind(AssertUnwindSafe(|| {
                     formula.search::<true, _>(
-                        &geometry,
                         &options,
                         &counted,
                         Tests {
@@ -944,7 +775,7 @@ fn progress_live_observer_panic_cancels_and_joins_every_mode() {
 #[test]
 fn progress_capped_snapshot_matches_partial_row() {
     let cube = families::hypercube(3).unwrap();
-    for mode in [Mode::Serial, Mode::Split, Mode::Incremental] {
+    for mode in [Mode::Split, Mode::Compact] {
         for backend in [Solver::PicoSat, Solver::Cadical] {
             let options = Settings {
                 mode,
@@ -999,7 +830,7 @@ fn progress_failed_or_panicking_classifier_joins_without_false_rejections() {
     }
     let square = families::hypercube(2).unwrap();
     let geometry = Geometry::new(&square, Simplices::Unimodular).unwrap();
-    for mode in [Mode::Serial, Mode::Split, Mode::Incremental] {
+    for mode in [Mode::Split, Mode::Compact] {
         let formula = Formula::new(&geometry, &Settings::default().with_mode(mode)).unwrap();
         for backend in [Solver::PicoSat, Solver::Cadical] {
             for panics in [false, true] {
@@ -1015,7 +846,6 @@ fn progress_failed_or_panicking_classifier_joins_without_false_rejections() {
                 let mut seen = false;
                 let result = panic::catch_unwind(AssertUnwindSafe(|| {
                     formula.search::<true, _>(
-                        &geometry,
                         &options,
                         &classify,
                         Tests {
@@ -1062,10 +892,6 @@ fn kissat_settings_reject_incompatible_searches_before_geometry() {
     let vertices = Matrix::new(2, vec![0, 0]).unwrap();
     for settings in [
         Settings {
-            mode: Mode::Incremental,
-            ..base
-        },
-        Settings {
             goal: Goal::All,
             ..base
         },
@@ -1101,29 +927,26 @@ fn kissat_settings_reject_incompatible_searches_before_geometry() {
 
 #[test]
 #[cfg(not(windows))]
-fn kissat_first_search_settings_allow_split_devices_and_limits() {
-    for mode in [Mode::Serial, Mode::Split] {
-        for intersection_backend in [IntersectionBackend::Cpu, IntersectionBackend::Gpu] {
-            Settings {
-                solver: Solver::Kissat,
-                mode,
-                intersection_backend,
-                max_solutions: NonZeroU64::new(1),
-                timeout: Some(Duration::from_secs(1)),
-                ..Settings::default()
-            }
-            .validate()
-            .unwrap();
+fn kissat_first_search_settings_allow_split_and_limits() {
+    for mode in [Mode::Compact, Mode::Split] {
+        Settings {
+            solver: Solver::Kissat,
+            mode,
+            max_solutions: NonZeroU64::new(1),
+            timeout: Some(Duration::from_secs(1)),
+            ..Settings::default()
         }
+        .validate()
+        .unwrap();
     }
-    assert_eq!(Settings::default().solver, Solver::PicoSat);
+    assert_eq!(Settings::default().solver, Solver::Auto);
 }
 
 #[test]
 #[cfg(not(windows))]
 fn kissat_first_search_runs_serial_split_detailed_and_progress() {
     let vertices = Matrix::new(2, vec![0, 0, 1, 0, 0, 1, 1, 1]).unwrap();
-    for mode in [Mode::Serial, Mode::Split] {
+    for mode in [Mode::Compact, Mode::Split] {
         let settings = Settings {
             solver: Solver::Kissat,
             mode,
@@ -1165,7 +988,7 @@ fn kissat_unavailable_platform_fails_before_geometry() {
 #[cfg(not(windows))]
 fn kissat_expired_job_timeout_returns_capped_without_a_solution() {
     let vertices = Matrix::new(2, vec![0, 0, 1, 0, 0, 1]).unwrap();
-    for mode in [Mode::Serial, Mode::Split] {
+    for mode in [Mode::Compact, Mode::Split] {
         let settings = Settings {
             solver: Solver::Kissat,
             mode,
@@ -1197,35 +1020,31 @@ fn flag_sat_pipeline_preserves_geometry_counts_and_classifier_independence() {
         )
         .unwrap();
         assert!(expected.row.flag < expected.row.triangulations);
-        for mode in [Mode::Serial, Mode::Split, Mode::Incremental] {
+        for mode in [Mode::Split, Mode::Compact] {
             for backend in [Solver::PicoSat, Solver::Cadical] {
-                for intersection_backend in [IntersectionBackend::Cpu, IntersectionBackend::Gpu] {
-                    for (regular, flag) in
-                        [(false, false), (false, true), (true, false), (true, true)]
-                    {
-                        let options = Settings {
-                            mode,
-                            solver: backend,
-                            intersection_backend,
-                            regular,
-                            flag,
-                            flag_sat: true,
-                            ..settings()
-                        };
-                        let actual = run_detailed(1, &vertices, &options, Keep::All).unwrap();
-                        assert_eq!(
-                            actual.triangulations, expected.triangulations,
-                            "{options:?}"
-                        );
-                        assert_eq!(actual.row.triangulations, expected.row.flag);
-                        assert_eq!(actual.row.flag, expected.row.flag);
-                        assert_eq!(
-                            actual.row.regular,
-                            if regular { expected.row.flag } else { 0 }
-                        );
-                        assert_eq!(actual.row.quadratic, actual.row.regular);
-                        assert_eq!(actual.outcome, Outcome::Complete);
-                    }
+                for (regular, flag) in [(false, false), (false, true), (true, false), (true, true)]
+                {
+                    let options = Settings {
+                        mode,
+                        solver: backend,
+                        regular,
+                        flag,
+                        flag_sat: true,
+                        ..settings()
+                    };
+                    let actual = run_detailed(1, &vertices, &options, Keep::All).unwrap();
+                    assert_eq!(
+                        actual.triangulations, expected.triangulations,
+                        "{options:?}"
+                    );
+                    assert_eq!(actual.row.triangulations, expected.row.flag);
+                    assert_eq!(actual.row.flag, expected.row.flag);
+                    assert_eq!(
+                        actual.row.regular,
+                        if regular { expected.row.flag } else { 0 }
+                    );
+                    assert_eq!(actual.row.quadratic, actual.row.regular);
+                    assert_eq!(actual.outcome, Outcome::Complete);
                 }
             }
         }
@@ -1262,7 +1081,7 @@ fn flag_sat_pipeline_preserves_geometry_counts_and_classifier_independence() {
 #[test]
 fn flag_sat_caps_and_timeout_count_only_restricted_models() {
     let vertices = families::hypercube(3).unwrap();
-    for mode in [Mode::Serial, Mode::Split, Mode::Incremental] {
+    for mode in [Mode::Split, Mode::Compact] {
         let options = Settings {
             mode,
             flag_sat: true,
@@ -1289,7 +1108,7 @@ fn flag_sat_caps_and_timeout_count_only_restricted_models() {
 #[test]
 fn flag_sat_allows_kissat_without_enabling_the_checker() {
     let vertices = families::hypercube(3).unwrap();
-    for mode in [Mode::Serial, Mode::Split] {
+    for mode in [Mode::Compact, Mode::Split] {
         let options = Settings {
             mode,
             solver: Solver::Kissat,
@@ -1319,106 +1138,12 @@ fn flag_sat_allows_kissat_without_enabling_the_checker() {
 }
 
 #[test]
-fn regular_learn_requires_regularity_and_keeps_kissat_restriction() {
-    assert!(!Settings::default().regular_learn);
-    assert_eq!(
-        Settings {
-            regular_learn: true,
-            ..Settings::default()
-        }
-        .validate(),
-        Err(SettingsError::RegularLearnRequiresRegular)
-    );
-    assert!(matches!(
-        Settings {
-            regular_learn: true,
-            regular: true,
-            solver: Solver::Kissat,
-            ..Settings::default()
-        }
-        .validate(),
-        Err(SettingsError::KissatUnsupported(_))
-    ));
-}
-
-#[test]
-fn regular_learn_job_modes_devices_and_progress_preserve_targets() {
+fn regular_caps_timeouts_and_observer_cancellation() {
     let vertices = Matrix::new(3, vec![0, 0, 0, 2, 0, 0, 0, 2, 0, 2, 2, 4]).unwrap();
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(2)
-        .build()
-        .unwrap();
-    pool.install(|| {
-        for (flag, flag_sat) in [(false, false), (true, false), (false, true), (true, true)] {
-            let baseline = Settings {
-                regular: true,
-                flag,
-                flag_sat,
-                ..settings()
-            };
-            let expected = run_detailed(1, &vertices, &baseline, Keep::All).unwrap();
-            for mode in [Mode::Serial, Mode::Split, Mode::Incremental] {
-                for intersection_backend in [IntersectionBackend::Cpu, IntersectionBackend::Gpu] {
-                    let options = Settings {
-                        mode,
-                        intersection_backend,
-                        regular_learn: true,
-                        ..baseline
-                    };
-                    let actual = run_detailed(1, &vertices, &options, Keep::All).unwrap();
-                    assert_eq!(
-                        actual.triangulations, expected.triangulations,
-                        "{options:?}"
-                    );
-                    assert_eq!(actual.outcome, Outcome::Complete);
-                    assert!(actual.row.triangulations <= expected.row.triangulations);
-                    let mut last = None;
-                    let observed = run_with_progress(1, &vertices, &options, &mut |event| {
-                        if let Progress::Classification {
-                            triangulations,
-                            regular,
-                            non_regular,
-                            flag,
-                            non_flag,
-                            quadratic,
-                        } = event
-                        {
-                            last = Some((
-                                triangulations,
-                                regular,
-                                non_regular,
-                                flag,
-                                non_flag,
-                                quadratic,
-                            ));
-                        }
-                    })
-                    .unwrap();
-                    let (seen, regular, non_regular, checked_flag, non_flag, quadratic) =
-                        last.unwrap();
-                    assert_eq!(seen, observed.triangulations);
-                    assert_eq!(regular, observed.regular);
-                    if !flag {
-                        assert_eq!(regular + non_regular, seen);
-                    } else {
-                        assert_eq!(checked_flag + non_flag, seen);
-                        assert_eq!(checked_flag, observed.flag);
-                        assert_eq!(quadratic, observed.quadratic);
-                    }
-                }
-            }
-        }
-    });
-}
-
-#[test]
-fn regular_learn_caps_timeouts_and_observer_cancellation() {
-    let vertices = Matrix::new(3, vec![0, 0, 0, 2, 0, 0, 0, 2, 0, 2, 2, 4]).unwrap();
-    for mode in [Mode::Serial, Mode::Split, Mode::Incremental] {
+    for mode in [Mode::Split, Mode::Compact] {
         let options = Settings {
             mode,
             regular: true,
-            regular_learn: true,
             max_solutions: NonZeroU64::new(1),
             ..settings()
         };
@@ -1442,7 +1167,7 @@ fn regular_learn_caps_timeouts_and_observer_cancellation() {
         };
         let canceled = run_with_progress(1, &vertices, &options, &mut |event| {
             if matches!(event, Progress::Classification { .. }) {
-                panic!("cancel learning search")
+                panic!("cancel regular search")
             }
         });
         assert!(panicked_any(&canceled));
@@ -1464,7 +1189,7 @@ fn streamed(vertices: &Matrix, settings: &Settings) -> (Stream, Vec<Vec<Vec<u32>
 #[test]
 fn streaming_hands_over_exactly_the_counted_targets() {
     let cube = families::hypercube(3).unwrap();
-    for mode in [Mode::Serial, Mode::Split, Mode::Incremental] {
+    for mode in [Mode::Split, Mode::Compact] {
         for (regular, flag, flag_sat) in [
             (false, false, false),
             (true, false, false),
@@ -1566,7 +1291,7 @@ fn streaming_respects_the_cap_and_reports_input_coordinates() {
 #[test]
 fn a_stopping_sink_stops_the_search_with_lower_bounds() {
     let cube = families::hypercube(3).unwrap();
-    for mode in [Mode::Serial, Mode::Split, Mode::Incremental] {
+    for mode in [Mode::Split, Mode::Compact] {
         let settings = Settings { mode, ..settings() };
         let calls = std::sync::atomic::AtomicU64::new(0);
         let sink = |_: Target<'_>| calls.fetch_add(1, Ordering::SeqCst) < 2;
@@ -1581,310 +1306,52 @@ fn a_stopping_sink_stops_the_search_with_lower_bounds() {
     }
 }
 
-#[test]
-fn symmetry_breaking_preserves_requested_existence_across_modes() {
-    assert!(!Settings::default().break_symmetries);
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(2)
-        .build()
-        .unwrap();
-    pool.install(|| {
-        for vertices in [
-            families::hypercube(3).unwrap(),
-            Matrix::new(2, vec![-1, 0, 0, -1, 1, 1]).unwrap(),
-            Matrix::new(2, vec![3, -2, 5, -2, 3, -1, 5, -1]).unwrap(),
-            Matrix::new(3, vec![0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 2]).unwrap(),
-        ] {
-            for restriction in [Simplices::Unimodular, Simplices::Nondegenerate] {
-                for (regular, flag, flag_sat) in [
-                    (false, false, false),
-                    (true, false, false),
-                    (false, true, false),
-                    (true, true, false),
-                    (false, false, true),
-                    (true, false, true),
-                    (true, true, true),
-                ] {
-                    let base = Settings {
-                        simplices: restriction,
-                        regular,
-                        flag,
-                        flag_sat,
-                        ..settings()
-                    };
-                    let expected = run_detailed(1, &vertices, &base, Keep::All).unwrap();
-                    for mode in [Mode::Serial, Mode::Split, Mode::Incremental] {
-                        let options = Settings {
-                            mode,
-                            goal: Goal::First,
-                            break_symmetries: true,
-                            regular_learn: regular,
-                            ..base
-                        };
-                        let actual = run_detailed(1, &vertices, &options, Keep::All).unwrap();
-                        assert_eq!(
-                            actual.triangulations.is_empty(),
-                            expected.triangulations.is_empty(),
-                            "{options:?}"
-                        );
-                        assert!(
-                            actual
-                                .triangulations
-                                .iter()
-                                .all(|t| expected.triangulations.contains(t)),
-                            "{options:?}"
-                        );
-                        assert_eq!(
-                            actual.outcome,
-                            if expected.triangulations.is_empty() {
-                                Outcome::Complete
-                            } else {
-                                Outcome::Found
-                            },
-                            "{options:?}"
-                        );
-                    }
-                }
-            }
-        }
-    });
-}
-
-#[test]
-fn symmetry_breaking_is_bypassed_for_complete_enumeration() {
-    let vertices = families::hypercube(3).unwrap();
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(2)
-        .build()
-        .unwrap();
-    pool.install(|| {
-        for mode in [Mode::Serial, Mode::Split, Mode::Incremental] {
-            for flag_sat in [false, true] {
-                let base = Settings {
-                    mode,
-                    flag_sat,
-                    regular: true,
-                    flag: true,
-                    ..settings()
-                };
-                let expected = run_detailed(1, &vertices, &base, Keep::All).unwrap();
-                let actual = run_detailed(
-                    1,
-                    &vertices,
-                    &Settings {
-                        break_symmetries: true,
-                        ..base
-                    },
-                    Keep::All,
-                )
-                .unwrap();
-                assert_eq!(actual.triangulations, expected.triangulations);
-                // The quadratic classifier stops testing non-flag candidates
-                // once a regular one is seen, so the regular count is an
-                // order-dependent lower bound under split/incremental threads.
-                let deterministic = |row: &Row| {
-                    let (status, triangulations, _, flag, quadratic) = counts_of(row);
-                    (status, triangulations, flag, quadratic)
-                };
-                assert_eq!(deterministic(&actual.row), deterministic(&expected.row));
-                assert_eq!(actual.outcome, Outcome::Complete);
-            }
-        }
-    });
-}
-
-#[test]
-fn symmetry_breaking_supports_solvers_devices_caps_and_progress() {
-    let vertices = families::hypercube(2).unwrap();
-    for backend in [Solver::PicoSat, Solver::Cadical, Solver::Kissat] {
-        if cfg!(windows) && backend == Solver::Kissat {
-            continue;
-        }
-        for mode in [Mode::Serial, Mode::Split, Mode::Incremental] {
-            if backend == Solver::Kissat && mode == Mode::Incremental {
-                continue;
-            }
-            for intersection_backend in [IntersectionBackend::Cpu, IntersectionBackend::Gpu] {
-                let options = Settings {
-                    mode,
-                    solver: backend,
-                    intersection_backend,
-                    flag_sat: true,
-                    break_symmetries: true,
-                    max_solutions: NonZeroU64::new(1),
-                    ..Settings::default()
-                };
-                let row = run_with_progress(1, &vertices, &options, &mut |_| {}).unwrap();
-                assert_eq!(row.flag, 1, "{options:?}");
-                let timed = run(
-                    1,
-                    &vertices,
-                    &Settings {
-                        timeout: Some(Duration::ZERO),
-                        ..options
-                    },
-                )
-                .unwrap();
-                assert_eq!(timed.status, Status::Capped);
-                assert_eq!(timed.triangulations, 0);
-            }
-        }
-    }
-}
-
-fn carrier_tetrahedron() -> Matrix {
+fn tetrahedron_with_center() -> Matrix {
     Matrix::new(3, vec![1, 0, 0, 0, 1, 0, 0, 0, 1, -1, -1, -1]).unwrap()
 }
 
 #[test]
-fn flag_carrier_settings_require_unimodularity_and_an_incremental_solver() {
-    assert!(!Settings::default().flag_carrier);
-    for (flag, flag_sat, flag_carrier) in [
-        (false, false, false),
-        (true, false, false),
-        (false, true, false),
-        (false, false, true),
-        (true, true, true),
-    ] {
-        let options = Settings {
-            flag,
-            flag_sat,
-            flag_carrier,
-            ..settings()
-        };
-        assert_eq!(options.checks_flag(), flag || flag_carrier);
-        assert_eq!(options.restricts_to_flag(), flag_sat || flag_carrier);
-    }
-    assert_eq!(
-        Settings {
-            flag_carrier: true,
-            simplices: Simplices::Nondegenerate,
-            ..settings()
-        }
-        .validate(),
-        Err(SettingsError::CarrierRequiresUnimodular)
-    );
-    for flag_sat in [false, true] {
-        assert!(matches!(
-            Settings {
-                flag_carrier: true,
-                flag_sat,
-                solver: Solver::Kissat,
-                ..Settings::default()
-            }
-            .validate(),
-            Err(SettingsError::KissatUnsupported(_))
-        ));
-    }
-    assert!(matches!(
-        run(
-            1,
-            &carrier_tetrahedron(),
-            &Settings {
-                flag_carrier: true,
-                simplices: Simplices::Nondegenerate,
-                ..settings()
-            }
-        ),
-        Err(error) if error.settings() == Some(&SettingsError::CarrierRequiresUnimodular)
-    ));
-}
-
-#[test]
-fn flag_carrier_preserves_flag_targets_across_modes_solvers_and_combined_encoding() {
+fn flag_check_rejects_higher_missing_cliques() {
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(2)
         .build()
         .unwrap();
     pool.install(|| {
-        let vertices = families::hypercube(3).unwrap();
-        let expected = run_detailed(
-            1,
-            &vertices,
-            &Settings {
-                flag: true,
-                ..settings()
-            },
-            Keep::All,
-        )
-        .unwrap();
-        for mode in [Mode::Serial, Mode::Split, Mode::Incremental] {
-            for backend in [Solver::PicoSat, Solver::Cadical] {
-                for flag_sat in [false, true] {
-                    for flag in [false, true] {
-                        let options = Settings {
-                            mode,
-                            solver: backend,
-                            flag,
-                            flag_sat,
-                            flag_carrier: true,
-                            ..settings()
-                        };
-                        let actual = run_detailed(1, &vertices, &options, Keep::All).unwrap();
-                        assert_eq!(
-                            actual.triangulations, expected.triangulations,
-                            "{options:?}"
-                        );
-                        assert_eq!(actual.row.flag, expected.row.flag);
-                        assert!(actual.row.triangulations >= actual.row.flag);
-                        assert_eq!(actual.outcome, Outcome::Complete);
-                        if flag_sat {
-                            assert_eq!(actual.row.triangulations, actual.row.flag);
-                        }
-                    }
-                }
-            }
-        }
-    });
-}
-
-#[test]
-fn flag_carrier_rejects_higher_missing_cliques_and_skips_their_regularity_tests() {
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(2)
-        .build()
-        .unwrap();
-    pool.install(|| {
-        let vertices = carrier_tetrahedron();
-        for mode in [Mode::Serial, Mode::Split, Mode::Incremental] {
+        let vertices = tetrahedron_with_center();
+        for mode in [Mode::Split, Mode::Compact] {
             for backend in [Solver::PicoSat, Solver::Cadical] {
                 for goal in [Goal::First, Goal::All] {
-                    for regular in [false, true] {
-                        let options = Settings {
-                            mode,
-                            solver: backend,
-                            goal,
+                    let options = Settings {
+                        mode,
+                        solver: backend,
+                        goal,
+                        flag: true,
+                        ..settings()
+                    };
+                    let actual = run_detailed(1, &vertices, &options, Keep::All).unwrap();
+                    assert_eq!(actual.outcome, Outcome::Complete, "{options:?}");
+                    assert!(actual.triangulations.is_empty());
+                    assert_eq!(counts_of(&actual.row), (Status::Ok, 1, 0, 0, 0));
+                    let mut last = None;
+                    let observed = run_with_progress(1, &vertices, &options, &mut |event| {
+                        if let Progress::Classification {
                             regular,
-                            regular_learn: regular,
-                            flag_carrier: true,
-                            max_regularity_tests: NonZeroU64::new(1),
-                            ..settings()
-                        };
-                        let actual = run_detailed(1, &vertices, &options, Keep::All).unwrap();
-                        assert_eq!(actual.outcome, Outcome::Complete, "{options:?}");
-                        assert!(actual.triangulations.is_empty());
-                        assert_eq!(counts_of(&actual.row), (Status::Ok, 1, 0, 0, 0));
-                        let mut last = None;
-                        let observed = run_with_progress(1, &vertices, &options, &mut |event| {
-                            if let Progress::Classification {
-                                regular,
-                                non_regular,
-                                flag,
-                                non_flag,
-                                ..
-                            } = event
-                            {
-                                last = Some((regular, non_regular, flag, non_flag));
-                            }
-                        })
-                        .unwrap();
-                        assert_eq!(counts_of(&observed), counts_of(&actual.row));
-                        assert_eq!(
-                            last,
-                            Some((0, 0, 0, 1)),
-                            "no LP for the nonflag carrier model"
-                        );
-                    }
+                            non_regular,
+                            flag,
+                            non_flag,
+                            ..
+                        } = event
+                        {
+                            last = Some((regular, non_regular, flag, non_flag));
+                        }
+                    })
+                    .unwrap();
+                    assert_eq!(counts_of(&observed), counts_of(&actual.row));
+                    assert_eq!(
+                        last,
+                        Some((0, 0, 0, 1)),
+                        "a missing face with four vertices"
+                    );
                 }
             }
         }
@@ -1892,61 +1359,14 @@ fn flag_carrier_rejects_higher_missing_cliques_and_skips_their_regularity_tests(
 }
 
 #[test]
-fn flag_carrier_regular_learning_symmetry_and_gpu_preserve_targets() {
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(2)
-        .build()
-        .unwrap();
-    pool.install(|| {
-        let vertices = families::hypercube(2).unwrap();
-        for mode in [Mode::Serial, Mode::Split, Mode::Incremental] {
-            for backend in [Solver::PicoSat, Solver::Cadical] {
-                for intersection_backend in [IntersectionBackend::Cpu, IntersectionBackend::Gpu] {
-                    for flag_sat in [false, true] {
-                        let options = Settings {
-                            mode,
-                            solver: backend,
-                            intersection_backend,
-                            flag_sat,
-                            flag_carrier: true,
-                            regular: true,
-                            regular_learn: true,
-                            break_symmetries: true,
-                            ..settings()
-                        };
-                        let all = run_detailed(1, &vertices, &options, Keep::All).unwrap();
-                        assert_eq!(counts_of(&all.row), (Status::Ok, 2, 2, 2, 2));
-                        let first = run_detailed(
-                            1,
-                            &vertices,
-                            &Settings {
-                                goal: Goal::First,
-                                ..options
-                            },
-                            Keep::All,
-                        )
-                        .unwrap();
-                        assert_eq!(first.outcome, Outcome::Found);
-                        assert_eq!(counts_of(&first.row), (Status::Ok, 1, 1, 1, 1));
-                        assert!(all.triangulations.contains(&first.triangulations[0]));
-                    }
-                }
-            }
-        }
-    });
-}
-
-#[test]
-fn flag_carrier_caps_timeout_and_cancellation_preserve_rejection_counts() {
-    let vertices = carrier_tetrahedron();
-    for mode in [Mode::Serial, Mode::Split, Mode::Incremental] {
+fn flag_caps_timeout_and_cancellation_preserve_rejection_counts() {
+    let vertices = tetrahedron_with_center();
+    for mode in [Mode::Split, Mode::Compact] {
         for goal in [Goal::First, Goal::All] {
             let options = Settings {
                 mode,
                 goal,
-                flag_carrier: true,
-                regular: true,
-                regular_learn: true,
+                flag: true,
                 max_solutions: NonZeroU64::new(1),
                 ..settings()
             };
@@ -1969,12 +1389,12 @@ fn flag_carrier_caps_timeout_and_cancellation_preserve_rejection_counts() {
             &vertices,
             &Settings {
                 mode,
-                flag_carrier: true,
+                flag: true,
                 ..settings()
             },
             &mut |event| {
                 if matches!(event, Progress::Classification { .. }) {
-                    panic!("cancel carrier search")
+                    panic!("cancel flag search")
                 }
             },
         );

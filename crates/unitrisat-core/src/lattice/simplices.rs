@@ -15,6 +15,16 @@
 //! affinely dependent, so every combination with that prefix is skipped.
 //! The last level's remaining entry is the determinant up to sign.
 //!
+//! In up to 8 dimensions a faster lane keeps, per level,
+//! all minors of the difference rows so far instead ([`Minors`]). The levels
+//! below the last then give the cofactors `c` of the last row, and the
+//! determinants for all later points `x` are `c · (x - base)`, evaluated for
+//! many points at once ([`Columns::scan`]). A prefix whose minors are all zero
+//! is affinely dependent, and one whose minors have a common divisor `g > 1`
+//! has no unimodular extension, because `g` divides every determinant above
+//! it; both are skipped. A base point whose minors do not fit `i64` is redone
+//! by the elimination.
+//!
 //! The arithmetic is exact. By Sylvester's identity every entry of the
 //! elimination is a minor of the difference matrix and every division is
 //! exact. The machine lane keeps entries in `i64`, computes each update
@@ -22,9 +32,11 @@
 //! as soon as an entry does not fit `i64`; the base point is then redone with
 //! `rug` integers, which cannot overflow. No overflow can change a result.
 
+use super::minors::Minors;
 use crate::matrix::Matrix;
 use rayon::prelude::*;
 use rug::Integer;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Which nondegenerate simplices to keep.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -51,11 +63,21 @@ pub enum SimplicesError {
 const PARALLEL_THRESHOLD: usize = 32;
 
 /// The full-dimensional simplices spanned by the rows of `points`, as a flat
-/// list of `d + 1` zero-based, increasing point labels per simplex (the input
-/// of [`crate::intersect::intersecting_pairs`]). Simplices are listed in
+/// list of `d + 1` zero-based, increasing point labels per simplex. Simplices are listed in
 /// lexicographic order of their labels, independently of the thread count.
 /// Fewer than `d + 1` points give an empty list.
 pub fn simplices(points: &Matrix, restriction: Restriction) -> Result<Vec<u32>, SimplicesError> {
+    simplices_until(points, restriction, &|| false)?.ok_or(SimplicesError::Internal)
+}
+
+/// [`simplices`], or `None` if `interrupted` returned `true`. It is asked
+/// before each base point and every 1024 combinations of the walk, from every
+/// thread of the current rayon pool.
+pub fn simplices_until(
+    points: &Matrix,
+    restriction: Restriction,
+    interrupted: &(dyn Fn() -> bool + Sync),
+) -> Result<Option<Vec<u32>>, SimplicesError> {
     let n = points.rows();
     let d = points.columns();
     if d == 0 {
@@ -69,15 +91,20 @@ pub fn simplices(points: &Matrix, restriction: Restriction) -> Result<Vec<u32>, 
     let bases = n.saturating_sub(d);
     if bases == 0 {
         // No simplex; return before allocating the d × d elimination.
-        return Ok(Vec::new());
+        return Ok(Some(Vec::new()));
     }
     let walk = Walk {
         points: points.values(),
         d,
         last: bases,
         restriction,
+        minors: Minors::new(d),
+        columns: Columns::new(points),
+        interrupted,
+        halted: AtomicBool::new(false),
     };
-    let per_base: Vec<Vec<u32>> = if n < PARALLEL_THRESHOLD || rayon::current_num_threads() <= 1 {
+    let mut per_base: Vec<Vec<u32>> = if n < PARALLEL_THRESHOLD || rayon::current_num_threads() <= 1
+    {
         let mut machine = Elimination::new(d);
         (0..bases)
             .map(|base| walk.base(base, &mut machine))
@@ -91,7 +118,16 @@ pub fn simplices(points: &Matrix, restriction: Restriction) -> Result<Vec<u32>, 
             )
             .collect::<Result<_, _>>()?
     };
-    Ok(per_base.concat())
+    if walk.halted.into_inner() {
+        return Ok(None);
+    }
+    // Free every part once it is copied.
+    let total = per_base.iter().map(Vec::len).sum();
+    let mut all = Vec::with_capacity(total);
+    for part in &mut per_base {
+        all.extend(std::mem::take(part));
+    }
+    Ok(Some(all))
 }
 
 /// Exact integers for the elimination.
@@ -286,9 +322,30 @@ struct Walk<'a> {
     last: usize,
     /// Which simplices to keep.
     restriction: Restriction,
+    /// The expansions of the fast lane, for few enough dimensions.
+    minors: Option<Minors>,
+    /// The points by coordinate, for the fast lane.
+    columns: Columns,
+    /// Asked now and then whether to give up.
+    interrupted: &'a (dyn Fn() -> bool + Sync),
+    /// The answer was yes: every walk ends early, and the lists are partial.
+    halted: AtomicBool,
 }
 
 impl Walk<'_> {
+    /// Whether to end the walk; asks at the first and every 1024th call with
+    /// the same counter.
+    #[inline]
+    fn halt(&self, calls: &mut u32) -> bool {
+        let ask = *calls & 1023 == 0;
+        *calls = calls.wrapping_add(1);
+        if ask && (self.halted.load(Ordering::Relaxed) || (self.interrupted)()) {
+            self.halted.store(true, Ordering::Relaxed);
+            return true;
+        }
+        false
+    }
+
     /// Point `label` as a row.
     fn point(&self, label: usize) -> Option<&[i64]> {
         let start = label.checked_mul(self.d)?;
@@ -303,6 +360,12 @@ impl Walk<'_> {
         machine: &mut Elimination<i64>,
     ) -> Result<Vec<u32>, SimplicesError> {
         let mut out = Vec::new();
+        if let Some(minors) = &self.minors {
+            if self.expand(minors, base, &mut out).is_some() {
+                return Ok(out);
+            }
+            out.clear();
+        }
         if self.walk(base, machine, &mut out).is_some() {
             return Ok(out);
         }
@@ -310,6 +373,69 @@ impl Walk<'_> {
         self.walk(base, &mut Elimination::<Integer>::new(self.d), &mut out)
             .ok_or(SimplicesError::Internal)?;
         Ok(out)
+    }
+
+    /// [`Self::walk`] on the minors of the difference rows. `None` if one
+    /// does not fit `i64`.
+    fn expand(&self, minors: &Minors, base: usize, out: &mut Vec<u32>) -> Option<()> {
+        let origin = self.point(base)?;
+        let unimodular = self.restriction == Restriction::Unimodular;
+        // `tables[m]` holds the minors of the rows of levels `0..m`.
+        let mut tables = vec![Vec::new(); self.d];
+        tables.first_mut()?.push(1i64);
+        let mut row = Vec::with_capacity(self.d);
+        let mut cofactors = Vec::with_capacity(self.d);
+        let mut labels = vec![base.checked_add(1)?; self.d];
+        let deepest = self.d.checked_sub(1)?;
+        let mut prefix = vec![u32::try_from(base).ok()?; self.d];
+        let mut level = 0;
+        let mut calls = 0;
+        loop {
+            if self.halt(&mut calls) {
+                return Some(());
+            }
+            let label = *labels.get(level)?;
+            if level == deepest {
+                // Every later point at once.
+                minors.cofactors(tables.get(level)?, &mut cofactors).ok()?;
+                self.columns
+                    .scan(&cofactors, base, label, unimodular, &prefix, out)?;
+            } else {
+                row.clear();
+                for (&x, &b) in self.point(label)?.iter().zip(origin) {
+                    row.push(x.checked_sub(b)?);
+                }
+                let next = level.checked_add(1)?;
+                let (below, above) = tables.split_at_mut(next);
+                let table = above.first_mut()?;
+                minors.extend(level, below.last()?, &row, table).ok()?;
+                let extends = if unimodular {
+                    coprime(table)
+                } else {
+                    table.iter().any(|&x| x != 0)
+                };
+                if extends {
+                    *prefix.get_mut(next)? = u32::try_from(label).ok()?;
+                    level = next;
+                    *labels.get_mut(level)? = label.checked_add(1)?;
+                    continue;
+                }
+            }
+            // Next combination; the last level has just run to its end.
+            loop {
+                if level < deepest {
+                    let label = labels.get_mut(level)?;
+                    *label = label.checked_add(1)?;
+                    if *label <= self.last.checked_add(level)? {
+                        break;
+                    }
+                }
+                if level == 0 {
+                    return Some(());
+                }
+                level = level.checked_sub(1)?;
+            }
+        }
     }
 
     /// Appends the simplices `base < labels[0] < ... < labels[d - 1]` in
@@ -322,8 +448,12 @@ impl Walk<'_> {
     ) -> Option<()> {
         let origin = self.point(base)?;
         let mut level = 0;
+        let mut calls = 0;
         *state.labels.first_mut()? = base.checked_add(1)?;
         loop {
+            if self.halt(&mut calls) {
+                return Some(());
+            }
             let label = *state.labels.get(level)?;
             match state.load(level, self.point(label)?, origin)? {
                 Level::Pivot => {
@@ -360,6 +490,202 @@ impl Walk<'_> {
             }
         }
     }
+}
+
+/// Whether the greatest common divisor of `values` is 1.
+fn coprime(values: &[i64]) -> bool {
+    if values.iter().any(|x| x.unsigned_abs() == 1) {
+        return true;
+    }
+    let mut gcd = 0u64;
+    for x in values {
+        let mut x = x.unsigned_abs();
+        while let Some(rest) = gcd.checked_rem(x) {
+            (gcd, x) = (x, rest);
+        }
+        if gcd == 1 {
+            return true;
+        }
+    }
+    false
+}
+
+/// Points evaluated at once.
+const BLOCK: usize = 64;
+
+/// A machine integer with wrapping arithmetic.
+trait Word: Copy + Default + PartialEq {
+    /// The largest absolute value this lane may be used for: values up to it
+    /// are determined by their residue, also next to `±1`.
+    const LIMIT: i64;
+    /// The residue of `value`.
+    fn residue(value: i64) -> Self;
+    /// `self + a * b`, wrapping.
+    fn add_product(self, a: Self, b: Self) -> Self;
+}
+
+macro_rules! word {
+    ($integer:ty, $limit:expr) => {
+        impl Word for $integer {
+            const LIMIT: i64 = $limit;
+            #[inline]
+            #[allow(
+                clippy::cast_possible_truncation,
+                reason = "the residue modulo a power of two is wanted"
+            )]
+            fn residue(value: i64) -> Self {
+                value as Self
+            }
+            #[inline]
+            fn add_product(self, a: Self, b: Self) -> Self {
+                self.wrapping_add(a.wrapping_mul(b))
+            }
+        }
+    };
+}
+
+word!(i16, 32_766);
+word!(i32, 2_147_483_646);
+word!(i64, i64::MAX);
+
+/// The points by coordinate, as residues of three widths.
+struct Columns {
+    /// Number of points.
+    count: usize,
+    /// Largest minus smallest value of each coordinate, if it fits `i64`.
+    ranges: Vec<Option<i64>>,
+    narrow: Vec<Vec<i16>>,
+    middle: Vec<Vec<i32>>,
+    wide: Vec<Vec<i64>>,
+}
+
+impl Columns {
+    fn new(points: &Matrix) -> Self {
+        let wide: Vec<Vec<i64>> = (0..points.columns())
+            .map(|j| {
+                points
+                    .iter_rows()
+                    .filter_map(|row| row.get(j).copied())
+                    .collect()
+            })
+            .collect();
+        Self {
+            count: points.rows(),
+            ranges: wide
+                .iter()
+                .map(|x| x.iter().max()?.checked_sub(*x.iter().min()?))
+                .collect(),
+            narrow: residues(&wide),
+            middle: residues(&wide),
+            wide,
+        }
+    }
+
+    /// Appends `prefix` with each point `x >= from` for which
+    /// `cofactors · (x - base)` is `±1` (`unimodular`) or nonzero, in order.
+    /// `None` if a value may not fit `i64`.
+    ///
+    /// Every value is at most `bound = Σ |cofactor| * range` in absolute
+    /// value, so a word lane with `bound <= LIMIT` decides on residues.
+    fn scan(
+        &self,
+        cofactors: &[i64],
+        base: usize,
+        from: usize,
+        unimodular: bool,
+        prefix: &[u32],
+        out: &mut Vec<u32>,
+    ) -> Option<()> {
+        let mut bound = 0i64;
+        for (c, range) in cofactors.iter().zip(&self.ranges) {
+            bound = bound.checked_add(c.checked_abs()?.checked_mul((*range)?)?)?;
+        }
+        let range = from..self.count;
+        if bound <= i16::LIMIT {
+            scan(
+                &self.narrow,
+                cofactors,
+                base,
+                range,
+                unimodular,
+                prefix,
+                out,
+            )
+        } else if bound <= i32::LIMIT {
+            scan(
+                &self.middle,
+                cofactors,
+                base,
+                range,
+                unimodular,
+                prefix,
+                out,
+            )
+        } else {
+            scan(&self.wide, cofactors, base, range, unimodular, prefix, out)
+        }
+    }
+}
+
+/// `columns` as residues of another width.
+fn residues<W: Word>(columns: &[Vec<i64>]) -> Vec<Vec<W>> {
+    columns
+        .iter()
+        .map(|x| x.iter().map(|&x| W::residue(x)).collect())
+        .collect()
+}
+
+/// [`Columns::scan`] in one word lane.
+fn scan<W: Word>(
+    columns: &[Vec<W>],
+    cofactors: &[i64],
+    base: usize,
+    range: std::ops::Range<usize>,
+    unimodular: bool,
+    prefix: &[u32],
+    out: &mut Vec<u32>,
+) -> Option<()> {
+    let minus = W::residue(-1);
+    let mut offset = W::default();
+    for (column, &c) in columns.iter().zip(cofactors) {
+        offset = offset.add_product(W::residue(c.wrapping_neg()), *column.get(base)?);
+    }
+    let (one, zero) = (W::residue(1), W::default());
+    let mut start = range.start;
+    while start < range.end {
+        let end = range.end.min(start.checked_add(BLOCK)?);
+        let length = end.checked_sub(start)?;
+        let mut values = [offset; BLOCK];
+        for (column, &c) in columns.iter().zip(cofactors) {
+            let c = W::residue(c);
+            for (value, &x) in values.iter_mut().zip(column.get(start..end)?) {
+                *value = value.add_product(c, x);
+            }
+        }
+        let mut kept = [0u8; BLOCK];
+        if unimodular {
+            for (kept, &value) in kept.iter_mut().zip(&values) {
+                *kept = u8::from(value == one) | u8::from(value == minus);
+            }
+        } else {
+            for (kept, &value) in kept.iter_mut().zip(&values) {
+                *kept = u8::from(value != zero);
+            }
+        }
+        for (group, first) in kept.get(..length)?.chunks(8).zip((start..end).step_by(8)) {
+            let mut bytes = [0u8; 8];
+            bytes.get_mut(..group.len())?.copy_from_slice(group);
+            let mut bits = u64::from_le_bytes(bytes);
+            while bits != 0 {
+                let at = usize::try_from(bits.trailing_zeros() / 8).ok()?;
+                out.extend_from_slice(prefix);
+                out.push(u32::try_from(first.checked_add(at)?).ok()?);
+                bits &= bits.wrapping_sub(1);
+            }
+        }
+        start = end;
+    }
+    Some(())
 }
 
 #[cfg(test)]

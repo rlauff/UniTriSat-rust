@@ -1,8 +1,8 @@
 use super::*;
 use crate::families::{cross_polytope, hypercube, scaled_simplex};
 use crate::hull::facets;
-use crate::intersect::intersecting_pairs;
 use crate::lattice::{Restriction, faces, lattice_points, simplices};
+use crate::oracle::Oracle;
 use std::collections::BTreeSet;
 
 struct Case {
@@ -17,8 +17,8 @@ fn case(vertices: &Matrix, restriction: Restriction) -> Case {
     let points = lattice_points(vertices, &facets).unwrap();
     let labels = simplices(&points, restriction).unwrap();
     let faces = faces(&points, &facets, &labels).unwrap();
-    let pairs = intersecting_pairs(points.values(), points.columns(), &labels)
-        .unwrap()
+    let pairs = Oracle::new(points.values(), points.columns())
+        .overlapping_pairs(&labels)
         .into_iter()
         .collect();
     Case {

@@ -183,7 +183,7 @@ fn equal_to_julia_on_baseline_cases() {
 }
 
 #[test]
-fn output_plugs_into_the_intersection_stage() {
+fn simplices_of_the_cube_and_their_overlaps_match_julia() {
     // Julia's meta.tsv for the 3-cube: 58 nondegenerate simplices with 945
     // intersecting pairs, 56 unimodular ones with 840.
     let cube = crate::families::hypercube(3).unwrap();
@@ -193,7 +193,7 @@ fn output_plugs_into_the_intersection_stage() {
     ] {
         let labels = simplices(&cube, restriction).unwrap();
         assert_eq!(labels.len(), 4 * count);
-        let found = crate::intersect::intersecting_pairs(cube.values(), 3, &labels).unwrap();
+        let found = crate::oracle::Oracle::new(cube.values(), 3).overlapping_pairs(&labels);
         assert_eq!(found.len(), pairs);
     }
 }

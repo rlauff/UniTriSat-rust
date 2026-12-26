@@ -4,6 +4,7 @@ use crate::hull::{Facet, facets};
 use crate::intersect::intersecting_pairs;
 use crate::lattice::{Restriction, central, faces, lattice_points, simplices};
 use crate::matrix::Matrix;
+use crate::oracle::Oracle;
 use crate::solve::{Backend, Control, Solver, Status};
 use std::collections::BTreeSet;
 
@@ -525,8 +526,36 @@ fn prefix_models(backend: Backend, cnf: &Cnf) -> BTreeSet<Vec<u32>> {
     found
 }
 
+/// Checks [`compact`] against the triangulations by definition and returns
+/// their number.
+fn check_compact(name: &str, vertices: &Matrix, restriction: Restriction) -> usize {
+    let p = Pipeline::new(vertices, restriction);
+    let compact = p.compact().unwrap();
+    assert_eq!(compact.simplex_variables() as usize, p.simplex_count());
+    let n = i32::try_from(compact.variables()).unwrap();
+    assert!(
+        compact.iter().flatten().all(|&l| l != 0 && l.abs() <= n),
+        "{name}"
+    );
+    assert_eq!(compact.len(), compact.iter().count());
+    let expected: BTreeSet<Vec<u32>> = Oracle::new(p.points.values(), p.points.columns())
+        .indexed(&p.labels, restriction == Restriction::Unimodular)
+        .into_iter()
+        .map(|t| t.into_iter().map(|s| s + 1).collect())
+        .collect();
+    for backend in [Backend::PicoSat, Backend::Cadical] {
+        assert_eq!(
+            prefix_models(backend, &compact),
+            expected,
+            "{name}, {restriction:?}, {backend:?}, {:?}",
+            p.points
+        );
+    }
+    expected.len()
+}
+
 #[test]
-fn compact_formula_has_the_same_triangulations() {
+fn compact_formula_has_exactly_the_triangulations() {
     let mut cases = polytopes();
     cases.push(("4-cross-polytope", cross_polytope(4).unwrap()));
     cases.push((
@@ -545,24 +574,42 @@ fn compact_formula_has_the_same_triangulations() {
     ));
     for (name, vertices) in cases {
         for restriction in [Restriction::Unimodular, Restriction::Nondegenerate] {
-            let p = Pipeline::new(&vertices, restriction);
-            let full = p.formula().unwrap();
-            let compact = p.compact().unwrap();
-            assert_eq!(compact.simplex_variables() as usize, p.simplex_count());
-            let n = i32::try_from(compact.variables()).unwrap();
-            assert!(
-                compact.iter().flatten().all(|&l| l != 0 && l.abs() <= n),
-                "{name}"
-            );
-            for backend in [Backend::PicoSat, Backend::Cadical] {
-                assert_eq!(
-                    prefix_models(backend, &compact),
-                    models(backend, &full),
-                    "{name}, {restriction:?}, {backend:?}"
-                );
-            }
+            check_compact(name, &vertices, restriction);
         }
     }
+}
+
+#[test]
+fn compact_formula_has_exactly_the_triangulations_of_random_polytopes() {
+    let mut state = 1u64;
+    let mut below = |n: i64| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        i64::try_from(state >> 33).unwrap() % n
+    };
+    let (mut checked, mut without, mut several) = (0, 0, 0);
+    while checked < 120 {
+        let d = 2 + usize::try_from(below(3)).unwrap();
+        let range = if d == 2 { 4 } else { 3 };
+        let count = d + 1 + usize::try_from(below(3)).unwrap();
+        let values: Vec<i64> = (0..count * d).map(|_| below(range)).collect();
+        let vertices = matrix(d, &values);
+        // Flat point sets and repeated points have no facets here.
+        let Ok(facets) = facets(&vertices) else {
+            continue;
+        };
+        if lattice_points(&vertices, &facets).unwrap().rows() > 9 {
+            continue;
+        }
+        for restriction in [Restriction::Unimodular, Restriction::Nondegenerate] {
+            let triangulations = check_compact("random", &vertices, restriction);
+            without += usize::from(triangulations == 0);
+            several += usize::from(triangulations > 1);
+        }
+        checked += 1;
+    }
+    assert!(without > 5 && several > 50, "{without} {several}");
 }
 
 #[test]

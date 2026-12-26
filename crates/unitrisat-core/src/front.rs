@@ -1736,7 +1736,7 @@ pub fn regular_triangulation(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{hull, intersect, lattice};
+    use crate::{hull, lattice, oracle::Oracle};
 
     fn rng(state: &mut u64) -> usize {
         *state = state.wrapping_add(1);
@@ -1763,20 +1763,20 @@ mod tests {
             .collect()
     }
 
-    /// The check used before the certificate: no two simplices overlap and every ridge is matched.
-    fn pairwise(points: &Matrix, facets: &[Facet], simplices: &[u32]) -> bool {
-        let d = points.columns();
+    /// The definition: no two simplices overlap and every ridge is matched.
+    fn pairwise(oracle: &Oracle, points: &Matrix, facets: &[Facet], simplices: &[u32]) -> bool {
         let Ok(faces) = lattice::faces(points, facets, simplices) else {
             return false;
         };
-        let Ok(pairs) = intersect::intersecting_pairs(points.values(), d, simplices) else {
-            return false;
-        };
-        !simplices.is_empty()
-            && pairs.is_empty()
+        let list: Vec<&[u32]> = simplices.chunks_exact(points.columns() + 1).collect();
+        !list.is_empty()
             && faces
                 .iter()
                 .all(|f| f.simplices.len() == if f.internal { 2 } else { 1 })
+            && list
+                .iter()
+                .enumerate()
+                .all(|(i, a)| list[i + 1..].iter().all(|b| !oracle.overlap(a, b)))
     }
 
     /// Regularity from the heights alone: no point lies below any lifted simplex.
@@ -1849,6 +1849,7 @@ mod tests {
         ];
         for (vertices, d, volume) in cases {
             let (points, facets) = polytope(vertices, d);
+            let oracle = Oracle::new(points.values(), d);
             for seed in 1..6 {
                 let found = regular(&points, &facets, seed);
                 assert_eq!(
@@ -1856,7 +1857,8 @@ mod tests {
                     volume * (d + 1),
                     "d={d} volume={volume} seed={seed}"
                 );
-                assert!(pairwise(&points, &facets, &found.simplices));
+                // Too slow for the largest one, where convexity has to do.
+                assert!(volume > 100 || pairwise(&oracle, &points, &facets, &found.simplices));
                 assert!(is_triangulation(&points, &facets, &found.simplices).unwrap());
                 assert!(globally_convex(&points, &found.simplices, &found.heights));
             }
@@ -1872,6 +1874,7 @@ mod tests {
         ] {
             let (points, facets) = polytope(vertices, d);
             let good = regular(&points, &facets, 7).simplices;
+            let oracle = Oracle::new(points.values(), d);
             let (w, n) = (d + 1, points.rows());
             let count = good.len() / w;
             let mut state = 99u64;
@@ -1901,7 +1904,7 @@ mod tests {
                 if simplex {
                     assert_eq!(
                         certificate,
-                        pairwise(&points, &facets, &bad),
+                        pairwise(&oracle, &points, &facets, &bad),
                         "d={d} round={round}"
                     );
                 } else {

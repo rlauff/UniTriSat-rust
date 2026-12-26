@@ -50,7 +50,7 @@ fn excess_zero_alone_is_refused() {
         ),
     ] {
         let (points, facets) = polytope(&vertices);
-        for start in [Start::Norm, Start::Forms, Start::Facets] {
+        for start in [Start::Norm, Start::Facets] {
             let mut session = Session::new(&points, &facets, start, 1);
             assert_eq!(session.advance(1000, &mut || false), None);
             let engine = session.engine.as_ref().unwrap();
@@ -124,7 +124,7 @@ fn updates_agree_with_a_fresh_start() {
     let mut random = Random(7);
     let mut engine = Engine::new(&points, &mut || false).unwrap();
     let mut fresh = Engine::new(&points, &mut || false).unwrap();
-    engine.reset(&start(&points, Start::Forms, &mut random).unwrap());
+    engine.reset(&norm(&points, &mut random).unwrap());
     for _ in 0..300 {
         let support = engine.support(&mut random);
         for &p in &support {
@@ -156,7 +156,7 @@ fn updates_agree_with_a_fresh_start() {
 #[test]
 fn an_interrupted_session_makes_the_same_search() {
     let (points, facets) = polytope(&families::scaled_simplex(4, 3).unwrap());
-    for start in [Start::Norm, Start::Forms, Start::Facets] {
+    for start in [Start::Norm, Start::Facets] {
         for seed in 0..3 {
             let mut session = Session::new(&points, &facets, start, seed);
             let whole = session.advance(1_000_000, &mut || false);
@@ -377,9 +377,7 @@ fn only_the_start_from_facets_takes_many_points() {
     // A segment with more points than the other starts take.
     let (points, facets) = polytope(&matrix(1, &[0, MOST_POINTS_PLAIN as i64]));
     assert_eq!(points.rows(), MOST_POINTS_PLAIN + 1);
-    for start in [Start::Norm, Start::Forms] {
-        assert!(Session::new(&points, &facets, start, 1).is_over());
-    }
+    assert!(Session::new(&points, &facets, Start::Norm, 1).is_over());
     assert_eq!(search(&points, &facets, 1000, 1, &mut || false), None);
     let mut session = Session::new(&points, &facets, Start::Facets, 1);
     let found = session.advance(1_000_000, &mut || false).unwrap();

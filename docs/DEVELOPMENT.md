@@ -35,13 +35,6 @@ library crate from its packaged sources, as crates.io users get them.
 
 From the repository root, run `cargo deny --all-features check` and `cargo machete` for
 dependency policy. Add `--offline` to Cargo commands when dependencies are cached.
-Normal test runs ignore hardware tests. With a working NVIDIA driver and NVRTC,
-run the five actual hardware tests explicitly:
-
-```sh
-cargo +1.97.0 test --workspace --all-features --release --locked -- --ignored
-```
-
 Native race checks and
 positive controls are in `crates/unitrisat-{cdd,cadical}/tsan/`; read each
 runner before use. Sanitizer runtime support is required.

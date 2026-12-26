@@ -495,3 +495,32 @@ whose candidate sets take 3.4 s, without finding anything, hence the limit to
 dimension 5. Where neither helps, the search ends later: an 8-dimensional
 input on which every direct construction failed ran to the limit of 300 s
 instead of running out of memory after 63 s.
+
+## Complete enumeration with the compact formula (2026-12-26)
+
+`--all` used the formula with one clause per intersecting pair of simplices
+(git tag `pairwise-formula`) and now uses the compact one, split over the
+threads. Seconds on an AMD EPYC 7302 (one run each, whole program):
+
+| Input | Solver | Old, 1 thread | New, 1 thread | 4 threads | 16 threads |
+|---|---|---:|---:|---:|---:|
+| 1000 polytopes of dimension 2 | PicoSAT | 3.08 | 3.08 | 1.06 | 0.74 |
+| 1000 polytopes of dimension 3 | PicoSAT | 1.75 | 1.77 | 0.82 | 0.51 |
+| 1000 polytopes of dimension 4 | PicoSAT | 1.14 | 0.60 | 0.51 | 0.39 |
+| 1000 polytopes of dimension 5 | PicoSAT | 7.87 | 1.05 | 0.67 | 0.49 |
+| 1000 polytopes of dimension 2 | CaDiCaL | 15.96 | 21.00 | 6.35 | 3.46 |
+| 1000 polytopes of dimension 3 | CaDiCaL | 9.97 | 15.15 | 4.17 | 1.36 |
+| 1000 polytopes of dimension 4 | CaDiCaL | 3.01 | 3.96 | 1.22 | 0.56 |
+| 1000 polytopes of dimension 5 | CaDiCaL | 11.51 | 8.32 | 2.36 | 0.84 |
+| `2dv24_5` | PicoSAT | 24.50 | 9.70 | 3.90 | 0.76 |
+| `2dv24_5`, `--flag` | PicoSAT | 24.95 | 9.78 | 4.01 | 0.85 |
+| `2dv30_1` | PicoSAT | 9.42 | 10.37 | 1.44 | 1.15 |
+
+The small polytopes ran with `--max-solutions=2000`. With one thread CaDiCaL is
+slower than before in dimensions 2 to 4.
+
+Every part of a split search holds the whole formula. The largest formulas
+measured have 2.2 million variables and 14.9 million clauses and take 0.8 GB
+with PicoSAT or 1.2 GB with CaDiCaL for one part, 6.0 and 8.8 GB for eight.
+Without `--mode` the number of parts therefore falls with the size of the
+formula; `--mode=split` always uses all threads.

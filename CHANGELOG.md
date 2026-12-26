@@ -23,7 +23,8 @@ git; binary `unitrisat`). This is a Rust port of the Julia package
 - The compact formula, linear in the number of simplices, for finding
   triangulations of large polytopes (`--mode=compact`: with one solver).
   Without `--mode` (`Mode::Auto`), all searches use it, so the first
-  triangulation returned can differ from that of earlier versions. Runs resumed from a snapshot keep their saved mode.
+  triangulation returned can differ from that of earlier versions. Runs resumed
+  from a snapshot keep their saved mode.
 - `--mode=split` splits the compact formula over the threads of the current
   rayon pool. Without `--mode`, `--all` searches do so by themselves when there
   are several threads, into so many parts that the solvers stay below some
@@ -103,7 +104,7 @@ git; binary `unitrisat`). This is a Rust port of the Julia package
   `unitrisat.js` and `worker.js`, which run it in a web worker from static
   files (`web/CONTRACT.md`). One thread, at most 4 GB, without Kissat,
   `--parallel` and resuming. Where no thread can be started, the
-  pair search and the progress observer run on the caller.
+  progress observer runs on the caller.
 - Rust library `unitrisat` with a stable search API:
   - `Search` runs one search, from vertices (`Search::new`) or on a
     precomputed `Geometry` (`Search::on`), and returns a `Report` with an

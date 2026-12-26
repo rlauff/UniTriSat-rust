@@ -157,9 +157,6 @@ pub fn search(
 pub enum Start {
     /// The squared norm.
     Norm,
-    /// The squared norm plus random positive semidefinite forms, new ones for
-    /// every start: better for some polytopes, worse for most.
-    Forms,
     /// A sum of weighted squares of facet normals and of sums and differences
     /// of them, with weights from a descent of their own (see the module
     /// documentation): far better for smooth polytopes with hundreds of
@@ -212,10 +209,10 @@ impl<'a> Session<'a> {
         }
     }
 
-    /// Whether further calls of [`Session::advance`] are useless: the input
-    /// is too large for this start, a triangulation was found, or [`certify`] refused heights
-    /// of excess 0 several times, as it does if the polytope has no
-    /// unimodular triangulation.
+    /// Whether further calls of [`Session::advance`] are useless: the input is
+    /// too large for this start, a triangulation was found, or [`certify`]
+    /// refused heights of excess 0 several times, as it does if the polytope
+    /// has no unimodular triangulation.
     pub fn is_over(&self) -> bool {
         self.over
     }
@@ -282,7 +279,7 @@ impl<'a> Session<'a> {
                 }
                 None => {
                     for _ in 0..20 {
-                        let Some(heights) = start(self.points, self.start, &mut self.random) else {
+                        let Some(heights) = norm(self.points, &mut self.random) else {
                             self.over = true;
                             return None;
                         };
@@ -840,22 +837,11 @@ fn ranges(points: &Matrix) -> Option<Vec<(i64, i64)>> {
         .collect()
 }
 
-/// The start heights, scaled and with a random perturbation. Coordinates count
-/// from the least one, which changes a quadratic form by an affine function
-/// and so no comparison within a fibre.
-fn start(points: &Matrix, kind: Start, random: &mut Random) -> Option<Vec<i64>> {
+/// The start heights of [`Start::Norm`], scaled and with a random perturbation.
+/// Coordinates count from the least one, which changes a quadratic form by an
+/// affine function and so no comparison within a fibre.
+fn norm(points: &Matrix, random: &mut Random) -> Option<Vec<i64>> {
     let ranges = ranges(points)?;
-    // Weighted squares of linear forms, besides the squared norm.
-    let forms: Vec<(i64, Vec<i64>)> = match kind {
-        Start::Norm | Start::Facets => Vec::new(),
-        Start::Forms => (0..2 * points.columns())
-            .map(|_| {
-                let weight = 1 + random.below(8) as i64;
-                let form = ranges.iter().map(|_| random.below(3) as i64 - 1).collect();
-                (weight, form)
-            })
-            .collect(),
-    };
     points
         .iter_rows()
         .map(|point| {
@@ -863,14 +849,6 @@ fn start(points: &Matrix, kind: Start, random: &mut Random) -> Option<Vec<i64>> 
             for (&x, &(least, _)) in point.iter().zip(&ranges) {
                 let x = x.checked_sub(least)?;
                 value = value.checked_add(x.checked_mul(x)?)?;
-            }
-            for (weight, form) in &forms {
-                let mut sum = 0i64;
-                for ((&x, &(least, _)), &c) in point.iter().zip(&ranges).zip(form) {
-                    sum = sum.checked_add(x.checked_sub(least)?.checked_mul(c)?)?;
-                }
-                let square = sum.checked_mul(sum)?.checked_mul(*weight)?;
-                value = value.checked_add(square)?;
             }
             let height = value.checked_mul(1 << 22)?;
             let height = height.checked_add(random.below(1 << 20) as i64)?;
